@@ -581,6 +581,7 @@ class KernelHealth {
     this.detail,
     this.missingFolder,
     this.noModel = false,
+    this.noModelNote,
   });
 
   static const idle = KernelHealth(KernelHealthStatus.idle);
@@ -601,6 +602,10 @@ class KernelHealth {
   /// Whether what it lacks is a model to run on (BaoCode's own core with
   /// no upstream turned on): offered setting one up rather than a retry.
   final bool noModel;
+
+  /// With [noModel]: said in place of the usual offer, for the user (the
+  /// welcome demo's: that it is one).
+  final String? noModelNote;
 }
 
 /// A task the kernel runs beside the conversation: a background command, a
@@ -614,6 +619,7 @@ class KernelTask {
     required this.startedAt,
     this.toolUseId,
     this.background = true,
+    this.stoppable = true,
     this.queued = false,
     this.readOnly = false,
     this.summary,
@@ -631,6 +637,9 @@ class KernelTask {
   final String? toolUseId;
   final bool background;
 
+  /// Whether the user can stop this task directly from the UI via `stop_task`.
+  final bool stoppable;
+
   /// Waiting for a slot rather than running. It can still be cancelled.
   final bool queued;
 
@@ -647,6 +656,7 @@ class KernelTask {
     CommandStatus? status,
     String? summary,
     bool? background,
+    bool? stoppable,
     bool? queued,
     bool? readOnly,
     String? description,
@@ -659,6 +669,7 @@ class KernelTask {
     startedAt: startedAt,
     toolUseId: toolUseId,
     background: background ?? this.background,
+    stoppable: stoppable ?? this.stoppable,
     queued: queued ?? this.queued,
     readOnly: readOnly ?? this.readOnly,
     summary: summary ?? this.summary,

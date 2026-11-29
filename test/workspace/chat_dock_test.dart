@@ -209,10 +209,13 @@ void main() {
   group('legacy migration and presets', () {
     test('migrates grid tabs, ratios and old dock tools without main-chat', () {
       final chats = dock();
+      final legacy = ChatGrid.fromJson({
+        'cells': [0, 1, 0, 2],
+        'columnRatios': [0.31, 0.31],
+      })!;
       final grid = ChatGrid<String>()
-        ..restore(['a', 'b', 'a', 'c'])
-        ..restoreTabs('a', ['hidden', 'a'], ['hidden'])
-        ..columnRatios = [0.31, 0.31];
+        ..adopt(legacy, (index) => ['a', 'b', 'c'][index])
+        ..restoreTabs('a', ['hidden', 'a'], ['hidden']);
       final oldDock = {
         'version': 1,
         'root': {

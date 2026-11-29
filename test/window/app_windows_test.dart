@@ -28,12 +28,13 @@ class _Harness {
     this.mainWindow = MainWindow.chat,
     bool quitsWithLastWindow = false,
     this.tray = false,
+    Future<bool> Function()? ensureTray,
     this.requestFiles = const {},
     this.files = const {},
   }) : host = FakeWindowHost(tester.view, available: available),
        store = MemoryPreferenceStore(kept),
        workspace = Workspace.mock(),
-       directories = const {'/w/a', '/w/b', '/w/c'} {
+       directories = {'/w/a', '/w/b', '/w/c'} {
     windows = AppWindows(
       host: host,
       workspace: workspace,
@@ -47,6 +48,7 @@ class _Harness {
       exists: (path) async =>
           directories.contains(path) || files.contains(path),
       hasTray: () => tray,
+      ensureTray: ensureTray,
       quit: () async {
         quits++;
         return quitResponse;
@@ -209,6 +211,29 @@ void main() {
       await harness.windows.newWindow();
       expect(harness.folders, [null, null]);
       expect(harness.host.created.first.title, 'Welcome — BaoCode');
+    });
+
+    testWidgets('a workspace window is named by its workspace, not its folder '
+        'id', (tester) async {
+      final harness = _Harness(tester);
+      await harness.start();
+      final workspace = harness.workspace.createWorkspace('中台综合项目', [
+        '/w/a',
+        '/w/b',
+      ])!;
+      harness.directories.add(workspace.path);
+      final window = (await harness.windows.showFolder(workspace.path))!;
+      String menuTitle() => harness.host.menu
+          .firstWhere((entry) => entry.viewId == window.viewId)
+          .title;
+      expect(harness.host.created.last.title, '中台综合项目 — BaoCode');
+      expect(menuTitle(), '中台综合项目');
+
+      // Renamed, its window and its menu entry follow.
+      harness.workspace.updateWorkspace(workspace, name: '综合项目管理');
+      await tester.pump();
+      expect(harness.host.titles[window.viewId], '综合项目管理 — BaoCode');
+      expect(menuTitle(), '综合项目管理');
     });
 
     testWidgets('window.newWindowDimensions: inherit, below and right of the '
@@ -833,6 +858,22 @@ void main() {
       expect(harness.quits, 1);
       // Not quit: the chat's window again.
       expect(harness.windows.chat.shown, isTrue);
+    });
+
+    testWidgets('an unavailable native tray does not hide the main window', (
+      tester,
+    ) async {
+      final harness = _Harness(
+        tester,
+        quitsWithLastWindow: true,
+        tray: true,
+        ensureTray: () async => false,
+      );
+      await harness.start();
+      expect(await harness.windows.requestClose(harness.windows.chat), isTrue);
+      expect(harness.windows.chat.shown, isTrue);
+      expect(harness.host.log, isNot(contains('hide 0')));
+      expect(harness.quits, 0);
     });
 
     testWidgets('macOS: the last window closed does not quit', (tester) async {

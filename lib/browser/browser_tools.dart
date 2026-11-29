@@ -11,6 +11,7 @@ import 'package:flutter/painting.dart';
 import 'package:path/path.dart' as p;
 
 import '../chat/chat_models.dart' show ToolKind;
+import '../images/jpeg_images.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../platform/data_dir.dart';
 import '../platform/app_edition.dart';
@@ -150,10 +151,10 @@ abstract final class BrowserTools {
   }
 
   static Future<void> _watch(int tabId) async {
-    final browsers = BrowserBridge.instance.browsers;
-    if (browsers.isEmpty) return;
+    final browser = BrowserBridge.instance.active;
+    if (browser == null) return;
     try {
-      await BrowserRecords.instance.watch(BrowserTab(browsers.first, tabId));
+      await BrowserRecords.instance.watch(BrowserTab(browser, tabId));
     } on Object {
       // Not shared, or gone: the tool says so.
     }
@@ -220,11 +221,11 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
         final browser = _browser();
         final tabs = await browser.request('tabs.list') as List? ?? const [];
         if (tabs.isEmpty) {
-          return 'No tab is shared with ${AppEdition.name} in ${browser.browser}. '
+          return 'No tab is shared with ${AppEdition.name} in ${browser.displayName}. '
               'Open one with browser_open.';
         }
         return [
-          '${browser.browser}:',
+          '${browser.displayName}:',
           for (final tab in tabs.cast<Map>()) _describeTab(tab),
         ].join('\n');
       },
@@ -338,11 +339,12 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
     ),
   ];
 
-  /// The browser to use: the last connected.
+  /// The browser to use: the one chosen in Settings → Browser, or the last
+  /// connected when none is (see [BrowserBridge.active]).
   static BrowserConnection _browser() {
     final bridge = BrowserBridge.instance;
-    final browsers = bridge.browsers;
-    if (browsers.isNotEmpty) return browsers.first;
+    final browser = bridge.active;
+    if (browser != null) return browser;
     if (bridge.otherApp) {
       throw StateError(
         'Another ${AppEdition.name} is connected to the browser: quit it first.',
@@ -351,11 +353,11 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
     if (bridge.mismatched case [final browser, ...]) {
       throw StateError(
         browser.protocol < BrowserBridge.protocol
-            ? "${AppEdition.name}'s extension in ${browser.browser} is too old for "
+            ? "${AppEdition.name}'s extension in ${browser.displayName} is too old for "
                   'this ${AppEdition.name}: the user needs to update it (Settings → '
                   'Browser says how).'
-            : "${AppEdition.name}'s extension in ${browser.browser} is newer than "
-                  'this ${AppEdition.name}: the user needs to update ${AppEdition.name}',
+            : "${AppEdition.name}'s extension in ${browser.displayName} is newer than "
+                  'this ${AppEdition.name}: the user needs to update ${AppEdition.name}.',
       );
     }
     throw StateError(
@@ -397,6 +399,13 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
       final marked = await _mark(image, marks);
       image.dispose();
       image = marked;
+    }
+    // As JPEG again, as the browser gave it: a PNG of a page is several
+    // times the bytes, sent again on every call that has it in context.
+    final jpeg = await imageAsJpeg(image, quality: 75);
+    if (jpeg != null) {
+      image.dispose();
+      return claudeSdkImage(base64Encode(jpeg), 'image/jpeg');
     }
     final png = await image.toByteData(format: ui.ImageByteFormat.png);
     image.dispose();

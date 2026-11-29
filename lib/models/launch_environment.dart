@@ -6,6 +6,21 @@ import 'upstream.dart';
 /// asks for.
 typedef ProxyEndpoint = ({String baseUrl, String token});
 
+/// The base URL on which BaoCode routes provider-qualified model names.
+Uri modelProxyUrl(int port, String providerId) => Uri(
+  scheme: 'http',
+  host: '127.0.0.1',
+  port: port,
+  pathSegments: ['p', providerId],
+);
+
+bool isModelProxyUrl(String? baseUrl, String providerId) {
+  final uri = Uri.tryParse(baseUrl ?? '');
+  return uri != null &&
+      uri.hasPort &&
+      uri == modelProxyUrl(uri.port, providerId);
+}
+
 /// What Claude Code is given (its `--settings` `env`) to run a session on
 /// [provider]'s [model]: the upstream, or the proxy in front of it, its
 /// key, and the models it uses for each part of its work.
@@ -208,4 +223,37 @@ abstract final class ClaudeModelVariables {
     subagentForce,
     ...cleared,
   ];
+}
+
+/// What Claude Code is told runs it: `claude -p` names itself `sdk-cli`
+/// otherwise, whose use a Claude plan's 5-hour limit counts at about
+/// twice the interactive CLI's (anthropics/claude-code#97074).
+abstract final class ClaudeEntrypoint {
+  static const variable = 'CLAUDE_CODE_ENTRYPOINT';
+  static const name = 'baocode';
+
+  /// What the CLI goes with other than the user's Claude sign-in: a key,
+  /// a server not Anthropic's, a cloud's.
+  static const _elsewhere = [
+    ClaudeModelVariables.baseUrl,
+    ClaudeModelVariables.authToken,
+    ClaudeModelVariables.apiKey,
+    'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_FOUNDRY',
+  ];
+
+  /// [name], for a session on the user's own Claude sign-in: none on a
+  /// provider ([env]), nor where [base] (the environment it starts in)
+  /// has it go elsewhere.
+  static Map<String, String> of(
+    Map<String, String>? env, [
+    Map<String, String> base = const {},
+  ]) {
+    if (env != null) return const {};
+    if (_elsewhere.any((name) => base[name]?.isNotEmpty ?? false)) {
+      return const {};
+    }
+    return const {variable: name};
+  }
 }

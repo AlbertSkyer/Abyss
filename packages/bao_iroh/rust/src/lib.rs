@@ -33,8 +33,8 @@ use iroh::{
     Endpoint, EndpointAddr, PublicKey, RelayConfig, RelayMap, RelayMode, RelayUrl, SecretKey,
     TransportAddr, Watcher,
     endpoint::{
-        BindOpts, Connection, IdleTimeout, QuicTransportConfig, ReadExactError, RecvStream,
-        SendStream, VarInt, presets,
+        BindOpts, Connection, IdleTimeout, NetReportConfig, QuicTransportConfig, ReadExactError,
+        RecvStream, SendStream, VarInt, presets,
     },
 };
 use serde::Deserialize;
@@ -83,6 +83,7 @@ struct StreamObj {
 /// A message to write (and the call to answer once written), or the end.
 enum Out {
     Message(Vec<u8>, i64, u64),
+    RawMessage(Vec<u8>, i64, u64),
     Finish(i64, u64),
 }
 
@@ -389,10 +390,13 @@ async fn bind(secret: &[u8; 32], config: &BindConfig, port: u16) -> Result<Endpo
         .keep_alive_interval(Duration::from_millis(config.keep_alive_ms))
         .max_idle_timeout(Some(idle))
         .build();
+    let mut net_report = NetReportConfig::default();
+    net_report.captive_portal_check = false;
     let mut builder = Endpoint::builder(presets::Minimal)
         .secret_key(SecretKey::from_bytes(secret))
         .alpns(vec![config.alpn.clone().into_bytes()])
         .relay_mode(relay_mode)
+        .net_report_config(net_report)
         .transport_config(transport);
     if !config.ip {
         builder = builder.clear_ip_transports();
@@ -666,7 +670,7 @@ async fn write_loop(
     loop {
         let next = tokio::select! {
             biased;
-            _ = reset.wait_for(|reset| *reset) => {
+            _ = reset_asked(&mut reset) => {
                 let _ = send.reset(VarInt::from_u32(0));
                 break;
             }
@@ -682,7 +686,17 @@ async fn write_loop(
                     Err(e) => Err(Fail::Err(e)),
                     Ok(frame) => tokio::select! {
                         written = send.write_all(&frame) => written.map_err(|e| Fail::End(e.to_string())),
-                        _ = reset.wait_for(|reset| *reset) => Err(Fail::End("reset".into())),
+                        _ = reset_asked(&mut reset) => Err(Fail::End("reset".into())),
+                    },
+                };
+                answer(generation, req, written.map(|()| (Vec::new(), 0)));
+            }
+            Some(Out::RawMessage(message, req, generation)) => {
+                let written = match frame::encode_raw(&message) {
+                    Err(e) => Err(Fail::Err(e)),
+                    Ok(frame) => tokio::select! {
+                        written = send.write_all(&frame) => written.map_err(|e| Fail::End(e.to_string())),
+                        _ = reset_asked(&mut reset) => Err(Fail::End("reset".into())),
                     },
                 };
                 answer(generation, req, written.map(|()| (Vec::new(), 0)));
@@ -696,8 +710,19 @@ async fn write_loop(
     // Reset: what was asked to be written never will be.
     queue.close();
     while let Some(out) = queue.recv().await {
-        let (Out::Message(_, req, generation) | Out::Finish(req, generation)) = out;
+        let (Out::Message(_, req, generation)
+        | Out::RawMessage(_, req, generation)
+        | Out::Finish(req, generation)) = out;
         answer(generation, req, Err(Fail::End("reset".into())));
+    }
+}
+
+/// Once the stream is to be reset. Let go of without that (the handle
+/// released, by Dart or its garbage collector), never: what was asked is
+/// still written, then the stream finished.
+async fn reset_asked(reset: &mut watch::Receiver<bool>) {
+    if reset.wait_for(|reset| *reset).await.is_err() {
+        std::future::pending::<()>().await;
     }
 }
 
@@ -826,6 +851,24 @@ pub unsafe extern "C" fn bi_stream_send(req: i64, handle: i64, data: *const u8, 
         Ok(stream) => {
             if let Err(mpsc::error::SendError(Out::Message(_, req, generation))) =
                 stream.out.send(Out::Message(message, req, generation))
+            {
+                answer(generation, req, Err(Fail::End("reset".into())));
+            }
+        }
+        Err(fail) => answer(generation, req, Err(fail)),
+    }
+}
+
+/// Sends the [len] bytes at [data] as one message without deflate (`flags = 0`),
+/// after those asked for before; done once written.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn bi_stream_send_raw(req: i64, handle: i64, data: *const u8, len: usize) {
+    let generation = generation();
+    let message = unsafe { bytes(data, len) }.to_vec();
+    match stream_of(handle) {
+        Ok(stream) => {
+            if let Err(mpsc::error::SendError(Out::RawMessage(_, req, generation))) =
+                stream.out.send(Out::RawMessage(message, req, generation))
             {
                 answer(generation, req, Err(Fail::End("reset".into())));
             }

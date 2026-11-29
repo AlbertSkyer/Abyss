@@ -112,7 +112,13 @@ class ChannelAttentionHost implements AttentionHost {
   set onOpen(void Function(String? id)? handler) => _onOpen = handler;
 
   Future<Object?> _handle(MethodCall call) async {
-    if (call.method == 'open') _onOpen?.call(call.arguments as String?);
+    switch (call.method) {
+      case 'open':
+        _onOpen?.call(call.arguments as String?);
+      // Windows: the tray icon could not go up (Shell_NotifyIcon's error).
+      case 'trayFailed':
+        appEvent('tray', 'icon not added: error ${call.arguments}');
+    }
     return null;
   }
 
@@ -170,6 +176,8 @@ class ChannelAttentionHost implements AttentionHost {
     }
     return false;
   }
+
+  Future<bool> ensureTray() async => await _invoke<bool>('ensureTray') == true;
 
   @override
   Future<String?> pickSound() async => AppPlatform.isLinux

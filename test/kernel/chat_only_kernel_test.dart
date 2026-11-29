@@ -1,4 +1,7 @@
+import 'dart:io';
+
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/kernel/claude_code/agent_task_ledger.dart';
 import 'package:baocode/kernel/transcript.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
@@ -72,11 +75,17 @@ void main() {
     test(
       'ordinary agent turns do not receive the temporary chat note',
       () async {
+        final root = await Directory.systemTemp.createTemp('abyss-main-turn-');
+        addTearDown(() => root.delete(recursive: true));
+        final ledger = await AgentTaskLedger.open(
+          path: '${root.path}/ledger.json',
+        );
         final cli = FakeCli();
         final kernel = ClaudeCodeKernel(
           MockKernels.claudeCode,
           const KernelContext(cwd: '/p'),
           start: (_) async => cli,
+          taskLedger: Future.value(ledger),
           providerEnvironment: (_, _) async => const {},
         );
         addTearDown(kernel.dispose);

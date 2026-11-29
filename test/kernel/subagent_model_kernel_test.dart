@@ -54,11 +54,16 @@ void main() {
   test('Abyss routes selected pool models through CLI aliases without changing agent type', () async {
     final providers = ModelProviders.memory(providers: _providers);
     await providers.setSubagentPool(['@fx/gpt-6.1-sol', '@ap/gpt-6.1-sol']);
+    final root = await Directory.systemTemp.createTemp('abyss-model-alias-');
+    addTearDown(() => root.delete(recursive: true));
+    final ledger = await AgentTaskLedger.open(path: '${root.path}/ledger.json');
+    addTearDown(ledger.flush);
     late FakeCli cli;
     late ClaudeLaunch launched;
     final kernel = ClaudeCodeKernel(
       MockKernels.claudeCode,
       const KernelContext(cwd: '/p', settings: {'model': '@fx/gpt-6.1-sol'}),
+      taskLedger: Future.value(ledger),
       start: (launch) async {
         launched = launch;
         return cli = FakeCli();

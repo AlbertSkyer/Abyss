@@ -1,3 +1,4 @@
+import 'package:bao_remote/acp.dart' show AgyLaunchOptions;
 import 'package:baocode/chat/side_panel/file_link.dart';
 import 'package:baocode/chat/widgets/markdown_view.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
@@ -270,6 +271,26 @@ void main() {
         const FileLink('/D:/other/a.dart').resolveIn(r'C:\p', paths: windows),
         r'D:\other\a.dart',
       );
+      // Git Bash's `/e/…` (issue #1145), not `\e\…` on the current drive.
+      expect(
+        const FileLink('/e/project/a.sql').resolveIn(r'C:\p', paths: windows),
+        r'E:\project\a.sql',
+      );
+      expect(
+        const FileLink('/cygdrive/e/a.sql').resolveIn(r'C:\p', paths: windows),
+        r'E:\a.sql',
+      );
+      expect(const FileLink('/e').resolveIn(r'C:\p', paths: windows), r'E:\');
+      // A folder's name longer than a letter is not a drive.
+      expect(
+        const FileLink('/etc/a.conf').resolveIn(r'C:\p', paths: windows),
+        r'\etc\a.conf',
+      );
+      // Not on macOS or Linux, where `/e` is a folder.
+      expect(
+        const FileLink('/e/a.sql').resolveIn('/p', paths: p.posix),
+        '/e/a.sql',
+      );
     });
   });
 
@@ -324,6 +345,10 @@ see also `pubspec.yaml` and [the site](https://baocode.dev).
     expect(prompt, contains(ClaudeLaunch.formatting));
     expect(ClaudeLaunch.fileLinks, contains('#L42-L58'));
     expect(ClaudeLaunch.formatting, contains(r'\(...\)'));
+    expect(
+      ClaudeLaunch.appendedSystemPrompt,
+      AgyLaunchOptions.defaultAppendedSystemPrompt,
+    );
     // Its examples parse as it asks them to be written.
     expect(
       FileLink.parseHref('/absolute/path/to/file#L42'),

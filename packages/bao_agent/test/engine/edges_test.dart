@@ -60,6 +60,24 @@ void main() {
     expect(h.permissionRequests.map((r) => r['tool_name']), ['ExitPlanMode']);
   });
 
+  test('ExitPlanMode out of plan mode: the user is not asked, the model is '
+      'told to carry the plan out', () async {
+    // A model that took the plan mode it had left as standing called it
+    // again and again for an approval it already had.
+    h = await Harness.start(permissionMode: 'acceptEdits');
+    h.model.script.addAll([
+      Reply.tool('ExitPlanMode', {}),
+      Reply.text('on it'),
+    ]);
+    h.onPermission = (request) async => fail('asked: $request');
+    await h.turn('go');
+    expect(h.permissionRequests, isEmpty);
+    expect(
+      '${h.toolResults.single['content']}',
+      contains('do not call ExitPlanMode again'),
+    );
+  });
+
   test('a plan sent rather than written is kept in its file, which the '
       'user is shown', () async {
     // #298: the file named was not there, and its tab said so.
@@ -535,7 +553,8 @@ void main() {
     expect('${bad['content']}', contains('not valid JSON'));
     expect('${u16['content']}', allOf(contains('héllo'), contains('wörld')));
     expect(jsonEncode(pdf['content']), contains('application/pdf'));
-    expect(jsonEncode(pages['content']), contains('application/pdf'));
+    // Never the whole document for pages it cannot give.
+    expect('${pages['content']}', contains('at most 20'));
     expect(edit['is_error'], isNot(isTrue));
     final written = File(p.join(h.cwd, 'u16.txt')).readAsBytesSync();
     expect(written.sublist(0, 2), [0xFF, 0xFE]);

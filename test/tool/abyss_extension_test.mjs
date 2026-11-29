@@ -294,7 +294,7 @@ test('new-directory build has the Abyss identity, references and a loadable zip'
   // The ordinary package's source manifest is not staged or rewritten.
   assert.equal(originalManifest.background.service_worker, 'background.js');
   assert.equal(originalManifest.action.default_title, 'BaoCode');
-  assert.equal(originalManifest.version, '0.2.0');
+  assert.equal(originalManifest.version, '0.2.1');
   assert.ok(!existsSync(join(source, 'icons', 'identity.js')));
 });
 

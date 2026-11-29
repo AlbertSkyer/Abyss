@@ -12,9 +12,12 @@ set(BROWSER_BRIDGE_MANIFEST "${CMAKE_CURRENT_BINARY_DIR}/${APP_BROWSER_MANIFEST}
 add_executable(${APP_BROWSER_HOST_TARGET} "host.cpp")
 apply_standard_settings(${APP_BROWSER_HOST_TARGET})
 target_compile_options(${APP_BROWSER_HOST_TARGET} PRIVATE /utf-8)
+# _WIN32_WINNT 0x0600: QueryFullProcessImageNameW, which says which browser
+# started this host (browser_path in host.cpp).
 target_compile_definitions(${APP_BROWSER_HOST_TARGET} PRIVATE
-  "NOMINMAX" "WIN32_LEAN_AND_MEAN")
+  "NOMINMAX" "WIN32_LEAN_AND_MEAN" "_WIN32_WINNT=0x0600")
 target_include_directories(${APP_BROWSER_HOST_TARGET} PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}")
+# advapi32: the endpoint file's owner and DACL (abyss_endpoint_allowed).
 target_link_libraries(${APP_BROWSER_HOST_TARGET} PRIVATE
   "ws2_32.lib" "advapi32.lib")

@@ -6,7 +6,9 @@ import 'package:bao_agent/bao_agent.dart';
 import '../../bash_exe/bao_bash.dart';
 import '../../models/launch_environment.dart';
 import '../../network/network_proxy_io.dart';
+import '../../network/tls.dart';
 import 'claude_code_transport.dart';
+import 'claude_core_setting.dart';
 import 'claude_environment.dart';
 import 'core_ripgrep_io.dart';
 
@@ -62,11 +64,16 @@ class DartCoreTransport implements ClaudeCodeTransport {
       ..addAll(ClaudeLaunch.environment)
       ..addAll(ClaudeEnvironment.stateDirectory(base));
     await CoreRipgrep.addTo(environment);
-    // Its commands run with BaoCode Bash, where it is installed (Windows).
-    if (BaoBash.executable case final bash?) {
-      environment[Shell.baoBashVariable] = bash;
-    }
+    // Its commands run in the shell Settings → General → Command Line
+    // picks (Windows): BaoCode Bash where installed, unless another.
+    environment.addAll(BaoBash.coreEnvironment());
     final instructions = launch.instructions;
+    final customPrompt = launch.ownPrompt ? null : CoreSystemPrompt.current();
+    final appendedParts = [
+      ClaudeLaunch.appendedSystemPrompt,
+      ?customPrompt?.appended,
+      if (instructions != null && instructions.isNotEmpty) instructions,
+    ];
     return EngineOptions(
       cwd: launch.cwd,
       resume: launch.resume,
@@ -90,15 +97,14 @@ class DartCoreTransport implements ClaudeCodeTransport {
       // Only the app's servers then, as the CLI's --strict-mcp-config.
       strictMcpConfig: launch.tools != null && !launch.userServers,
       systemPrompt: launch.ownPrompt ? instructions ?? '' : null,
-      appendSystemPrompt: launch.ownPrompt
-          ? null
-          : instructions == null || instructions.isEmpty
-          ? ClaudeLaunch.appendedSystemPrompt
-          : '${ClaudeLaunch.appendedSystemPrompt}\n\n$instructions',
-      promptSuggestions: launch.promptSuggestions,
+      coreSystemPrompt: customPrompt?.coreOverride,
+      appendSystemPrompt: launch.ownPrompt ? null : appendedParts.join('\n\n'),
       environment: environment,
       // Only this core routes the pool; the CLI is started without it.
       subagentPool: launch.subagentPool,
+      // The machine's own certificates, as the app's requests trust them:
+      // the core bundles Mozilla's roots alone.
+      rootCertificates: pemCertificates(await systemCertificatesPem()),
     );
   }
 

@@ -10,6 +10,7 @@ import '../permissions/shell_command.dart';
 import '../util/ids.dart';
 import '../util/json.dart';
 import '../util/processes.dart';
+import '../util/windows_paths.dart';
 import 'tool.dart';
 
 /// Runs a shell command.
@@ -46,16 +47,23 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
 - End commit messages and pull request descriptions with the attribution lines the conversation gives in a <system-reminder>, when it gives any.''';
 
   /// What the shell is, where it is not what a model expects of the
-  /// platform: BaoCode Bash on Windows.
-  static String _shellNote(AgentSession session) => session.shell.baoBash
-      ? '- The shell is bash (BaoCode Bash), with `rg`, `grep`, `sed`, `awk`, `find`, `xargs`, `jq`, `tar` and the other usual Unix tools built in. Write paths as `C:\\x`, `C:/x` or `/c/x`: all name the same file. Windows programs on the PATH run as usual.\n'
-      : '';
+  /// platform: BaoCode Bash or PowerShell on Windows.
+  static String _shellNote(AgentSession session) => switch (session.shell) {
+    Shell(baoBash: true) => '- ${Shell.baoBashNote}\n',
+    Shell(kind: ShellKind.powershell) => '- ${Shell.powershellNote}\n',
+    _ => '',
+  };
 
   /// How to search, with what this machine has: a model told of `rg`
   /// where there is none spends a call finding that out, and one left to
   /// cmd.exe's own writes scripts to search with.
   static String _search(AgentSession session) {
     final posix = session.shell.posix;
+    if (session.shell.kind == ShellKind.powershell) {
+      return session.fileIndex.ripgrep != null
+          ? "To find files and what is in them, search here: `rg` for text, `rg --files -g '<glob>'` for names. Search rather than write a script to."
+          : 'To find files and what is in them, search here (ripgrep is not installed): `Get-ChildItem -Recurse -File | Select-String -Pattern "text"` for text, `Get-ChildItem -Recurse -Filter "*name*"` for names. Search rather than write a script to.';
+    }
     if (session.shell.baoBash || session.fileIndex.ripgrep != null) {
       return posix
           ? "To find files and what is in them, search here: `rg` (or `grep -rn`) for text, `rg --files -g '<glob>'` (or `find`) for names. Search rather than write a script to."
@@ -351,6 +359,8 @@ ${_shellNote(session)}- ${_search(session)} Keep a search narrow (a folder, a fi
       // Left in the temp folder.
     }
     if (ended == null || ended.isEmpty) return null;
+    // Git Bash's `pwd`: `/c/x`.
+    if (Platform.isWindows) ended = windowsDrivePath(ended);
     final permissions = context.session.permissions;
     if (permissions.inWorkingDirectories(ended) ||
         _sameDirectory(ended, context.cwd)) {

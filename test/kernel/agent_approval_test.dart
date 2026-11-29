@@ -1,5 +1,9 @@
+import 'dart:io';
+
 import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/kernel/claude_code/agent_task_ledger.dart';
 import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
@@ -9,15 +13,27 @@ import 'package:baocode/platform/app_edition.dart';
 import 'package:baocode/settings/abyss_workbench_settings.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../kernel_test.dart' show FakeCli, claude, recordedResponse;
+import '../kernel_test.dart' as harness show claude;
+import '../kernel_test.dart' show FakeCli, recordedResponse;
 
 /// A child agent (Agent/Task) is put to the user before it starts: what it
 /// is to do, and the model it would run on. The answer's model goes back to
 /// the core with the leave; a denial starts nothing.
 void main() {
   final automatic = AbyssWorkbenchSettings.automatic;
-  setUp(() => AbyssWorkbenchSettings.automatic = () => false);
+  late AgentTaskLedger ledger;
+  setUp(() async {
+    AbyssWorkbenchSettings.automatic = () => false;
+    final root = await Directory.systemTemp.createTemp('abyss-approval-test-');
+    addTearDown(() => root.delete(recursive: true));
+    ledger = await AgentTaskLedger.open(path: '${root.path}/ledger.json');
+    addTearDown(ledger.flush);
+  });
   tearDown(() => AbyssWorkbenchSettings.automatic = automatic);
+  ({ClaudeCodeKernel kernel, Transcript transcript, List<KernelEvent> events})
+  claude(FakeCli cli, {KernelContext context = const KernelContext(cwd: '/p')}) =>
+      harness.claude(cli, context: context, taskLedger: Future.value(ledger));
+
   void ask(
     FakeCli cli, {
     String id = 'ask-1',

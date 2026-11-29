@@ -58,18 +58,23 @@ class ClaudeLaunch {
     this.attribution = CommitAttribution.agent,
     this.persist = true,
     this.env,
+    this.builtinCore = false,
+    this.agy = false,
     this.settingsPath,
+    this.promptPath,
     this.directories = const [],
+    this.skillsDirectory,
     this.folderInstructions = true,
     this.readable = const [],
     this.instructions,
     this.ownPrompt = false,
+    this.approvesAll = false,
     this.models = const [],
+    this.additionalModels = const [],
     this.sdkServers = const [],
     this.tools,
     this.userServers = false,
     this.allowed = const [],
-    this.promptSuggestions = true,
     this.switches = ExtensionSwitches.none,
     this.subagentPool = const [],
   });
@@ -85,10 +90,6 @@ class ClaudeLaunch {
   /// Only BaoCode's own core routes it; the Claude Code CLI is given none,
   /// as it has no equivalent.
   final List<String> subagentPool;
-
-  /// Whether it suggests the next prompt after each turn
-  /// (`--prompt-suggestions`), each a request of its own.
-  final bool promptSuggestions;
 
   /// Folders it may read without asking, its tools' work outside them
   /// aside: where the long pastes it is told of are kept (PasteStore).
@@ -117,6 +118,10 @@ class ClaudeLaunch {
   /// an `--add-dir`, their `CLAUDE.md` read as [cwd]'s is.
   final List<String> directories;
 
+  /// A temporary directory holding projected local user skills on a remote
+  /// host: given as `--add-dir` without affecting [folderInstructions].
+  final String? skillsDirectory;
+
   /// Whether the `CLAUDE.md` of [directories] is read; not for those it
   /// only reaches into (a bot's, the user's projects).
   final bool folderInstructions;
@@ -130,6 +135,10 @@ class ClaudeLaunch {
   /// that does not code (a bot's).
   final bool ownPrompt;
 
+  /// Whether this session runs unattended (a bot: approvals and interactive
+  /// questions are answered automatically without desktop prompts).
+  final bool approvesAll;
+
   /// The session id to continue.
   final String? resume;
   final String? model;
@@ -138,6 +147,10 @@ class ClaudeLaunch {
   /// first sending each a request of its own, to see that it is one: a
   /// provider's, as `modelPicker` rows, which it takes as known.
   final List<String> models;
+
+  /// Qualified model refs the local proxy can route, not picker rows.
+  final List<String> additionalModels;
+
   final String? permissionMode;
   final String? effort;
 
@@ -173,6 +186,17 @@ class ClaudeLaunch {
   /// own; null for Claude Code as the user set it up.
   final Map<String, String>? env;
 
+  /// Whether it runs on BaoCode's own core whatever the setting says: an
+  /// upstream only it speaks to as it should (Antigravity's, whose prompt
+  /// and requests the CLI's would get the account turned away for), as
+  /// the session's model or one its roles pick (ModelProviders.builtinCoreOnly).
+  final bool builtinCore;
+
+  /// Whether it runs on Google's Antigravity CLI (`agy`, over ACP), the
+  /// session's model one of its: [model] its id, [effort] its thinking
+  /// level, [env] none.
+  final bool agy;
+
   /// A file the flag settings ([settings]) are written to, given in their
   /// place: so that a key in them is in no command line.
   final String? settingsPath;
@@ -186,15 +210,37 @@ class ClaudeLaunch {
     null => false,
   };
 
+  /// A file [systemPrompt] is written to, given in its place: so that a
+  /// long one (a bot's) does not take the command line past what the
+  /// system starts a process with.
+  final String? promptPath;
+
+  /// What it is told as its system prompt ([ownPrompt]), or after Claude
+  /// Code's own.
+  String get systemPrompt => ownPrompt
+      ? instructions ?? ''
+      : switch (instructions) {
+          final instructions? when instructions.isNotEmpty =>
+            '$appendedSystemPrompt\n\n$instructions',
+          _ => appendedSystemPrompt,
+        };
+
   /// This launch with its flag settings in the file at [path].
   ClaudeLaunch withSettingsFile(String path) => copyWith(settingsPath: path);
 
-  /// This launch in [cwd], or with [env], or its flag settings in the file
-  /// at [settingsPath].
+  /// This launch with [systemPrompt] in the file at [path].
+  ClaudeLaunch withPromptFile(String path) => copyWith(promptPath: path);
+
+  /// This launch in [cwd], or with [env], or with [skillsDirectory], or its
+  /// flag settings in the file at [settingsPath], or its prompt in the file at
+  /// [promptPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
     Map<String, String>? env,
+    String? skillsDirectory,
     String? settingsPath,
+    String? promptPath,
+    String? instructions,
   }) => ClaudeLaunch(
     cwd: cwd ?? this.cwd,
     resume: resume,
@@ -207,17 +253,23 @@ class ClaudeLaunch {
     attribution: attribution,
     persist: persist,
     env: env ?? this.env,
+    builtinCore: builtinCore,
+    agy: agy,
     settingsPath: settingsPath ?? this.settingsPath,
+    promptPath: promptPath ?? this.promptPath,
     directories: directories,
+    skillsDirectory: skillsDirectory ?? this.skillsDirectory,
     folderInstructions: folderInstructions,
     readable: readable,
-    instructions: instructions,
+    instructions: instructions ?? this.instructions,
     ownPrompt: ownPrompt,
+    approvesAll: approvesAll,
     models: models,
+    additionalModels: additionalModels,
     sdkServers: sdkServers,
     tools: tools,
+    userServers: userServers,
     allowed: allowed,
-    promptSuggestions: promptSuggestions,
     switches: switches,
     subagentPool: subagentPool,
   );
@@ -275,9 +327,9 @@ class ClaudeLaunch {
   }
 
   /// A provider's session's models, let through the user's own
-  /// `availableModels`: those it is switched to and starts on, and its
-  /// roles' (see [allowedModels]).
-  List<String> get allowlist => allowedModels(env, [...models, ?model]);
+  /// `availableModels`: its picker rows, routed refs and roles at launch.
+  List<String> get allowlist =>
+      allowedModels(env, [...models, ...additionalModels, ?model]);
 
   /// The user's own setup set empty, in the shell's environment or their
   /// settings' `env`: `CLAUDE_CODE_EFFORT_LEVEL` would hold every request
@@ -329,8 +381,6 @@ class ClaudeLaunch {
     'stdio',
     '--thinking-display',
     thinkingDisplay,
-    // A prompt_suggestion message after each turn.
-    if (promptSuggestions) '--prompt-suggestions',
     if (permissionMode case final mode?) ...['--permission-mode', mode],
     if (model case final model? when model != 'default') ...['--model', model],
     if (effort case final effort?) ...['--effort', effort],
@@ -340,6 +390,7 @@ class ClaudeLaunch {
     ],
     if (resume case final id?) ...['--resume', id],
     for (final directory in directories) ...['--add-dir', directory],
+    if (skillsDirectory case final dir?) ...['--add-dir', dir],
     if (!withSettings)
       ...const <String>[]
     else if (settingsPath case final path?) ...[
@@ -365,16 +416,12 @@ class ClaudeLaunch {
       '--allowedTools',
       sdkServers.map((name) => 'mcp__$name').join(','),
     ],
-    if (ownPrompt) ...[
-      '--system-prompt',
-      instructions ?? '',
+    if (promptPath case final path?) ...[
+      ownPrompt ? '--system-prompt-file' : '--append-system-prompt-file',
+      path,
     ] else ...[
-      '--append-system-prompt',
-      switch (instructions) {
-        final instructions? when instructions.isNotEmpty =>
-          '$appendedSystemPrompt\n\n$instructions',
-        _ => appendedSystemPrompt,
-      },
+      ownPrompt ? '--system-prompt' : '--append-system-prompt',
+      systemPrompt,
     ],
   ];
 
@@ -424,9 +471,14 @@ When you mention a specific file or folder in your reply (one you read, changed,
 The chat renders GitHub-flavored Markdown, and also:
 - Math (TeX): inline $E=mc^2$ or \(...\); display $$...$$ or \[...\] on lines of their own. Not in a ```math fence, which shows as code.
 - Mermaid: a ```mermaid block is drawn as a diagram (flowchart, sequence, class, state, ER, gantt, pie, mindmap, timeline, gitGraph…). Prefer flowchart LR to TD: the chat is wider than it is tall. Keep it under about 100 nodes and 200 lines, and quote labels with symbols: A["load (cached)"]; a larger or invalid one shows as its source.
-- Images: ![alt](path/to/shot.png) shows a local image inline.
+- Images: ![alt](path/to/shot.png) shows a local image inline. If the path contains spaces, wrap it in angle brackets: ![alt](</Users/me/My Project/shot.png>).
 - Folding: <details><summary>Title</summary> … </details>, the tags on lines of their own, folds long logs or output away.
 Use them where they make the answer clearer (a diagram for a flow or a structure, math for a formula), not as decoration. Other HTML shows as text.
+
+Writing style:
+- Keep lists flat (at most one level; never nest bullet or numbered lists). To group items, use a heading (###) or a short bold lead-in followed by a flat list—never put sub-bullets under a bullet or use filenames as parent list items.
+- Use inline code (backticks) sparingly: only for commands, config keys, or exact identifiers that need to be distinguished, not for every term or full function signatures with parameter lists.
+- Summarize changes by user-visible behavior and outcome, not a file-by-file inventory of internal helpers or private symbols. Attach file links naturally at the end of a point, and mention internal function names only when the user asks for implementation details.
 </formatting>''';
 
   /// Lets the host rewind the files a turn changed, and has the CLI say

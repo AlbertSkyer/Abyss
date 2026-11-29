@@ -1,10 +1,10 @@
 # Compiles the real production Attention implementation and exercises its
 # TrayIcon and BadgeIcon without starting the application or changing the tray.
-# BaoCode is compared pixel-for-pixel with attention.cpp before the tray fix.
+# BaoCode is compared pixel-for-pixel with the matching upstream release.
 [CmdletBinding()]
 param(
   [string]$OutputDirectory = '',
-  [string]$Revision = '8419c946443ea26b231ed38dc38adcf6fd97fe04'
+  [string]$Revision = 'c314312ffec077b0de9d94f43492863e0df7d251'
 )
 $ErrorActionPreference = 'Stop'
 $test = $PSScriptRoot

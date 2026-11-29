@@ -1,0 +1,393 @@
+import 'package:baocode/chat/chat_models.dart';
+import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/chat/reply_suggestions.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/prompt_suggestions.dart';
+import 'package:baocode/link/chat_codec.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+import '../kernel_test.dart' show FakeCli;
+
+const _t = ReplySuggestions.tag;
+const _b = ReplySuggestions.buttonTag;
+
+String _said(String text) => '<$_t>$text</$_t>';
+String _btn(String text) => '[$_b:$text]';
+
+void main() {
+  group('in the text (next-button)', () {
+    test('space-separated buttons on the last line are extracted', () {
+      final raw = '改好了，测试都过了。\n\n${_btn('帮我看看xxx')} ${_btn('创建一个xxx')}\n';
+      expect(ReplySuggestions.strip(raw), '改好了，测试都过了。');
+      expect(ReplySuggestions.of(raw), ['帮我看看xxx', '创建一个xxx']);
+      final item = AssistantTextItem(raw);
+      expect(item.raw, raw);
+      expect(item.text, '改好了，测试都过了。');
+      expect(item.suggestions, ['帮我看看xxx', '创建一个xxx']);
+    });
+
+    test('one still being written is hidden, its bracket prefix too', () {
+      for (final tail in [
+        '[',
+        '[n',
+        '[next-',
+        '[$_b',
+        '[$_b:',
+        '[$_b:提交',
+        '[$_b:Run tests',
+      ]) {
+        expect(ReplySuggestions.strip('好了\n${_btn('a')} $tail'), '好了');
+        expect(ReplySuggestions.strip('好了\n$tail'), '好了');
+      }
+      expect(ReplySuggestions.of('好了\n${_btn('a')} [$_b:提交'), ['a']);
+    });
+
+    test('ordinary brackets, code and mid-text buttons stay', () {
+      final middle = '写 ${_btn('x')} 就行，然后接着说。';
+      expect(ReplySuggestions.strip(middle), middle);
+      expect(ReplySuggestions.of(middle), isEmpty);
+      const code = '格式是 `[$_b:跑测试]`';
+      expect(ReplySuggestions.strip(code), code);
+      const openCode = '格式是 `[$_b:跑测试';
+      expect(ReplySuggestions.strip(openCode), openCode);
+      const array = 'arr[';
+      expect(ReplySuggestions.strip(array), array);
+      const other = 'a [b';
+      expect(ReplySuggestions.strip(other), other);
+      const spaced = '好了\n[n ';
+      expect(ReplySuggestions.strip(spaced), spaced);
+      expect(
+        ReplySuggestions.strip('好了\n${_btn('a')} 后面还有字'),
+        '好了\n${_btn('a')} 后面还有字',
+      );
+      expect(ReplySuggestions.of('好了\n${_btn('a')} 后面还有字'), isEmpty);
+    });
+
+    test(
+      'multiline, list markers, code, and full-width colon are tolerated',
+      () {
+        final raw = [
+          '改好了。',
+          '',
+          '- ${_btn('跑 `npm test`')}',
+          '2. [$_b：查看 diff]',
+          '* ${_btn('先别动（等我看看）')}',
+        ].join('\n');
+        expect(ReplySuggestions.strip(raw), '改好了。');
+        expect(ReplySuggestions.of(raw), [
+          '跑 `npm test`',
+          '查看 diff',
+          '先别动（等我看看）',
+        ]);
+      },
+    );
+
+    test('at most four, none empty or too long', () {
+      final raw = [
+        'ok',
+        '${_btn('a')} ${_btn('')} ${_btn('x' * (ReplySuggestions.maxLength + 1))} '
+            '${_btn('b')} ${_btn('c')} ${_btn('d')} ${_btn('e')}',
+      ].join('\n');
+      expect(ReplySuggestions.strip(raw), 'ok');
+      expect(ReplySuggestions.of(raw), ['a', 'b', 'c', 'd']);
+    });
+
+    test('write produces button format and empty list leaves text as is', () {
+      expect(ReplySuggestions.write('ok', const []), 'ok');
+      final written = ReplySuggestions.write('ok', ['跑测试', '提交吧']);
+      expect(written, 'ok\n[$_b:跑测试] [$_b:提交吧]');
+      expect(ReplySuggestions.strip(written), 'ok');
+      expect(ReplySuggestions.of(written), ['跑测试', '提交吧']);
+    });
+
+    test('a phone is sent the text without them, and they apart', () {
+      final raw = 'ok\n${_btn('a')} ${_btn('b')}';
+      final json = ChatCodec.encode(AssistantTextItem(raw));
+      expect(json['text'], 'ok');
+      expect(json['suggest'], ['a', 'b']);
+      final back = ChatCodec.decode(json) as AssistantTextItem;
+      expect(back.text, 'ok');
+      expect(back.suggestions, ['a', 'b']);
+    });
+
+    test('cached parse returns identical results for long text with markers and repeated reads', () {
+      final body = '${'这是一段很长的回复内容，中间有 [1] 和 a < b。\n' * 300}结束。';
+      final raw = '$body\n\n12. ${_btn('继续优化')} ${_btn('查看 diff')}';
+      final item = AssistantTextItem(raw);
+
+      expect(item.text, body);
+      expect(item.suggestions, ['继续优化', '查看 diff']);
+      // Repeated reads hit the cache and return identical instances.
+      expect(identical(item.text, ReplySuggestions.strip(raw)), isTrue);
+      expect(identical(item.suggestions, ReplySuggestions.of(raw)), isTrue);
+    });
+  });
+
+  group('in the text (legacy XML tag compatibility)', () {
+    test('those at the end are taken out of what it said', () {
+      final raw = '改好了，测试都过了。\n\n${_said('提交吧')}\n${_said('再跑一遍')}\n';
+      expect(ReplySuggestions.strip(raw), '改好了，测试都过了。');
+      expect(ReplySuggestions.of(raw), ['提交吧', '再跑一遍']);
+      final item = AssistantTextItem(raw);
+      expect(item.raw, raw);
+      expect(item.text, '改好了，测试都过了。');
+      expect(item.suggestions, ['提交吧', '再跑一遍']);
+    });
+
+    test('one still being written is hidden, its tag too', () {
+      for (final tail in [
+        '<',
+        '<reply_sugg',
+        '<$_t>',
+        '<$_t>提交',
+        '<$_t>提交</',
+        '<$_t>提交</reply_su',
+      ]) {
+        expect(ReplySuggestions.strip('好了\n${_said('a')}\n$tail'), '好了');
+        expect(ReplySuggestions.strip('好了\n$tail'), '好了');
+      }
+      expect(ReplySuggestions.of('好了\n${_said('a')}\n<$_t>提交'), ['a']);
+    });
+
+    test('one spoken of, not at the end or in code, stays', () {
+      final middle = '写 ${_said('x')} 就行，然后接着说。';
+      expect(ReplySuggestions.strip(middle), middle);
+      expect(ReplySuggestions.of(middle), isEmpty);
+      const code = '标签是 `<$_t>`';
+      expect(ReplySuggestions.strip(code), code);
+      const other = 'a <b';
+      expect(ReplySuggestions.strip(other), other);
+      expect(ReplySuggestions.strip('no tags'), 'no tags');
+    });
+
+    test('code and punctuation in one, a list marker before it (#1276)', () {
+      final raw = [
+        '改好了。',
+        '',
+        '- ${_said('跑一下 `npm test`，再提交')}',
+        '2. ${_said('Why? It "worked" before!')}',
+        '* ${_said('先别动（等我看看）…')}',
+      ].join('\n');
+      expect(ReplySuggestions.strip(raw), '改好了。');
+      expect(ReplySuggestions.of(raw), [
+        '跑一下 `npm test`，再提交',
+        'Why? It "worked" before!',
+        '先别动（等我看看）…',
+      ]);
+    });
+
+    test('one written as something else leaves all as text', () {
+      final raw = [
+        '好了',
+        _said('帮我启动开发服务器'),
+        '<｜DSML｜parameter name="description" string="true">确认启动方式'
+            '</｜DSML｜parameter>',
+        '</｜DSML｜invoke>',
+      ].join('\n');
+      expect(ReplySuggestions.strip(raw), raw);
+      expect(ReplySuggestions.of(raw), isEmpty);
+    });
+
+    test('at most four, none too long', () {
+      final raw = [
+        'ok',
+        _said('a'),
+        _said('x' * (ReplySuggestions.maxLength + 1)),
+        _said('b'),
+        _said('c'),
+        _said('d'),
+        _said('e'),
+      ].join('\n');
+      expect(ReplySuggestions.of(raw), ['a', 'b', 'c', 'd']);
+    });
+
+    test('all in one tag, a line each: each its own', () {
+      final raw = '好了。\n${_said('帮我删掉这条\n\n  我自己点删除\r\n先留着，别动它')}';
+      expect(ReplySuggestions.strip(raw), '好了。');
+      expect(ReplySuggestions.of(raw), ['帮我删掉这条', '我自己点删除', '先留着，别动它']);
+    });
+
+    test('a phone is sent the text without them, and they apart', () {
+      final raw = 'ok\n${_said('a')}\n${_said('b')}';
+      final json = ChatCodec.encode(AssistantTextItem(raw));
+      expect(json['text'], 'ok');
+      expect(json['suggest'], ['a', 'b']);
+      final back = ChatCodec.decode(json) as AssistantTextItem;
+      expect(back.text, 'ok');
+      expect(back.suggestions, ['a', 'b']);
+    });
+  });
+
+  test('the agent is told when they turn on, a word while on, and once '
+      'when off', () {
+    expect(ReplySuggestions.notes(wanted: true, told: null, suggested: false), [
+      ReplySuggestions.on,
+    ]);
+    expect(ReplySuggestions.notes(wanted: true, told: true, suggested: true), [
+      ReplySuggestions.stillOn,
+    ]);
+    expect(
+      ReplySuggestions.notes(wanted: true, told: false, suggested: false),
+      [ReplySuggestions.on],
+    );
+    expect(ReplySuggestions.notes(wanted: false, told: true, suggested: true), [
+      ReplySuggestions.off,
+    ]);
+    expect(
+      ReplySuggestions.notes(wanted: false, told: false, suggested: false),
+      isEmpty,
+    );
+    // Off before any this run: only if the conversation has some.
+    expect(
+      ReplySuggestions.notes(wanted: false, told: null, suggested: false),
+      isEmpty,
+    );
+    expect(ReplySuggestions.notes(wanted: false, told: null, suggested: true), [
+      ReplySuggestions.off,
+    ]);
+  });
+
+  group('a conversation', () {
+    var suggests = true;
+    setUp(() {
+      suggests = true;
+      PromptSuggestions.current = () => suggests;
+    });
+    tearDown(() => PromptSuggestions.current = () => true);
+
+    ({ChatSession session, List<ClaudeLaunch> launches}) start(FakeCli cli) {
+      final launches = <ClaudeLaunch>[];
+      late final KernelDescriptor descriptor;
+      descriptor = KernelDescriptor(
+        id: 'claude-code',
+        label: 'Claude Code',
+        icon: Icons.auto_awesome_rounded,
+        description: '',
+        create: (context) => ClaudeCodeKernel(
+          descriptor,
+          context,
+          start: (launch) async {
+            launches.add(launch);
+            return cli;
+          },
+        ),
+      );
+      final session = ChatSession(
+        kernel: descriptor,
+        kernels: [descriptor],
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
+      return (session: session, launches: launches);
+    }
+
+    /// What was written of the user's message [n] (from 0): its text and
+    /// the notes with it.
+    List<String> notesOf(FakeCli cli, int n) {
+      final content = (cli.users[n]['message'] as Map)['content'];
+      return [
+        if (content is List)
+          for (final block in content)
+            if ((block as Map)['text'] case final String text) text,
+      ];
+    }
+
+    void turn(FakeCli cli, String text) => cli
+      ..push({
+        'type': 'assistant',
+        'parent_tool_use_id': null,
+        'message': {
+          'id': 'msg-${text.hashCode}',
+          'role': 'assistant',
+          'content': [
+            {'type': 'text', 'text': text},
+          ],
+        },
+      })
+      ..push({'type': 'result', 'subtype': 'success', 'is_error': false});
+
+    test('Claude Code is never started to suggest prompts itself', () async {
+      final cli = FakeCli();
+      final (:session, :launches) = start(cli);
+      session.send(const ComposerMessage(text: 'hi'), from: UserPlace.computer);
+      await pumpEventQueue();
+      expect(
+        launches.single.arguments,
+        isNot(contains('--prompt-suggestions')),
+      );
+      expect(cli.requests('initialize').single['promptSuggestions'], isFalse);
+    });
+
+    test('the user\'s messages tell the agent; what the app sends does '
+        'not', () async {
+      final cli = FakeCli();
+      final (:session, launches: _) = start(cli);
+      session.send(const ComposerMessage(text: 'hi'), from: UserPlace.computer);
+      await pumpEventQueue();
+      expect(notesOf(cli, 0), contains(ReplySuggestions.on));
+      turn(cli, 'hello\n${_said('改一下')}\n${_said('先别动')}');
+      await pumpEventQueue();
+      expect(session.replySuggestions, ['改一下', '先别动']);
+      expect(
+        (session.itemAt(session.itemCount - 1) as AssistantTextItem).text,
+        'hello',
+      );
+
+      // Turned off: none shown, and the agent told so once.
+      suggests = false;
+      expect(session.replySuggestions, isEmpty);
+      session.send(const ComposerMessage(text: 'go'), from: UserPlace.computer);
+      await pumpEventQueue();
+      expect(notesOf(cli, 1), contains(ReplySuggestions.off));
+      turn(cli, 'done');
+      await pumpEventQueue();
+      session.send(const ComposerMessage(text: 'more'), from: UserPlace.phone);
+      await pumpEventQueue();
+      expect(notesOf(cli, 2), isNot(contains(ReplySuggestions.off)));
+      turn(cli, 'done');
+      await pumpEventQueue();
+
+      suggests = true;
+      session.send(const ComposerMessage(text: 'note from the app'));
+      await pumpEventQueue();
+      expect(notesOf(cli, 3), ['note from the app']);
+      turn(cli, 'ok');
+      await pumpEventQueue();
+      session.send(const ComposerMessage(text: 'on'), from: UserPlace.computer);
+      await pumpEventQueue();
+      expect(notesOf(cli, 4), contains(ReplySuggestions.on));
+      // Once a message is sent, none of the turn before.
+      expect(session.replySuggestions, isEmpty);
+      turn(cli, 'yes\n${_said('a')}');
+      await pumpEventQueue();
+      session.send(const ComposerMessage(text: 'x'), from: UserPlace.computer);
+      await pumpEventQueue();
+      expect(notesOf(cli, 5), contains(ReplySuggestions.stillOn));
+    });
+
+    test('turning them on or off does not start Claude Code again', () async {
+      final cli = FakeCli();
+      final (:session, :launches) = start(cli);
+      session.send(const ComposerMessage(text: 'hi'), from: UserPlace.computer);
+      await pumpEventQueue();
+      cli.push({'type': 'system', 'subtype': 'init', 'session_id': 's1'});
+      turn(cli, 'ok');
+      await pumpEventQueue();
+      suggests = false;
+      session.send(const ComposerMessage(text: 'go'), from: UserPlace.computer);
+      await pumpEventQueue();
+      expect(launches, hasLength(1));
+      expect(cli.closed, isFalse);
+    });
+  });
+
+  test('the setting reads on unless set to false', () {
+    expect(PromptSuggestions.enabled(null), isTrue);
+    expect(PromptSuggestions.enabled(true), isTrue);
+    expect(PromptSuggestions.enabled('off'), isTrue);
+    expect(PromptSuggestions.enabled(false), isFalse);
+  });
+}

@@ -17,11 +17,11 @@ Checks:
 - The badged icon has a red center, reduces alpha in the surrounding ring, and
   preserves pixels outside the corner (allowing for subpixel edge coverage).
 - BaoCode's plain/badged icons and taskbar badges (1, 9, 10) match the fixed
-  pre-change revision's raw ARGB pixels, not a reimplementation of the renderer.
+  upstream revision's raw ARGB pixels, not a reimplementation of the renderer.
 - 100 repeated plain/badged/taskbar icon render-and-destroy cycles leave both
   GDI and USER object counts unchanged.
 
-The default baseline is pinned to the commit immediately before the fix, so the
-comparison remains meaningful after the fix is committed. `-Revision <commit>`
-can select a different baseline. Generated binaries, PNG previews, raw pixels,
+The default baseline is pinned to BaoCode v2.0.10, the upstream version this
+Abyss branch integrates. `-Revision <commit>` can select another baseline with
+compatible native declarations. Generated binaries, PNG previews, raw pixels,
 and logs go under `build/tray-native-check` (or `-OutputDirectory <path>`).

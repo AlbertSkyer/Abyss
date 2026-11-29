@@ -1,5 +1,8 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:bao_markdown/bao_markdown.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform, TargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -14,6 +17,7 @@ import 'assistant_text.dart';
 import 'fade_curve.dart';
 import 'image_thumbnails.dart';
 import 'inline_code.dart';
+import 'selectable_token.dart';
 
 /// A sent user message, echoed as text: `@paths`, `[path:lines]` and a
 /// leading `/command` in it show as the same inline tags as in the composer.
@@ -66,7 +70,11 @@ class UserMessageBubble extends StatefulWidget {
     if (box == null || !box.attached || !box.hasSize) return null;
     final fitted = UserMessageStyle.current.value == UserMessageStyle.bubble;
     return (
-      rect: box.localToGlobal(Offset.zero) & box.size,
+      // On screen, zoomed (see UiZoom) as its place is.
+      rect: MatrixUtils.transformRect(
+        box.getTransformTo(null),
+        Offset.zero & box.size,
+      ),
       radius: fitted ? _MessageShape.radius : radius,
       tail: fitted ? 1.0 : 0.0,
     );
@@ -147,14 +155,7 @@ TextSpan _messageSpan(
 }
 
 class _UserMessageBubbleState extends State<UserMessageBubble> {
-  final _selection = _MessageSelectionDelegate();
   Offset? _pressedAt;
-
-  @override
-  void dispose() {
-    _selection.dispose();
-    super.dispose();
-  }
 
   /// The press went to an image or a tag (which opens it whole instead).
   /// It hears the press first, being deeper (see [PreviewPressScope]).
@@ -176,8 +177,11 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
     final pressedAt = _pressedAt;
     _pressedAt = null;
     if (pressedAt == null) return;
-    // A click, not the end of a drag selection.
-    if ((event.position - pressedAt).distance <= kTouchSlop) {
+    // A click, not the end of a drag selection: a mouse's drag of a few
+    // points selects (a character or two), and the editor or viewer that
+    // a click opens would take the focus, and the copy, from it.
+    final slop = event.kind == PointerDeviceKind.mouse ? 4.0 : kTouchSlop;
+    if ((event.position - pressedAt).distance <= slop) {
       widget.onEdit?.call();
     }
   }
@@ -237,21 +241,18 @@ class _UserMessageBubbleState extends State<UserMessageBubble> {
                   borderRadius: BorderRadius.circular(UserMessageBubble.radius),
                   border: Border.all(color: AppColors.bubbleBorder()),
                 ),
-          child: SelectionContainer(
-            delegate: _selection,
-            child: _Collapsed(
-              shrinkWrap: fitted,
-              collapsedHeight: _lineHeight * _collapsedLines,
-              // All of it while it holds the find's match at hand, which
-              // may be in the lines it hides.
-              collapseAbove: ChatFindRow.holdsCurrent(context)
-                  ? double.infinity
-                  : _lineHeight * (_collapsedLines + 1),
-              content: InlineCodeText(
-                _messageSpan(widget.text, vocabulary, widget.images),
-              ),
-              overlay: const _CollapsedOverlay(),
+          child: _Collapsed(
+            shrinkWrap: fitted,
+            collapsedHeight: _lineHeight * _collapsedLines,
+            // All of it while it holds the find's match at hand, which may
+            // be in the lines it hides.
+            collapseAbove: ChatFindRow.holdsCurrent(context)
+                ? double.infinity
+                : _lineHeight * (_collapsedLines + 1),
+            content: InlineCodeText(
+              _messageSpan(widget.text, vocabulary, widget.images),
             ),
+            overlay: const _CollapsedOverlay(),
           ),
         ),
       ),
@@ -342,10 +343,16 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
   /// Taken as it opens, as the editor's is: from the history, which had it
   /// for the click.
   final FocusNode _focus = FocusNode(debugLabel: 'Message viewer');
+  final FocusNode _selectionFocus = FocusNode(
+    debugLabel: 'Message viewer selection',
+  );
+  final GlobalKey _contentKey = GlobalKey();
+  String? _selectedPlain;
 
   @override
   void initState() {
     super.initState();
+    _selectionFocus.onKeyEvent = _handleSelectionKey;
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) _focus.requestFocus();
     });
@@ -354,7 +361,69 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
   @override
   void dispose() {
     _focus.dispose();
+    _selectionFocus.dispose();
     super.dispose();
+  }
+
+  KeyEventResult _handleSelectionKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent) return KeyEventResult.ignored;
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      widget.onClose();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey != LogicalKeyboardKey.keyC) {
+      return KeyEventResult.ignored;
+    }
+    final keys = HardwareKeyboard.instance;
+    final primary = defaultTargetPlatform == TargetPlatform.macOS
+        ? keys.isMetaPressed && !keys.isControlPressed && !keys.isAltPressed
+        : keys.isControlPressed && !keys.isMetaPressed && !keys.isAltPressed;
+    if (!primary || keys.isShiftPressed) return KeyEventResult.ignored;
+    return _copyRichSelection()
+        ? KeyEventResult.handled
+        : KeyEventResult.ignored;
+  }
+
+  /// Copies the current selection with rich composer atoms when any selected
+  /// chip carries one; returns false to let [SelectionArea] do plain copy.
+  bool _copyRichSelection() {
+    final plain = _selectedPlain;
+    final root = _contentKey.currentContext?.findRenderObject();
+    if (plain == null || plain.isEmpty || root == null) return false;
+    final selectedTokens = <RenderSelectableToken>[];
+    void visit(RenderObject node) {
+      if (node is RenderSelectableToken) {
+        if (node.isSelected) selectedTokens.add(node);
+        return;
+      }
+      node.visitChildren(visit);
+    }
+
+    visit(root);
+    if (!selectedTokens.any((token) => token.richText != null)) return false;
+    final rich = StringBuffer();
+    var at = 0;
+    var hasRich = false;
+    for (final token in selectedTokens) {
+      final index = plain.indexOf(token.text, at);
+      if (index < 0) continue;
+      rich.write(plain.substring(at, index));
+      if (token.richText case final richFn?) {
+        rich.write(richFn());
+        hasRich = true;
+      } else {
+        rich.write(token.text);
+      }
+      at = index + token.text.length;
+    }
+    if (!hasRich) return false;
+    rich.write(plain.substring(at));
+    unawaited(
+      MdClipboard.instance.write(
+        MdClip(plain: plain, markdown: rich.toString(), fromPlain: true),
+      ),
+    );
+    return true;
   }
 
   @override
@@ -398,8 +467,12 @@ class _UserMessageViewerState extends State<UserMessageViewer> {
                   padding: const EdgeInsets.fromLTRB(12, 10, 12, 11),
                   // Its own selection: not the history's.
                   child: SelectionArea(
+                    focusNode: _selectionFocus,
+                    onSelectionChanged: (content) =>
+                        _selectedPlain = content?.plainText,
                     child: InlineCodeText(
                       _messageSpan(text, vocabulary, images),
+                      key: _contentKey,
                     ),
                   ),
                 ),
@@ -428,162 +501,6 @@ class _CollapsedOverlay extends StatelessWidget {
           color: AppColors.textMuted,
         ),
       ),
-    );
-  }
-}
-
-/// The full message stays laid out for copying, but only its shown part
-/// receives pointer selection. Paint clips do not clip selection events.
-class _MessageSelectionDelegate extends SelectionContainerDelegate
-    with ChangeNotifier {
-  // Text.rich owns the fragment and inline-tag selection beneath this boundary.
-  Selectable? _text;
-
-  /// Text built anew comes in before the text it replaces goes (that goes
-  /// once the frame is built): the newer one stays.
-  @override
-  void add(Selectable selectable) {
-    _text?.removeListener(notifyListeners);
-    _text = selectable;
-    selectable.addListener(notifyListeners);
-    notifyListeners();
-  }
-
-  @override
-  void remove(Selectable selectable) {
-    selectable.removeListener(notifyListeners);
-    if (selectable != _text) return;
-    _text = null;
-    notifyListeners();
-  }
-
-  @override
-  int get contentLength => _text?.contentLength ?? 0;
-
-  @override
-  SelectedContent? getSelectedContent() => _text?.getSelectedContent();
-
-  @override
-  SelectedContentRange? getSelection() => _text?.getSelection();
-
-  @override
-  void pushHandleLayers(LayerLink? startHandle, LayerLink? endHandle) =>
-      _text?.pushHandleLayers(startHandle, endHandle);
-
-  @override
-  void dispose() {
-    _text?.removeListener(notifyListeners);
-    super.dispose();
-  }
-
-  SelectionResult _resultAt(Offset globalPosition) {
-    final transform = getTransformTo(null)..invert();
-    return SelectionUtils.getResultBasedOnRect(
-      Offset.zero & containerSize,
-      MatrixUtils.transformPoint(transform, globalPosition),
-    );
-  }
-
-  /// Move an outside edge past all the text, not merely past the clip: this
-  /// clears a selection on the same side and includes the full message when
-  /// a selection crosses it on its way to another item.
-  Offset _outsideText(SelectionResult result, Offset globalPosition) {
-    var bounds = Offset.zero & containerSize;
-    if (_text case final text?) {
-      final transform = getTransformFrom(text);
-      for (final rect in text.boundingBoxes) {
-        bounds = bounds.expandToInclude(
-          MatrixUtils.transformRect(transform, rect),
-        );
-      }
-    }
-    final inverse = getTransformTo(null)..invert();
-    if (SelectionUtils.getResultBasedOnRect(
-          bounds,
-          MatrixUtils.transformPoint(inverse, globalPosition),
-        ) ==
-        result) {
-      return globalPosition;
-    }
-    final local = result == SelectionResult.previous
-        ? bounds.topLeft - const Offset(0, 1)
-        : bounds.bottomRight + const Offset(0, 1);
-    return MatrixUtils.transformPoint(getTransformTo(null), local);
-  }
-
-  @override
-  SelectionResult dispatchSelectionEvent(SelectionEvent event) {
-    final text = _text;
-    if (text == null) return SelectionResult.none;
-    switch (event) {
-      case SelectionEdgeUpdateEvent():
-        final result = _resultAt(event.globalPosition);
-        if (result == SelectionResult.end) {
-          return text.dispatchSelectionEvent(event);
-        }
-        final position = _outsideText(result, event.globalPosition);
-        text.dispatchSelectionEvent(
-          event.type == SelectionEventType.startEdgeUpdate
-              ? SelectionEdgeUpdateEvent.forStart(
-                  globalPosition: position,
-                  granularity: event.granularity,
-                )
-              : SelectionEdgeUpdateEvent.forEnd(
-                  globalPosition: position,
-                  granularity: event.granularity,
-                ),
-        );
-        return result;
-      case SelectParagraphSelectionEvent(absorb: true):
-        return text.dispatchSelectionEvent(event);
-      case SelectWordSelectionEvent(:final globalPosition) ||
-          SelectParagraphSelectionEvent(:final globalPosition):
-        final result = _resultAt(globalPosition);
-        if (result == SelectionResult.end) {
-          return text.dispatchSelectionEvent(event);
-        }
-        text.dispatchSelectionEvent(const ClearSelectionEvent());
-        return result;
-      default:
-        return text.dispatchSelectionEvent(event);
-    }
-  }
-
-  @override
-  SelectionGeometry get value {
-    final text = _text;
-    if (text == null) {
-      return const SelectionGeometry(
-        status: SelectionStatus.none,
-        hasContent: false,
-      );
-    }
-    final geometry = text.value;
-    if (!hasSize) return geometry;
-    final bounds = Offset.zero & containerSize;
-    final transform = getTransformFrom(text);
-    SelectionPoint? visible(SelectionPoint? point) {
-      if (point == null) return null;
-      final local = MatrixUtils.transformPoint(transform, point.localPosition);
-      if (!bounds.inflate(0.5).contains(local)) return null;
-      return SelectionPoint(
-        localPosition: local,
-        lineHeight: point.lineHeight,
-        handleType: point.handleType,
-      );
-    }
-
-    return SelectionGeometry(
-      startSelectionPoint: visible(geometry.startSelectionPoint),
-      endSelectionPoint: visible(geometry.endSelectionPoint),
-      selectionRects: [
-        for (final rect in geometry.selectionRects)
-          if (bounds.intersect(MatrixUtils.transformRect(transform, rect))
-              case final clipped when !clipped.isEmpty && clipped.isFinite)
-            clipped,
-      ],
-      status: geometry.status,
-      hasContent: geometry.hasContent,
     );
   }
 }
@@ -1082,7 +999,10 @@ class _RenderEditMorph extends RenderProxyBox {
       super.paint(context, offset);
       return;
     }
-    final from = _fromHere ??= _from.rect.shift(-localToGlobal(Offset.zero));
+    final from = _fromHere ??= MatrixUtils.inverseTransformRect(
+      getTransformTo(null),
+      _from.rect,
+    );
     final rect = Rect.lerp(from, Offset.zero & size, t)!;
     final radius =
         _from.radius + (UserMessageEditMorph.radius - _from.radius) * t;

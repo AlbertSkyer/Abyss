@@ -20,6 +20,7 @@ import 'package:flutter/widgets.dart';
 
 import '../../../l10n/l10n.dart';
 import '../../../workspace/window_controls.dart';
+import '../../file_service.dart' show IdeHostFiles;
 import '../../ide_quick_input.dart';
 import '../../ide_status_bar.dart' show IdeLanguageNames, ideEolLabel;
 import '../../ide_tab_bar.dart' show IdeTabAction;
@@ -269,8 +270,10 @@ class EditorCommandsContribution extends WorkbenchRegistrations {
           () => unawaited(
             WindowControls.revealInFileManager(_revealPath(services)!),
           ),
+          // Not a remote project's: its files are not this machine's.
           precondition: (_) =>
               WindowControls.canRevealInFileManager &&
+              services.find<IdeWorkspace>()?.files is! IdeHostFiles &&
               _revealPath(services) != null,
         ),
         WorkbenchAction(
@@ -283,6 +286,18 @@ class EditorCommandsContribution extends WorkbenchRegistrations {
           precondition: (services) =>
               services.find<LanguageService>()?.languages != null,
           run: (_, _) => config.formatOnSave = !config.formatOnSave,
+        ),
+        command(
+          'baocode.ide.toggleTail',
+          'View',
+          'Toggle Tail (Follow File)',
+          () {
+            if (active() case final doc?) workspace()?.toggleTailing(doc);
+          },
+          precondition: (_) => switch (active()) {
+            final doc? => doc.canTail && (doc.tailing || !doc.dirty),
+            null => false,
+          },
         ),
         git(
           'baocode.git.toggleAnnotations',

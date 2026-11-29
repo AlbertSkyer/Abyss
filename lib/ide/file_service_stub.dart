@@ -45,6 +45,16 @@ Future<Uint8List> readFileBytes(String path) =>
 Future<int> fileByteSize(String path) =>
     Future.error(UnsupportedError('Local editing requires the desktop app'));
 
+Future<Object?> fileStamp(String path) async => null;
+
+Future<({int size, Stream<Uint8List> bytes})> readFilePieces(
+  String path,
+  int length,
+) => Future.error(UnsupportedError('Local editing requires the desktop app'));
+
+Future<void> writeFilePieces(String path, Stream<Uint8List> bytes) =>
+    Future.error(UnsupportedError('Local editing requires the desktop app'));
+
 Future<void> uploadTo(
   IdeFileService files,
   List<({String from, String to})> items, {
@@ -78,5 +88,11 @@ Future<IdeFileListing> walkProjectFiles(
   Set<String> excluded,
   int limit,
 ) async => IdeFileListing(const []);
+
+IdeFileListing listProjectFilesSync(
+  String root,
+  Set<String> excluded,
+  int limit,
+) => IdeFileListing(const []);
 
 Stream<void> watchDirectory(String directory) => const Stream.empty();

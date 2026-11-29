@@ -35,6 +35,9 @@ class Harness {
     bool firstParty = true,
     List<String> subagentPool = const [],
     bool canAsk = true,
+    String? systemPrompt,
+    String? coreSystemPrompt,
+    String? appendSystemPrompt,
   }) async {
     final root =
         from?.root ??
@@ -70,6 +73,9 @@ class Harness {
         strictMcpConfig: strictMcpConfig,
         subagentPool: subagentPool,
         canAsk: canAsk,
+        systemPrompt: systemPrompt,
+        coreSystemPrompt: coreSystemPrompt,
+        appendSystemPrompt: appendSystemPrompt,
         environment: {
           'HOME': root,
           'PATH': Platform.environment['PATH'] ?? '/usr/bin:/bin',

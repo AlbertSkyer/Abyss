@@ -20,11 +20,13 @@ void main() {
     addTearDown(() => root.deleteSync(recursive: true));
     DataDirectory.current = DataDirectory(p.join(root.path, 'abyss'));
     final store = systemSecretStore();
-    expect(store, isA<DpapiSecretStore>());
-    expect(
-      (store as DpapiSecretStore).directory,
-      p.join(root.path, 'abyss', 'secrets'),
-    );
+    expect(store, isA<FallbackSecretStore>());
+    final wrapped = store as FallbackSecretStore;
+    expect(wrapped.primary, isA<DpapiSecretStore>());
+    expect(wrapped.fallback, isA<FileSecretStore>());
+    final own = p.join(root.path, 'abyss', 'secrets');
+    expect((wrapped.primary as DpapiSecretStore).directory, own);
+    expect((wrapped.fallback as FileSecretStore).directory, own);
     expect(root.listSync(), isEmpty);
   }, skip: !Platform.isWindows);
 

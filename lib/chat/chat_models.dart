@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'reply_suggestions.dart';
+
 /// UI-only view models for the conversation history.
 sealed class ChatItem {
   const ChatItem();
@@ -17,6 +19,7 @@ class UserMessageItem extends ChatItem {
     this.stopped = false,
     this.sentAt,
     this.fromAgent,
+    this.fromSession,
   });
 
   final String text;
@@ -24,6 +27,10 @@ class UserMessageItem extends ChatItem {
   /// Sent by a subagent (SendMessage), not typed: what it was given to do,
   /// else its id. Shown as its, and not to be edited.
   final String? fromAgent;
+
+  /// Sent by another conversation of the user's (session_send, a report
+  /// back): its session's id, to open it by; with [fromAgent] its title.
+  final String? fromSession;
 
   /// Pictures sent with it (screenshots, mockups…).
   final List<ImageAttachment> images;
@@ -59,6 +66,7 @@ class UserMessageItem extends ChatItem {
     stopped: stopped ?? this.stopped,
     sentAt: sentAt,
     fromAgent: fromAgent,
+    fromSession: fromSession,
   );
 }
 
@@ -94,10 +102,18 @@ class TurnUsage {
 /// writes (now while it does, else on average so far; null before it has
 /// written long enough to say).
 class TurnOutput {
-  const TurnOutput({required this.tokens, this.tokensPerSecond});
+  const TurnOutput({
+    required this.tokens,
+    this.tokensPerSecond,
+    this.estimatedTokensPerSecond,
+  });
 
   final int tokens;
   final double? tokensPerSecond;
+
+  /// Fallback estimated speed (shown as `~X tok/s`) before [tokensPerSecond]
+  /// has enough timed streaming span to sample.
+  final double? estimatedTokensPerSecond;
 }
 
 /// A picture sent with a message.
@@ -139,9 +155,17 @@ final imageReferencePattern = RegExp(r'\[Image #(\d+)\]');
 
 /// Plain assistant prose. Supports `inline code` and `- ` bullet lines.
 class AssistantTextItem extends ChatItem {
-  const AssistantTextItem(this.text);
+  const AssistantTextItem(this.raw);
 
-  final String text;
+  /// All of it, as the agent wrote it.
+  final String raw;
+
+  /// What it said: without what it suggests the user send next, at its end
+  /// ([suggestions]).
+  String get text => ReplySuggestions.strip(raw);
+
+  /// What it suggests the user send next (see [ReplySuggestions]).
+  List<String> get suggestions => ReplySuggestions.of(raw);
 }
 
 /// [text] (what an agent said, or asks) on one line, its markup's marks
@@ -527,10 +551,62 @@ class PlanItem extends ChatItem {
 
 /// A line from the runtime, not the agent: shown apart from its messages.
 class NoticeItem extends ChatItem {
-  const NoticeItem(this.kind, this.text);
+  const NoticeItem(this.kind, this.text, {this.compaction});
 
   final NoticeKind kind;
+
+  /// In English: what is copied, sent on, and shown without [compaction].
   final String text;
+
+  /// What a compaction divider tells, to be said in the app's language.
+  final CompactionNote? compaction;
+}
+
+/// Shown between turns when the conversation hands off context from one
+/// kernel runtime to another (e.g. Claude Code ↔ Antigravity ACP).
+class KernelSwitchItem extends ChatItem {
+  const KernelSwitchItem({
+    required this.fromKernel,
+    required this.toKernel,
+    this.fromName,
+    this.toName,
+  });
+
+  /// Stable identifier of the kernel handing off (e.g. `'claude-code'`).
+  final String fromKernel;
+
+  /// Stable identifier of the kernel taking over (e.g. `'antigravity-acp'`).
+  final String toKernel;
+
+  /// Optional display names for custom or future kernels not in the built-in
+  /// endpoint registry.
+  final String? fromName;
+  final String? toName;
+}
+
+/// A compaction: why, and how far the context came down.
+class CompactionNote {
+  const CompactionNote({
+    this.auto = false,
+    this.tooLong = false,
+    this.before,
+    this.after,
+    this.window,
+  });
+
+  /// Done by the agent, not asked for.
+  final bool auto;
+
+  /// Forced by the API refusing the conversation as longer than the model
+  /// takes, before [window] was full.
+  final bool tooLong;
+
+  /// The tokens before and after it, as known.
+  final int? before;
+  final int? after;
+
+  /// The context set when it happened.
+  final int? window;
 }
 
 enum CommandStatus { running, succeeded, failed, interrupted }
