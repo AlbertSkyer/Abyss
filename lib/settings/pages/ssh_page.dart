@@ -8,6 +8,7 @@ import 'package:path/path.dart' as p;
 import '../../ide/ide_button.dart';
 import '../../ide/ide_dialog.dart';
 import '../../l10n/l10n.dart';
+import '../../platform/app_edition.dart';
 import '../../remote/remote_files.dart' show defaultRemoteConfigHosts;
 import '../../remote/remote_host_settings.dart';
 import '../../remote/remote_location.dart';
@@ -296,11 +297,15 @@ class _SshSettingsPageState extends State<SshSettingsPage> {
       },
       if (server.jump case final jump?)
         l10n.sshSettingsVia(workspace.hostLabel(jump)),
-      l10n.sshSettingsCore(switch (server.core) {
-        SshCore.auto => l10n.sshServerCoreAuto,
-        SshCore.builtin => l10n.generalSettingsClaudeCoreBuiltin,
-        SshCore.cli => l10n.generalSettingsClaudeCoreCli,
-      }),
+      l10n.sshSettingsCore(
+        AppEdition.isAbyss
+            ? l10n.generalSettingsClaudeCoreCli
+            : switch (server.core) {
+                SshCore.auto => l10n.sshServerCoreAuto,
+                SshCore.builtin => l10n.generalSettingsClaudeCoreBuiltin,
+                SshCore.cli => l10n.generalSettingsClaudeCoreCli,
+              },
+      ),
     ];
   }
 }

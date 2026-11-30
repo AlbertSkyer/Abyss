@@ -5,6 +5,8 @@ library;
 
 import 'package:path/path.dart' as p;
 
+import '../edition.dart';
+
 /// The system a terminal runs on.
 enum TerminalOs { macOS, linux, windows }
 
@@ -13,7 +15,7 @@ typedef TerminalShell = ({String executable, List<String> arguments});
 
 /// What `TERM_PROGRAM` says in a terminal. Not `vscode`: programs (the
 /// Claude Code CLI among them) change what they do on that.
-const terminalProgram = 'baocode';
+const terminalProgram = RemoteEdition.terminalProgram;
 
 /// The shell a new terminal runs: on macOS and Linux, `$SHELL`; on Windows,
 /// the first PowerShell installed (see [windowsPowerShells]), else
@@ -144,6 +146,7 @@ Map<String, String> terminalEnvironment(
   String? locale,
   String? version,
   Iterable<String>? availableLocales,
+  String? program,
 }) {
   final installed = availableLocales?.map((name) => name.toLowerCase()).toSet();
   bool unavailable(String? name) =>
@@ -168,7 +171,7 @@ Map<String, String> terminalEnvironment(
   }
 
   if (os != TerminalOs.windows) put('TERM', 'xterm-256color');
-  put('TERM_PROGRAM', terminalProgram);
+  put('TERM_PROGRAM', program ?? terminalProgram);
   // One the app inherited belongs to another terminal.
   put('TERM_PROGRAM_VERSION', version);
   final inheritedLang = _lookUp(environment, 'LANG', os);

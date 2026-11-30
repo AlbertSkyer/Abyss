@@ -3,6 +3,7 @@
 library;
 
 export 'protocol.dart';
+export 'src/edition.dart';
 export 'src/acp/agy_release.dart' show AgyBuild, AgyRelease;
 export 'src/acp/agy_runtime.dart' show AgyModel, AgyUnavailable;
 export 'src/acp/swarm_model.dart'

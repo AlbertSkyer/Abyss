@@ -7,6 +7,7 @@ import 'package:path/path.dart' as p;
 
 import '../kernel/antigravity/agy_runtime.dart';
 import '../network/network_proxy_io.dart';
+import '../platform/app_edition.dart';
 import '../platform/data_dir.dart';
 import '../network/tls.dart';
 import '../usage/usage_ledger.dart';
@@ -92,6 +93,11 @@ Future<List<RemoteModel>> listUpstreamModels(
     return _antigravity.listModels(provider);
   }
   if (provider.protocol == ProviderProtocol.agy) {
+    if (AppEdition.isAbyss) {
+      throw const UpstreamException(
+        'Use the standalone ACP preview account page to load its models.',
+      );
+    }
     try {
       return [
         for (final model in await AgyRuntime.local.models())
@@ -262,6 +268,29 @@ class _NotFound extends UpstreamException {
 /// The key refused (401, 403).
 class _Refused extends UpstreamException {
   const _Refused(super.message);
+}
+
+/// Authorize a single exact, currently configured worker model. No fallback
+/// to a provider's main model and no general proxy capability leaves the host.
+Future<WorkerProxyGrant?> grantTeamWorkerModel(
+  String providerId,
+  String modelId,
+) async {
+  final provider = ModelProviders.current.provider(providerId);
+  final exact = provider?.model(modelId);
+  if (provider == null ||
+      !provider.enabled ||
+      !provider.connected ||
+      exact == null ||
+      !exact.enabled ||
+      exact.missing ||
+      exact.kind.generatesImages ||
+      provider.protocolOf(exact) == ProviderProtocol.agy ||
+      provider.protocolOf(exact) == ProviderProtocol.antigravity ||
+      !ModelProviders.current.hasSubagentModel(modelRef(providerId, modelId))) {
+    return null;
+  }
+  return _proxy.workerEndpoint(providerId, modelId);
 }
 
 Future<Map<String, String>> providerLaunchEnvironment(

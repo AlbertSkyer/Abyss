@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:bao_remote/acp.dart' as acp;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,6 +15,8 @@ import '../../ide/ide_menu.dart';
 import '../../icons/brand_logos.dart';
 import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
+import '../../kernel/antigravity/abyss_acp_desktop_host.dart';
+import '../../kernel/antigravity/abyss_acp_preview_settings.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
 import '../../models/claude_resets.dart';
@@ -89,6 +92,8 @@ class ModelsSettingsPage extends StatefulWidget {
     this.featured,
     this.magpie,
     this.claudeResets,
+    this.previewRuntime,
+    this.previewInstall,
   });
 
   final ModelProviders providers;
@@ -97,6 +102,16 @@ class ModelsSettingsPage extends StatefulWidget {
 
   /// The limit resets of Claude Code's sign-in here; the app's when null.
   final ClaudeResetsService? claudeResets;
+
+  /// Abyss's standalone Antigravity ACP preview runtime, taken instead of
+  /// the production singleton ([AbyssAgyPreviewRuntime.instance]) — never
+  /// the legacy local runtime. Tests pass a fake here; the app leaves it
+  /// null.
+  final acp.AgyRuntime? previewRuntime;
+
+  /// Installs the preview's pinned official build, when the app's host does
+  /// it. Null where the runtime installs itself.
+  final AgyInstaller? previewInstall;
 
   /// magpie as found here, and the upstream that follows it; the app's
   /// when null.
@@ -260,6 +275,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
           codex: widget.codex ?? codexService,
           workspace: widget.workspace,
           magpie: _magpie,
+          previewRuntime: widget.previewRuntime,
+          previewInstall: widget.previewInstall,
           onBack: () => setState(() => _open = null),
           onOpen: (id) => setState(() => _open = id),
         );
@@ -485,22 +502,26 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                           unawaited(_providers.setDefaultModel('default')),
                     ),
                   for (final provider in _providers.enabled)
-                    IdeMenuAction(
-                      provider.name,
-                      checked: parseModelRef(current)?.provider == provider.id,
-                      submenu: [
-                        for (final model in provider.enabledModels)
-                          IdeMenuAction(
-                            provider.labelOf(model),
-                            checked: current == modelRef(provider.id, model.id),
-                            onSelected: () => unawaited(
-                              _providers.setDefaultModel(
-                                modelRef(provider.id, model.id),
+                    if (!AppEdition.isAbyss ||
+                        provider.protocol != ProviderProtocol.agy)
+                      IdeMenuAction(
+                        provider.name,
+                        checked:
+                            parseModelRef(current)?.provider == provider.id,
+                        submenu: [
+                          for (final model in provider.enabledModels)
+                            IdeMenuAction(
+                              provider.labelOf(model),
+                              checked:
+                                  current == modelRef(provider.id, model.id),
+                              onSelected: () => unawaited(
+                                _providers.setDefaultModel(
+                                  modelRef(provider.id, model.id),
+                                ),
                               ),
                             ),
-                          ),
-                      ],
-                    ),
+                        ],
+                      ),
                 ],
               ),
             ),
@@ -512,6 +533,10 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
         SettingsGroup(
           title: l10n.modelsProviders,
           children: [
+            if (AppEdition.isAbyss && !abyssAcpSetupOffered)
+              _AbyssAcpUnavailableRow(
+                previewAvailable: AbyssAcpPreviewSettings.supported,
+              ),
             // Claude Code as set up on this machine: the CLI's alone, not
             // BaoCode's own core's.
             if (_providers.builtinAvailable)
@@ -558,7 +583,13 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                     else if (provider.protocol.usesAccounts)
                       l10n.modelsAccountCount(provider.accounts.length)
                     else if (provider.protocol == ProviderProtocol.agy)
-                      'ACP'
+                      AppEdition.isAbyss && AbyssAcpPreviewSettings.supported
+                          ? _abyssPreviewText(
+                              context,
+                              'ACP 独立预览',
+                              'ACP preview',
+                            )
+                          : 'ACP'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
                     else
@@ -614,6 +645,43 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
       ],
     );
   }
+}
+
+/// The Abyss-specific preview copy, which has no generated strings: the same
+/// bilingual switch the row below uses.
+String _abyssPreviewText(BuildContext context, String zh, String en) =>
+    Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
+
+class _AbyssAcpUnavailableRow extends StatelessWidget {
+  const _AbyssAcpUnavailableRow({this.previewAvailable = false});
+
+  /// Whether the standalone preview can be opted into here.
+  final bool previewAvailable;
+
+  @override
+  Widget build(BuildContext context) => previewAvailable
+      ? SettingsRow(
+          label: _abyssPreviewText(
+            context,
+            'ACP 独立预览',
+            'ACP standalone preview',
+          ),
+          description: _abyssPreviewText(
+            context,
+            '在 Antigravity 上游的设置里单独启用。仅 Windows x64；提示词不是'
+                '沙箱或执行前审批，不使用 Abyss 团队。',
+            'Opt in separately on an Antigravity upstream\'s settings page. '
+                'Windows x64 only; the prompt is not a sandbox or a '
+                'pre-execution approval, and no Abyss teams are used.',
+          ),
+        )
+      : SettingsRow(
+          label: 'Antigravity ACP',
+          description: Localizations.localeOf(context).languageCode == 'zh'
+              ? '尚不可用：当前官方运行时未提供可验证的原生派工执行前限制。'
+              : 'Unavailable: the official runtime has no verified '
+                    'pre-execution restriction for native delegation.',
+        );
 }
 
 /// A model in the subagent pool: its name and upstream, a warning while
@@ -1080,12 +1148,20 @@ class ProviderSettingsPage extends StatefulWidget {
     this.codex,
     this.workspace,
     this.magpie,
+    this.previewRuntime,
+    this.previewInstall,
   });
 
   final ModelProviders providers;
   final ModelProvider provider;
   final ModelLister listModels;
   final VoidCallback onBack;
+
+  /// See [ModelsSettingsPage.previewRuntime].
+  final acp.AgyRuntime? previewRuntime;
+
+  /// See [ModelsSettingsPage.previewInstall].
+  final AgyInstaller? previewInstall;
 
   /// Opens upstream [id]'s page in its place: a copy of it, made.
   final ValueChanged<String>? onOpen;
@@ -1151,6 +1227,17 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
 
   /// Whether it follows magpie: its address and models are magpie's.
   bool get _follows => _provider.followsMagpie;
+
+  /// Whether this is Abyss's standalone ACP preview: its models come from
+  /// the official signed-in catalog, are text-only, and are never tested
+  /// through the generic tester, which does not reach the preview runtime.
+  /// The protected Abyss-hosted team path (where a reviewed release offers
+  /// one) keeps the shared behavior.
+  bool get _standalonePreview =>
+      AppEdition.isAbyss &&
+      _provider.protocol == ProviderProtocol.agy &&
+      AbyssAcpPreviewSettings.supported &&
+      !abyssAcpSetupOffered;
 
   @override
   void initState() {
@@ -1575,13 +1662,32 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         Text(provider.name, style: SettingsText.title),
         const SizedBox(height: 16),
         _connection(context),
-        if (provider.protocol == ProviderProtocol.agy &&
-            provider.protocol.supportedInEdition) ...[
+        if (provider.protocol == ProviderProtocol.agy) ...[
           const SizedBox(height: 16),
-          AgySettingsGroup(
-            key: ValueKey(provider.id),
-            onModels: _mergeAgyModels,
-          ),
+          if (!AppEdition.isAbyss)
+            AgySettingsGroup(
+              key: ValueKey(provider.id),
+              onModels: _mergeAgyModels,
+            )
+          else if (abyssAcpSetupOffered)
+            // The protected, Abyss-hosted team path, where a reviewed
+            // release offers one.
+            AgySettingsGroup(
+              key: ValueKey(provider.id),
+              onModels: _mergeAgyModels,
+              runtime: AbyssAcpDesktopHost.production!.setupRuntime,
+            )
+          else if (AbyssAcpPreviewSettings.supported)
+            // The standalone official preview: its own runtime and folder,
+            // never AgyRuntime.local.
+            AbyssAcpPreviewGroup(
+              key: ValueKey(provider.id),
+              onModels: _mergeAgyModels,
+              runtime: widget.previewRuntime,
+              install: widget.previewInstall,
+            )
+          else
+            const _AbyssAcpUnavailableRow(),
         ],
         if (provider.protocol.usesAccounts) ...[
           const SizedBox(height: 16),
@@ -1619,8 +1725,15 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
 
   /// Speaks [protocol] from now on: a new provider's name, left as it was
   /// made, becomes ChatGPT's or Antigravity's when it is that.
+  static bool _canConfigure(ProviderProtocol protocol) {
+    if (AppEdition.isAbyss && protocol == ProviderProtocol.agy) {
+      return AbyssAcpPreviewSettings.supported || abyssAcpSetupOffered;
+    }
+    return protocol.supportedInEdition;
+  }
+
   Future<void> _setProtocol(ProviderProtocol protocol) {
-    if (!protocol.supportedInEdition) return Future.value();
+    if (!_canConfigure(protocol)) return Future.value();
     var provider = _providerNow.copyWith(protocol: protocol);
     if (provider.name == context.l10n.modelsNewProviderName) {
       switch (protocol) {
@@ -1967,10 +2080,17 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           semanticLabel: l10n.modelsChoiceLabel(l10n.modelsProtocol, protocol),
           entries: () => [
             for (final value in ProviderProtocol.values)
-              if (value.supportedInEdition)
+              if (_canConfigure(value))
                 IdeMenuAction(
                   ModelsSettingsPage.protocolName(context, value),
-                  enabled: value.selectable || value == provider.protocol,
+                  // In Abyss, the CLI is reachable only through the
+                  // standalone preview, which its settings opt into.
+                  enabled:
+                      value.selectable ||
+                      value == provider.protocol ||
+                      (AppEdition.isAbyss &&
+                          value == ProviderProtocol.agy &&
+                          AbyssAcpPreviewSettings.supported),
                   checked: value == provider.protocol,
                   onSelected: () => unawaited(_setProtocol(value)),
                 ),
@@ -2179,6 +2299,19 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       title: l10n.modelsModelsGroup,
       description: l10n.modelsModelsDescription,
       children: [
+        if (_standalonePreview)
+          SettingsRow(
+            label: _abyssPreviewText(context, '仅文本对话', 'Text only'),
+            description: _abyssPreviewText(
+              context,
+              '独立预览的模型来自官方账户目录，不发送附件、图片或工作区文件引用；'
+                  '不使用通用模型测试，请新建会话选择该模型进行对话。',
+              'Standalone preview models come from the official account '
+                  'catalog; no attachments, images or workspace file '
+                  'references are sent. The generic model test is not used: '
+                  'start a chat with the model instead.',
+            ),
+          ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           // The search above the buttons, which wrap when the page is narrow.
@@ -2198,7 +2331,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  if (shown.isNotEmpty)
+                  if (shown.isNotEmpty && !_standalonePreview)
                     IdeButton(
                       label: l10n.modelsTestModels,
                       secondary: true,
@@ -2224,8 +2357,9 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                       secondary: true,
                       onPressed: () => unawaited(_removeMissing()),
                     ),
-                  // magpie's: got as it has them (its gateway's row).
-                  if (!_follows) ...[
+                  // magpie's: got as it has them (its gateway's row). The
+                  // preview's catalog is the official account's alone.
+                  if (!_follows && !_standalonePreview) ...[
                     IdeButton(
                       label: l10n.modelsFetch,
                       icon: Codicons.cloudDownload,
@@ -2269,10 +2403,15 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                 onEnabled: (value) => unawaited(
                   _save(_providerNow.withModel(model.copyWith(enabled: value))),
                 ),
-                onTest: () => unawaited(_testModels([model])),
-                // magpie's say of themselves what they are.
-                onEdit: _follows ? null : () => unawaited(_editModel(model)),
-                onDuplicate: _follows
+                onTest: _standalonePreview
+                    ? null
+                    : () => unawaited(_testModels([model])),
+                // magpie's say of themselves what they are, and the
+                // preview's are the official catalog's alone.
+                onEdit: _follows || _standalonePreview
+                    ? null
+                    : () => unawaited(_editModel(model)),
+                onDuplicate: _follows || _standalonePreview
                     ? null
                     : () => unawaited(_editModel(null, model)),
                 onRemove: _follows
@@ -2584,7 +2723,10 @@ class _ModelRow extends StatelessWidget {
   final ProviderProtocol? endpoint;
   final _ModelTest? test;
   final ValueChanged<bool> onEnabled;
-  final VoidCallback onTest;
+
+  /// Null where the generic test does not reach the model (the standalone
+  /// preview's).
+  final VoidCallback? onTest;
 
   /// Null, each, where the model is not the user's to change.
   final VoidCallback? onEdit;
@@ -2714,13 +2856,14 @@ class _ModelRow extends StatelessWidget {
                         ),
                       if (onRemove case final onRemove?)
                         IdeMenuAction(l10n.modelsRemove, onSelected: onRemove),
-                      IdeMenuAction(
-                        l10n.modelsTestModel,
-                        enabled:
-                            test?.running != true &&
-                            !model.kind.generatesImages,
-                        onSelected: onTest,
-                      ),
+                      if (onTest case final onTest?)
+                        IdeMenuAction(
+                          l10n.modelsTestModel,
+                          enabled:
+                              test?.running != true &&
+                              !model.kind.generatesImages,
+                          onSelected: onTest,
+                        ),
                       // To ask about it, or to take a new address from it.
                       if (test?.error case final error?)
                         IdeMenuAction(

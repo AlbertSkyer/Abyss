@@ -136,7 +136,7 @@ abstract final class ClaudeSdkTools {
 
   /// The calls under way, by their session and request's id (each
   /// session counts its own): to cancel them.
-  static final Map<(String?, Object), Completer<void>> _calls = {};
+  static final Map<(Object?, String?, Object), Completer<void>> _calls = {};
 
   /// The tools whose calls show as theirs though not offered now (or ever,
   /// here): an image model turned off, the pictures made stay pictures.
@@ -205,8 +205,11 @@ abstract final class ClaudeSdkTools {
   /// The answer to [message] (JSON-RPC) for the server.
   static Future<Map<String, Object?>> handle(
     Map<String, Object?> message,
-    ClaudeSdkCall call,
-  ) async {
+    ClaudeSdkCall call, {
+    Map<String, ClaudeSdkTool>? scopedTools,
+  }) async {
+    final tools = scopedTools ?? _tools;
+    bool offered(String name) => scopedTools != null || _offers(call.cwd, name);
     final id = message['id'];
     final params = (message['params'] as Map?)?.cast<String, Object?>() ?? {};
     Map<String, Object?> result(Map<String, Object?> result) => {
@@ -219,7 +222,8 @@ abstract final class ClaudeSdkTools {
         final told = [
           for (final MapEntry(key: feature, value: text)
               in _instructions.entries)
-            if (_tells(call.cwd, feature)) ?text(call.cwd),
+            if (scopedTools == null && _tells(call.cwd, feature))
+              ?text(call.cwd),
         ];
         return result({
           'protocolVersion': params['protocolVersion'] ?? '2024-11-05',
@@ -230,8 +234,8 @@ abstract final class ClaudeSdkTools {
       case 'tools/list':
         return result({
           'tools': [
-            for (final tool in _tools.values)
-              if (_offers(call.cwd, tool.name))
+            for (final tool in tools.values)
+              if (offered(tool.name))
                 {
                   'name': tool.name,
                   'description': tool.description,
@@ -244,7 +248,7 @@ abstract final class ClaudeSdkTools {
         });
       case 'tools/call':
         final tool = switch (params['name']) {
-          final String name when _offers(call.cwd, name) => _tools[name],
+          final String name when offered(name) => tools[name],
           _ => null,
         };
         final input =
@@ -259,7 +263,14 @@ abstract final class ClaudeSdkTools {
         }
         // Given up as the turn stops, or as the agent says.
         final cancel = Completer<void>();
-        final key = (call.sessionId, id ?? cancel);
+        final key = (scopedTools, call.sessionId, id ?? cancel);
+        if (scopedTools != null &&
+            (id is! String && id is! int || _calls.containsKey(key))) {
+          return result({
+            'isError': true,
+            'content': [claudeSdkText('Invalid or duplicate request id.')],
+          });
+        }
         _calls[key] = cancel;
         unawaited(
           call.cancelled?.then((_) {
@@ -297,7 +308,9 @@ abstract final class ClaudeSdkTools {
           if (_calls[key] == cancel) _calls.remove(key);
         }
       case 'notifications/cancelled':
-        if (_calls.remove((call.sessionId, params['requestId']))
+        final requestId = params['requestId'];
+        if (requestId == null) return result({});
+        if (_calls.remove((scopedTools, call.sessionId, requestId))
             case final cancel? when !cancel.isCompleted) {
           cancel.complete();
         }

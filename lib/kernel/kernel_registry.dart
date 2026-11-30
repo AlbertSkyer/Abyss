@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 
 import 'agent_kernel.dart';
+import 'antigravity/abyss_acp_desktop_host.dart';
+import 'antigravity/abyss_acp_preview_host.dart';
+import 'antigravity/abyss_acp_preview_settings.dart';
+import 'claude_code/agent_task_ledger.dart';
 import 'claude_code/claude_code_kernel.dart';
 import '../remote/remote_claude.dart';
 
@@ -12,27 +16,46 @@ abstract final class KernelRegistry {
     label: 'Claude Code',
     icon: Icons.auto_awesome_rounded,
     description: 'Anthropic’s coding agent',
-    create: (context) => ClaudeCodeKernel(
-      claudeCode,
-      context,
-      // On the project's host: this machine, or a remote one's.
-      start: startClaude,
-      readHistory: readClaudeHistory,
-      readHistoryPage: readClaudeHistoryPage,
-      readHistoryUntil: (session, {required turns, before, required until}) =>
-          readClaudeHistoryPage(
-            session,
-            turns: turns,
-            before: before,
-            until: until,
-          ),
-      searchEarlierHistory: searchClaudeEarlierHistory,
-      readGoal: readClaudeGoal,
-      forkSession: forkClaudeSession,
-      usageOffBy: () => claudeUsageOffByAt(context.cwd),
-      rejectTooOld: rejectTooOldClaude,
-    ),
+    create: (context) => _createClaude(context, AbyssAcpDesktopHost.production),
     catalog: const ClaudeCatalog(),
+  );
+
+  @visibleForTesting
+  static ClaudeCodeKernel createClaude(
+    KernelContext context, {
+    required AbyssAcpDesktopHost abyssAcp,
+    required Future<AgentTaskLedger> taskLedger,
+  }) => _createClaude(context, abyssAcp, taskLedger: taskLedger);
+
+  static ClaudeCodeKernel _createClaude(
+    KernelContext context,
+    AbyssAcpDesktopHost? abyssAcp, {
+    Future<AgentTaskLedger>? taskLedger,
+  }) => ClaudeCodeKernel(
+    claudeCode,
+    context,
+    abyssAcpHost: abyssAcp,
+    abyssAcpPreview: abyssAcp == null && AbyssAcpPreviewSettings.supported
+        ? AbyssAcpPreviewHost.instance
+        : null,
+    taskLedger: taskLedger,
+    // Normal transports never handle an Abyss ACP selection.
+    // On the project's host: this machine, or a remote one's.
+    start: startClaude,
+    readHistory: readClaudeHistory,
+    readHistoryPage: readClaudeHistoryPage,
+    readHistoryUntil: (session, {required turns, before, required until}) =>
+        readClaudeHistoryPage(
+          session,
+          turns: turns,
+          before: before,
+          until: until,
+        ),
+    searchEarlierHistory: searchClaudeEarlierHistory,
+    readGoal: readClaudeGoal,
+    forkSession: forkClaudeSession,
+    usageOffBy: () => claudeUsageOffByAt(context.cwd),
+    rejectTooOld: rejectTooOldClaude,
   );
 
   static List<KernelDescriptor> _all = [claudeCode];

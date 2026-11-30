@@ -113,11 +113,13 @@ class ClaudeSessions {
   }
 
   /// Deletes the session [id] and everything kept with it, for good.
-  Future<void> delete(String id) async {
+  /// When [projectPath] is provided, only deletes the session if it belongs to
+  /// that project, leaving other projects' sessions untouched.
+  Future<void> delete(String id, {String? projectPath}) async {
     _checkId(id);
     final config = await _config();
     final temp = tempDir ?? AppPaths.tempDir;
-    return Isolate.run(() => _delete(id, config, temp));
+    return Isolate.run(() => _delete(id, config, temp, projectPath));
   }
 
   /// The projects with sessions, the most recently talked in first.
@@ -244,28 +246,36 @@ class ClaudeSessions {
 
   /// What the session [id] kept of its goal (`/goal`): its `goal_status`
   /// lines, as they are, in the order written. Empty with none, or no such
-  /// session yet.
-  Future<List<Map<String, Object?>>> goal(String id) async {
+  /// session yet. When [projectPath] is provided, only reads the session if it
+  /// belongs to that project.
+  Future<List<Map<String, Object?>>> goal(
+    String id, {
+    String? projectPath,
+  }) async {
     _checkId(id);
     final config = await _config();
-    return Isolate.run(() => _goal(id, config));
+    return Isolate.run(() => _goal(id, config, projectPath));
   }
 
   /// Copies the session [id] into a new one, [into], beside it: its
   /// conversation along the branch it ended on, without the user message
   /// [before] (by its uuid) and what follows, when given; titled [title].
   /// Claude Code resumes it as it would the original there. Returns the new
-  /// session's file.
+  /// session's file. When [projectPath] is provided, only forks the session if
+  /// it belongs to that project.
   Future<String> fork(
     String id,
     String into, {
     String? before,
     String? title,
+    String? projectPath,
   }) async {
     _checkId(id);
     _checkId(into);
     final config = await _config();
-    return Isolate.run(() => _fork(id, into, config, before, title));
+    return Isolate.run(
+      () => _fork(id, into, config, before, title, projectPath),
+    );
   }
 
   /// Has the sessions that ran in [from] run in [to] (a project's folder
@@ -354,6 +364,78 @@ String _relocate(String text, String from, String to) {
   return out.toString();
 }
 
+String _canonicalizePath(String path) {
+  final normalized = p.normalize(p.absolute(path));
+  try {
+    return Directory(normalized).resolveSymbolicLinksSync();
+  } on FileSystemException {
+    return normalized;
+  }
+}
+
+String? _resolveContained(String resolvedRoot, FileSystemEntity entity) {
+  try {
+    final resolved = entity.resolveSymbolicLinksSync();
+    if (p.equals(resolvedRoot, resolved) ||
+        !p.isWithin(resolvedRoot, resolved)) {
+      return null;
+    }
+    return resolved;
+  } on FileSystemException {
+    return null;
+  }
+}
+
+bool _matchesProject(
+  File file,
+  Directory projectDir,
+  String projectPath,
+  String canonicalProject,
+) {
+  final cwd = _cwdOf(file.readAsStringSync());
+  if (cwd != null && cwd.isNotEmpty) {
+    return p.equals(_canonicalizePath(cwd), canonicalProject) ||
+        p.equals(p.normalize(cwd), p.normalize(projectPath));
+  }
+  final dirName = p.basename(projectDir.path);
+  return dirName == AgentPaths.projectDirName(projectPath) ||
+      dirName == AgentPaths.projectDirName(canonicalProject);
+}
+
+({Directory projectDir, File file})? _findSessionFile(
+  String id,
+  String config, {
+  String? projectPath,
+}) {
+  final projects = Directory('$config/projects');
+  if (!projects.existsSync()) return null;
+  final String resolvedProjects;
+  try {
+    resolvedProjects = projects.resolveSymbolicLinksSync();
+  } on FileSystemException {
+    return null;
+  }
+  final canonicalProject = projectPath == null
+      ? null
+      : _canonicalizePath(projectPath);
+  for (final project
+      in projects.listSync(followLinks: false).whereType<Directory>()) {
+    if (_resolveContained(resolvedProjects, project) == null) continue;
+    final file = File(p.join(project.path, '$id.jsonl'));
+    if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+        FileSystemEntityType.file) {
+      continue;
+    }
+    if (_resolveContained(resolvedProjects, file) == null) continue;
+    if (projectPath != null &&
+        !_matchesProject(file, project, projectPath, canonicalProject!)) {
+      continue;
+    }
+    return (projectDir: project, file: file);
+  }
+  return null;
+}
+
 /// Writes the session [into] as a copy of [id] (see [ClaudeSessions.fork]).
 String _fork(
   String id,
@@ -361,16 +443,10 @@ String _fork(
   String config,
   String? before,
   String? title,
+  String? projectPath,
 ) {
-  final projects = Directory('$config/projects');
-  final file = projects.existsSync()
-      ? projects
-            .listSync()
-            .whereType<Directory>()
-            .map((project) => File('${project.path}/$id.jsonl'))
-            .where((file) => file.existsSync())
-            .firstOrNull
-      : null;
+  final found = _findSessionFile(id, config, projectPath: projectPath);
+  final file = found?.file;
   if (file == null) throw StateError('No session $id');
   final entries = [
     for (final line in const LineSplitter().convert(file.readAsStringSync()))
@@ -465,25 +541,25 @@ String _fork(
 }
 
 /// The `goal_status` lines of the session [id], wherever its project is.
-List<Map<String, Object?>> _goal(String id, String config) {
-  final projects = Directory('$config/projects');
-  if (!projects.existsSync()) return const [];
-  for (final project in projects.listSync().whereType<Directory>()) {
-    final file = File('${project.path}/$id.jsonl');
-    if (!file.existsSync()) continue;
-    return [
-      // Most lines are not: only these are decoded. Asked again as each
-      // turn ends, of a session that may be hundreds of MB: looked for in
-      // its bytes, not its text.
-      for (final line in _linesWith(file.readAsBytesSync(), _goalStatus))
-        if (_decode(line) case final entry?
-            when entry['type'] == 'attachment' &&
-                entry['attachment'] is Map &&
-                (entry['attachment'] as Map)['type'] == 'goal_status')
-          entry,
-    ];
-  }
-  return const [];
+List<Map<String, Object?>> _goal(
+  String id,
+  String config,
+  String? projectPath,
+) {
+  final found = _findSessionFile(id, config, projectPath: projectPath);
+  if (found == null) return const [];
+  final file = found.file;
+  return [
+    // Most lines are not: only these are decoded. Asked again as each
+    // turn ends, of a session that may be hundreds of MB: looked for in
+    // its bytes, not its text.
+    for (final line in _linesWith(file.readAsBytesSync(), _goalStatus))
+      if (_decode(line) case final entry?
+          when entry['type'] == 'attachment' &&
+              entry['attachment'] is Map &&
+              (entry['attachment'] as Map)['type'] == 'goal_status')
+        entry,
+  ];
 }
 
 final _goalStatus = utf8.encode('"goal_status"');
@@ -543,29 +619,108 @@ Iterable<String> _toolResults(Map<String, Object?> entry) => [
 
 /// Removes the session [id]: its conversation and what is kept beside it
 /// (subagent logs, file checkpoints, environment, task output). Whatever
-/// is already gone is skipped.
-void _delete(String id, String config, String temp) {
+/// is already gone is skipped. When [projectPath] is provided, only deletes
+/// entries belonging to [projectPath] inside `<config>/projects/`.
+void _delete(String id, String config, String temp, String? projectPath) {
   List<Directory> dirs(String path) {
     final dir = Directory(path);
     return dir.existsSync()
-        ? dir.listSync().whereType<Directory>().toList()
+        ? dir.listSync(followLinks: false).whereType<Directory>().toList()
         : [];
   }
 
-  final doomed = <FileSystemEntity>[
-    Directory('$config/file-history/$id'),
-    Directory('$config/session-env/$id'),
-    // Under the project it ran in, whichever that was.
-    for (final project in dirs('$config/projects')) ...[
-      File('${project.path}/$id.jsonl'),
-      Directory('${project.path}/$id'),
-    ],
-    for (final user in dirs(temp))
-      if (p.basename(user.path).startsWith('claude-'))
-        for (final project in dirs(user.path)) Directory('${project.path}/$id'),
-  ];
+  final projectsDir = Directory('$config/projects');
+  String? resolvedProjects;
+  if (projectsDir.existsSync()) {
+    try {
+      resolvedProjects = projectsDir.resolveSymbolicLinksSync();
+    } on FileSystemException {
+      resolvedProjects = null;
+    }
+  }
+
+  final canonicalProject = projectPath == null
+      ? null
+      : _canonicalizePath(projectPath);
+  final expectedProjectNames = projectPath == null
+      ? const <String>{}
+      : {
+          AgentPaths.projectDirName(projectPath),
+          AgentPaths.projectDirName(canonicalProject!),
+        };
+
+  final doomed = <FileSystemEntity>[];
+  final matchedProjectNames = <String>{};
+  var hasOtherProjectSession = false;
+
+  if (resolvedProjects != null) {
+    for (final project in dirs(projectsDir.path)) {
+      if (_resolveContained(resolvedProjects, project) == null) continue;
+      final sessionFile = File(p.join(project.path, '$id.jsonl'));
+      final sessionDir = Directory(p.join(project.path, id));
+      final fileType = FileSystemEntity.typeSync(
+        sessionFile.path,
+        followLinks: false,
+      );
+      final dirType = FileSystemEntity.typeSync(
+        sessionDir.path,
+        followLinks: false,
+      );
+      final hasFile =
+          fileType == FileSystemEntityType.file &&
+          _resolveContained(resolvedProjects, sessionFile) != null;
+      final hasDir =
+          dirType == FileSystemEntityType.directory &&
+          _resolveContained(resolvedProjects, sessionDir) != null;
+      if (!hasFile && !hasDir) continue;
+
+      if (projectPath != null) {
+        final matches = hasFile
+            ? _matchesProject(
+                sessionFile,
+                project,
+                projectPath,
+                canonicalProject!,
+              )
+            : expectedProjectNames.contains(p.basename(project.path));
+        if (!matches) {
+          if (hasFile) hasOtherProjectSession = true;
+          continue;
+        }
+      }
+      matchedProjectNames.add(p.basename(project.path));
+      if (hasFile) doomed.add(sessionFile);
+      if (hasDir) doomed.add(sessionDir);
+    }
+  }
+
+  if (projectPath != null && matchedProjectNames.isEmpty) {
+    return;
+  }
+
+  if (!hasOtherProjectSession) {
+    doomed.add(Directory('$config/file-history/$id'));
+    doomed.add(Directory('$config/session-env/$id'));
+  }
+
+  for (final user in dirs(temp)) {
+    if (!p.basename(user.path).startsWith('claude-')) continue;
+    for (final project in dirs(user.path)) {
+      final projectName = p.basename(project.path);
+      if (projectPath != null &&
+          !matchedProjectNames.contains(projectName) &&
+          !expectedProjectNames.contains(projectName)) {
+        continue;
+      }
+      doomed.add(Directory('${project.path}/$id'));
+    }
+  }
+
   for (final entity in doomed) {
-    if (!entity.existsSync()) continue;
+    if (FileSystemEntity.typeSync(entity.path, followLinks: false) ==
+        FileSystemEntityType.notFound) {
+      continue;
+    }
     try {
       entity.deleteSync(recursive: true);
     } on FileSystemException {
@@ -577,11 +732,19 @@ void _delete(String id, String config, String temp) {
 List<ClaudeProjectSummary> _scan(String root, String cachePath) {
   final dir = Directory(root);
   if (!dir.existsSync()) return const [];
+  final String resolvedRoot;
+  try {
+    resolvedRoot = dir.resolveSymbolicLinksSync();
+  } on FileSystemException {
+    return const [];
+  }
   final cache = _SummaryCache.load(cachePath, root);
   final byCwd = <String, List<ClaudeSessionSummary>>{};
-  for (final project in dir.listSync().whereType<Directory>()) {
-    for (final file in project.listSync().whereType<File>()) {
+  for (final project in dir.listSync(followLinks: false).whereType<Directory>()) {
+    if (_resolveContained(resolvedRoot, project) == null) continue;
+    for (final file in project.listSync(followLinks: false).whereType<File>()) {
       if (!file.path.endsWith('.jsonl')) continue;
+      if (_resolveContained(resolvedRoot, file) == null) continue;
       final session = cache.summarize(file);
       if (session == null) continue;
       (byCwd[session.cwd] ??= []).add(session);

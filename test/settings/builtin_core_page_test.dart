@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:bao_agent/bao_agent.dart' show defaultCoreSystemPrompt;
 import 'package:baocode/ide/ide_input.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
+import 'package:baocode/platform/app_edition.dart';
 import 'package:baocode/settings/pages/builtin_core_page.dart';
 import 'package:baocode/settings/pages/settings_dropdown.dart';
 import 'package:baocode/settings/settings_dialog.dart';
@@ -73,7 +74,9 @@ void main() {
       );
       expect(find.byType(IdeInputBox), findsNothing);
       expect(
-        find.textContaining('You are the coding agent built into BaoCode.'),
+        find.textContaining(
+          'You are the coding agent built into ${AppEdition.name}.',
+        ),
         findsNothing,
       );
 
@@ -81,7 +84,9 @@ void main() {
       await tester.tap(find.text('Default System Prompt'));
       await tester.pumpAndSettle();
       expect(
-        find.textContaining('You are the coding agent built into BaoCode.'),
+        find.textContaining(
+          'You are the coding agent built into ${AppEdition.name}.',
+        ),
         findsOneWidget,
       );
       expect(find.text('Copy'), findsOneWidget);
@@ -120,7 +125,9 @@ void main() {
       await tester.pump();
       await settle(
         tester,
-        () => settings[CoreSystemPrompt.textKey] == defaultCoreSystemPrompt(),
+        () =>
+            settings[CoreSystemPrompt.textKey] ==
+            defaultCoreSystemPrompt(productName: AppEdition.name),
       );
 
       // Reset to Default clears both keys and hides the editor.

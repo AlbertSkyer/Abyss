@@ -34,6 +34,14 @@ Future<void> main(List<String> arguments) async {
   // `agent <claude's arguments>`: BaoCode's own core, run here as the CLI
   // would be (see ServerClaude.startBuiltin).
   if (arguments.firstOrNull == ServerClaude.agentCommand) {
+    if (RemoteEdition.isAbyss) {
+      stderr.writeln(
+        '${RemoteEdition.serverBinary}: built-in agent core is not supported '
+        'in ${RemoteEdition.name}.',
+      );
+      await stderr.flush();
+      exit(1);
+    }
     exit(
       await runAgentCommandLine(
         arguments.sublist(1),
@@ -46,6 +54,14 @@ Future<void> main(List<String> arguments) async {
     );
   }
   if (arguments.firstOrNull == ServerAgy.agyCommand) {
+    if (RemoteEdition.isAbyss) {
+      stderr.writeln(
+        '${RemoteEdition.serverBinary}: Antigravity ACP is not supported '
+        'in ${RemoteEdition.name}.',
+      );
+      await stderr.flush();
+      exit(1);
+    }
     exit(
       await runAgyCommandLine(
         arguments.sublist(1),
@@ -62,6 +78,7 @@ Future<void> main(List<String> arguments) async {
       arguments.sublist(1),
       environment: Platform.environment,
       errors: stderr,
+      edition: RemoteEdition.name,
     );
     await stderr.flush();
     exit(code);
@@ -70,17 +87,23 @@ Future<void> main(List<String> arguments) async {
       Platform.environment['HOME'] ??
       Platform.environment['USERPROFILE'] ??
       Directory.current.path;
-  final defaultDataDir = p.join(home, '.baocode-server', 'data');
+  final envDataDir = Platform.environment[RemoteEdition.serverDataVariable]
+      ?.trim();
+  final defaultDataDir = envDataDir != null && envDataDir.isNotEmpty
+      ? envDataDir
+      : p.join(home, RemoteEdition.serverRoot, 'data');
   final at = arguments.indexOf('--data');
   final dataDir = at >= 0 && at + 1 < arguments.length
       ? arguments[at + 1]
       : defaultDataDir;
   Directory(dataDir).createSync(recursive: true);
-  final agyRoot = resolveSharedAgyRoot(
-    serverDataDir: dataDir,
-    defaultServerDataDir: defaultDataDir,
-    environment: Platform.environment,
-  );
+  final agyRoot = RemoteEdition.isAbyss
+      ? null
+      : resolveSharedAgyRoot(
+          serverDataDir: dataDir,
+          defaultServerDataDir: defaultDataDir,
+          environment: Platform.environment,
+        );
   // A key Claude Code is given stays in memory where there is a place for
   // it, not on disk. A session's daemon outlives the login, whose
   // XDG_RUNTIME_DIR systemd removes as the last connection goes: /dev/shm.
@@ -92,7 +115,13 @@ Future<void> main(List<String> arguments) async {
       Directory(runtime).existsSync()) {
     ClaudeSettingsFile.parent = Directory(runtime);
   }
-  if (ServerSession.fromArguments(arguments, home) case final session?) {
+  if (ServerSession.fromArguments(
+        arguments,
+        home,
+        serverRoot: RemoteEdition.serverRoot,
+        serverBinary: RemoteEdition.serverBinary,
+      )
+      case final session?) {
     if (arguments.contains('--daemon')) {
       // Where the log cannot be (a folder of the user's alone, refused
       // there), none is kept. Writes are synchronous appends so critical
@@ -129,6 +158,7 @@ Future<void> main(List<String> arguments) async {
                     dataDir: dataDir,
                     agyRoot: agyRoot,
                     version: _version,
+                    edition: RemoteEdition.name,
                     cliExecutable: _cliExecutable,
                     log: say,
                   ),
@@ -151,7 +181,13 @@ Future<void> main(List<String> arguments) async {
                 ),
           );
           if (_cliExecutable case final executable?) {
-            unawaited(pruneServerBuildsForExecutable(executable));
+            unawaited(
+              pruneServerBuildsForExecutable(
+                executable,
+                installRootName: RemoteEdition.serverRoot,
+                serverBinaryNames: RemoteEdition.serverBinaryNames,
+              ),
+            );
           }
         },
         (error, stack) {
@@ -180,13 +216,16 @@ Future<void> main(List<String> arguments) async {
           dataDir: dataDir,
           agyRoot: agyRoot,
           version: _version,
+          edition: RemoteEdition.name,
           cliExecutable: _cliExecutable,
-          log: (message) => stderr.writeln('baocode-server: $message'),
+          log: (message) =>
+              stderr.writeln('${RemoteEdition.serverBinary}: $message'),
         ),
       ),
     );
   }
-  void log(String message) => stderr.writeln('baocode-server: $message');
+  void log(String message) =>
+      stderr.writeln('${RemoteEdition.serverBinary}: $message');
 
   final peer = RpcPeer(
     stdin.transform(utf8.decoder).transform(const LineSplitter()),
@@ -197,11 +236,18 @@ Future<void> main(List<String> arguments) async {
     dataDir: dataDir,
     agyRoot: agyRoot,
     version: _version,
+    edition: RemoteEdition.name,
     cliExecutable: _cliExecutable,
     log: log,
   );
   if (_cliExecutable case final executable?) {
-    unawaited(pruneServerBuildsForExecutable(executable));
+    unawaited(
+      pruneServerBuildsForExecutable(
+        executable,
+        installRootName: RemoteEdition.serverRoot,
+        serverBinaryNames: RemoteEdition.serverBinaryNames,
+      ),
+    );
   }
   Future<void> exitWith(int code) async {
     await server.shutdown();

@@ -36,8 +36,8 @@ import 'port_forwards.dart';
 const remoteClaudeInstallCommand =
     'curl -fsSL https://claude.ai/install.sh | bash';
 
-const _abyssSshUnavailable = ClaudeUnavailable(
-  'Abyss cannot run an isolated Claude Code session on an SSH host yet.',
+const _abyssSshBuiltinUnavailable = ClaudeUnavailable(
+  'Abyss runs the external Claude Code CLI on SSH hosts.',
 );
 
 /// Claude Code where [launch]'s project is: on its host for a remote one.
@@ -46,21 +46,19 @@ const _abyssSshUnavailable = ClaudeUnavailable(
 /// only it runs on ([ClaudeLaunch.builtinCore]).
 Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   final host = RemoteLocation.hostOf(launch.cwd);
-  if (AppEdition.isAbyss) {
-    if (launch.agy || launch.builtinCore) {
-      throw const ClaudeUnavailable(
-        'Abyss requires the external Claude Code CLI.',
-      );
-    }
-    if (host == null) return startClaudeProcess(launch);
-    throw _abyssSshUnavailable;
+  if (AppEdition.isAbyss && launch.agy) {
+    throw const ClaudeUnavailable(
+      'Antigravity ACP is not available in Abyss.',
+    );
   }
   if (host == null) {
     if (launch.agy) return startAgy(launch);
-    if (launch.builtinCore && launch.env != null) return startDartCore(launch);
-    // On this machine: BaoCode's own core, unless the CLI is picked.
-    return switch (ClaudeCore.current()) {
-      ClaudeCore.builtin when launch.env == null => throw const ClaudeNoModel(
+    if (!AppEdition.isAbyss && launch.builtinCore && launch.env != null) {
+      return startDartCore(launch);
+    }
+    final core = launch.core ?? ClaudeCore.current();
+    return switch (core) {
+      ClaudeCore.builtin when launch.env == null => throw ClaudeNoModel(
         ClaudeCore.noModel,
       ),
       ClaudeCore.builtin => startDartCore(launch),
@@ -92,8 +90,6 @@ Future<RemoteProcess> startRemoteCore(
   bool install = true,
   required Future<RemoteProcess> Function(String? core) start,
 }) async {
-  if (AppEdition.isAbyss) throw _abyssSshUnavailable;
-  if (builtin && model) return start('builtin');
   Future<RemoteProcess> cli() async {
     try {
       return await start(null);
@@ -103,6 +99,14 @@ Future<RemoteProcess> startRemoteCore(
       return start(null);
     }
   }
+
+  if (AppEdition.isAbyss) {
+    if (builtin || remoteCoreOf(host.host) == SshCore.builtin) {
+      throw _abyssSshBuiltinUnavailable;
+    }
+    return cli();
+  }
+  if (builtin && model) return start('builtin');
 
   switch (remoteCoreOf(host.host)) {
     case SshCore.builtin:
@@ -135,7 +139,6 @@ Future<List<Map<String, Object?>>> readClaudeHistory(
   final host = RemoteLocation.hostOf(session.cwd);
   final path = session.path;
   if (host == null || path == null) return ClaudeStorage.read(session);
-  if (AppEdition.isAbyss) throw _abyssSshUnavailable;
   final client = await SshHosts.instance[host].ready;
   return client.claudeHistory(path);
 }
@@ -158,7 +161,6 @@ Future<ClaudeHistoryPage> readClaudeHistoryPage(
       until: until,
     );
   }
-  if (AppEdition.isAbyss) throw _abyssSshUnavailable;
   final client = await SshHosts.instance[host].ready;
   return client.claudeHistoryPage(path, turns: turns, before: before);
 }
@@ -187,9 +189,8 @@ Future<List<IndexedTurnHit>> searchClaudeEarlierHistory(
 Future<List<Map<String, Object?>>> readClaudeGoal(String cwd, String id) async {
   final host = RemoteLocation.hostOf(cwd);
   if (host == null) return const ClaudeStorage().goal(id);
-  if (AppEdition.isAbyss) return const [];
   final client = await SshHosts.instance[host].ready;
-  return client.claudeGoal(id);
+  return client.claudeGoal(id, projectPath: RemoteLocation.pathOf(cwd));
 }
 
 /// Copies the session [id], run in [cwd], into a new one, [into], where
@@ -205,9 +206,14 @@ Future<String> forkClaudeSession(
   if (host == null) {
     return const ClaudeStorage().fork(id, into, before: before, title: title);
   }
-  if (AppEdition.isAbyss) throw _abyssSshUnavailable;
   final client = await SshHosts.instance[host].ready;
-  return client.claudeFork(id, into, before: before, title: title);
+  return client.claudeFork(
+    id,
+    into,
+    before: before,
+    title: title,
+    projectPath: RemoteLocation.pathOf(cwd),
+  );
 }
 
 /// The setting that keeps Claude Code from asking for the plan usage, as
@@ -215,7 +221,6 @@ Future<String> forkClaudeSession(
 Future<String?> claudeUsageOffByAt(String? cwd) async {
   final host = cwd == null ? null : RemoteLocation.hostOf(cwd);
   if (host == null) return claudeUsageOffBy();
-  if (AppEdition.isAbyss) return null;
   try {
     final client = await SshHosts.instance[host].ready;
     return await client.claudeUsageOffBy();
@@ -226,7 +231,8 @@ Future<String?> claudeUsageOffByAt(String? cwd) async {
 
 /// Claude Code's sessions: this machine's, and those of a remote project's
 /// host, listed as that project's (their folders as locations).
-class ClaudeCatalog implements SessionCatalog, MovesSessions {
+class ClaudeCatalog
+    implements SessionCatalog, MovesSessions, DeletesScopedSessions {
   const ClaudeCatalog({this.local = const ClaudeStorage()});
 
   final ClaudeStorage local;
@@ -240,8 +246,8 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions {
     return local.moveSessions(from, to);
   }
 
-  /// The host each remote session listed was found on, to delete it there.
-  static final Map<String, String> _hostOf = {};
+  /// The host and project path each remote session listed was found on.
+  static final Map<String, ({String host, String projectPath})> _targetOf = {};
 
   @override
   Future<List<ProjectRecord>> projects() => local.projects();
@@ -250,7 +256,6 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions {
   Future<List<SessionRecord>> sessionsIn(String cwd) async {
     final host = RemoteLocation.hostOf(cwd);
     if (host == null) return local.sessionsIn(cwd);
-    if (AppEdition.isAbyss) return const [];
     final client = await SshHosts.instance[host].ready;
     final path = RemoteLocation.pathOf(cwd);
     for (final project in await client.claudeProjects()) {
@@ -260,7 +265,7 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions {
         location: (path) => RemoteLocation.of(host, path),
       );
       for (final session in record.sessions) {
-        _hostOf[session.id] = host;
+        _targetOf[session.id] = (host: host, projectPath: path);
       }
       return record.sessions;
     }
@@ -268,12 +273,21 @@ class ClaudeCatalog implements SessionCatalog, MovesSessions {
   }
 
   @override
-  Future<void> delete(String id) async {
-    final host = _hostOf[id];
+  Future<void> deleteIn(String cwd, String id) async {
+    final host = RemoteLocation.hostOf(cwd);
     if (host == null) return local.delete(id);
-    if (AppEdition.isAbyss) throw _abyssSshUnavailable;
     final client = await SshHosts.instance[host].ready;
-    await client.claudeDelete(id);
+    await client.claudeDelete(id, projectPath: RemoteLocation.pathOf(cwd));
+    _targetOf.remove(id);
+  }
+
+  @override
+  Future<void> delete(String id) async {
+    final target = _targetOf[id];
+    if (target == null) return local.delete(id);
+    final client = await SshHosts.instance[target.host].ready;
+    await client.claudeDelete(id, projectPath: target.projectPath);
+    _targetOf.remove(id);
   }
 }
 

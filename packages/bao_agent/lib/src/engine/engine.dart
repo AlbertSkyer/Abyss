@@ -234,6 +234,7 @@ class AgentEngine {
   _Turn? _turn;
   bool _closed = false;
   bool _promptSuggestions = false;
+  bool _hostHooksApplied = false;
 
   /// What the session's start hooks had the model told, with the first
   /// prompt.
@@ -688,6 +689,7 @@ class AgentEngine {
       'fast_mode_state': 'off',
       'fast_mode_disabled_reason': 'unsupported',
       'session_state': _turn == null ? 'idle' : 'running',
+      'hooks_applied': _hostHooksApplied,
       'capabilities': const [
         'interrupt_send_now_v1',
         'ui_surface_v1',
@@ -1836,6 +1838,7 @@ class AgentEngine {
   /// of those it gave before: each, run, a `hook_callback` request to it,
   /// its answer what a command hook would print.
   void _hostHooks(Map<String, Object?> hooks) {
+    _hostHooksApplied = true;
     session.hooks.sessionHooks
       ..removeWhere((hook) => hook.source == _hostHook)
       ..addAll([

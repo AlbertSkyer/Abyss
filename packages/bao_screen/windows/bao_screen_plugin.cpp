@@ -136,12 +136,10 @@ BaoScreenPlugin::~BaoScreenPlugin() {
   StopLocalInputMonitor(/*notify_dart=*/false);
   StopCaptureInternal();
 
-  if (messenger_) {
-    messenger_->SetMessageHandler(kDecodeFrameChannelName, nullptr);
-  }
-  if (control_channel_) {
-    control_channel_->SetMethodCallHandler(nullptr);
-  }
+  // The engine owns the registrar and these handlers for its entire lifetime.
+  // During registrar destruction the engine may already have invalidated its
+  // messenger. Flutter drops both handlers with the registrar; unregistering
+  // them here would call back into a torn-down engine.
 
   {
     std::lock_guard<std::mutex> lock(viewers_mutex_);
@@ -348,7 +346,7 @@ void BaoScreenPlugin::StopLocalInputMonitor(bool notify_dart) {
   if (msg_hwnd_) {
     KillTimer(msg_hwnd_, kTimerLocalYieldCheck);
   }
-  input_injector_.ReleaseHeldButtons();
+  input_injector_.ReleaseHeldInputs();
   local_yield_active_.store(false, std::memory_order_release);
   last_local_input_ms_.store(0, std::memory_order_release);
   hook_anchor_valid_.store(false, std::memory_order_release);
@@ -372,7 +370,7 @@ bool BaoScreenPlugin::IsLocalInputYielding() const {
 void BaoScreenPlugin::OnLocalYieldMessage(bool active) {
   if (!capture_running_.load()) return;
   if (active) {
-    input_injector_.ReleaseHeldButtons();
+    input_injector_.ReleaseHeldInputs();
     if (msg_hwnd_) {
       SetTimer(msg_hwnd_, kTimerLocalYieldCheck, 400, nullptr);
     }
@@ -497,8 +495,9 @@ void BaoScreenPlugin::HandleDecodeFrameMessage(const uint8_t* message,
 bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
                                            int32_t* out_width,
                                            int32_t* out_height,
-                                           std::string* error_out) {
-  StopCaptureInternal();
+                                           std::string* error_out,
+                                           bool keep_input_monitor) {
+  StopCaptureInternal(keep_input_monitor);
 
   auto displays = EnumerateDisplays(GetFlutterViewHwnd());
   {
@@ -506,6 +505,9 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
     cached_displays_ = displays;
   }
   if (displays.empty()) {
+    if (keep_input_monitor) {
+      StopLocalInputMonitor();
+    }
     if (error_out) *error_out = "No displays available";
     return false;
   }
@@ -564,7 +566,9 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
 
   const WinDisplayInfo target_display = *target;
 
-  StartLocalInputMonitor();
+  if (!keep_input_monitor || !input_hook_thread_.joinable()) {
+    StartLocalInputMonitor();
+  }
 
   std::lock_guard<std::mutex> lock(capture_mutex_);
   capture_thread_ = std::thread([this, resolved, target_display]() {
@@ -573,9 +577,11 @@ bool BaoScreenPlugin::StartCaptureInternal(const CaptureConfig& cfg,
   return true;
 }
 
-void BaoScreenPlugin::StopCaptureInternal() {
+void BaoScreenPlugin::StopCaptureInternal(bool keep_input_monitor) {
   capture_running_.store(false);
-  StopLocalInputMonitor();
+  if (!keep_input_monitor) {
+    StopLocalInputMonitor();
+  }
   std::thread to_join;
   {
     std::lock_guard<std::mutex> lock(capture_mutex_);
@@ -888,7 +894,8 @@ void BaoScreenPlugin::HandleMethodCall(
       int32_t w = 0;
       int32_t h = 0;
       std::string err;
-      const bool ok = StartCaptureInternal(next, &w, &h, &err);
+      const bool ok = StartCaptureInternal(next, &w, &h, &err,
+                                           /*keep_input_monitor=*/true);
       result->Success(flutter::EncodableValue(ok));
       return;
     }

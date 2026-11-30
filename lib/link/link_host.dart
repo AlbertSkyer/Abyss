@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 
 import '../bots/bots.dart';
 import '../customize/customization_store.dart';
+import '../platform/app_edition.dart';
 import '../platform/event_log.dart';
 import '../workspace/workspace.dart';
 import 'link_platform.dart';
@@ -221,6 +222,7 @@ class LinkHost extends ChangeNotifier {
     LinkPlatform? platform,
     ScreenHostService? screenHost,
     this.supportsRemoteScreen = true,
+    bool? allowScreenClipboard,
     this.offerLifetime = const Duration(minutes: 10),
     this.customizations,
     this.bots,
@@ -232,7 +234,12 @@ class LinkHost extends ChangeNotifier {
     this.relayRecheck = const Duration(minutes: 2),
     this.relayHeal = const Duration(seconds: 30),
   }) : platform = platform ?? LinkPlatform.current(),
-       screenHost = screenHost ?? ScreenHostService(),
+       allowScreenClipboard = allowScreenClipboard ?? !AppEdition.isAbyss,
+       screenHost =
+           screenHost ??
+           ScreenHostService(
+             allowClipboard: allowScreenClipboard ?? !AppEdition.isAbyss,
+           ),
        _ownsScreenHost = screenHost == null {
     this.screenHost.addListener(_onScreenHostChanged);
   }
@@ -241,6 +248,9 @@ class LinkHost extends ChangeNotifier {
 
   /// Whether this edition exposes remote screen streaming and input.
   final bool supportsRemoteScreen;
+
+  /// Whether paired devices may access remote clipboard RPCs on [screenHost].
+  final bool allowScreenClipboard;
 
   /// Remote screen streaming and input control host service.
   final ScreenHostService screenHost;
@@ -671,7 +681,7 @@ class LinkHost extends ChangeNotifier {
   }
 
   void setAllowScreenControl(bool allowed) {
-    if (!_loaded) return;
+    if (!supportsRemoteScreen || !_loaded) return;
     final effective = _allowScreenView && allowed;
     if (effective == allowScreenControl) return;
     _allowScreenControl = effective;
@@ -1173,6 +1183,7 @@ class LinkHost extends ChangeNotifier {
       if (method == LinkMethods.unpair) {
         if (connection.phone case final phone?) {
           _phones.remove(phone.id);
+          unawaited(screenHost.stopForPeer(phone.id));
           unawaited(_save());
           _syncPush();
           notifyListeners();

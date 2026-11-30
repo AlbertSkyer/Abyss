@@ -185,6 +185,8 @@ class RemoteHello {
     required this.pid,
     required this.home,
     required this.dataDir,
+    this.edition = 'BaoCode',
+    this.claudeConfigDir = '',
   });
 
   factory RemoteHello.fromJson(Map<String, Object?> json) => RemoteHello(
@@ -196,6 +198,8 @@ class RemoteHello {
     pid: json['pid'] as int,
     home: json['home'] as String? ?? '',
     dataDir: json['dataDir'] as String? ?? '',
+    edition: json['edition'] as String? ?? 'BaoCode',
+    claudeConfigDir: json['claudeConfigDir'] as String? ?? '',
   );
 
   /// [RemoteProtocol.version] of the server.
@@ -212,8 +216,15 @@ class RemoteHello {
   /// The user's home folder there.
   final String home;
 
-  /// Where the server keeps its own state there (`~/.baocode-server/data`).
+  /// Where the server keeps its own state there (`~/.baocode-server/data` or
+  /// `~/.abyss-server/data`).
   final String dataDir;
+
+  /// The server's edition (`BaoCode` or `Abyss`).
+  final String edition;
+
+  /// Where Claude Code keeps its state on the host, as resolved by the server.
+  final String claudeConfigDir;
 
   Map<String, Object?> toJson() => {
     'protocol': protocol,
@@ -222,6 +233,8 @@ class RemoteHello {
     'pid': pid,
     'home': home,
     'dataDir': dataDir,
+    'edition': edition,
+    'claudeConfigDir': claudeConfigDir,
   };
 }
 

@@ -12,7 +12,7 @@ import 'mcp_endpoint.dart';
 /// Replies are plain JSON (no event streams): the app's tools answer each
 /// call once, and never call the agent back.
 class McpHttpServer {
-  McpHttpServer._(this._server, this.token) {
+  McpHttpServer._(this._server, this.token, [this._secretPathOnly = false]) {
     _server.listen(_serve);
   }
 
@@ -23,6 +23,40 @@ class McpHttpServer {
     final server = await HttpServer.bind(InternetAddress.loopbackIPv4, port);
     return McpHttpServer._(server, token ?? newToken());
   }
+
+  /// For an official plugin that only supplies an HTTP URL. The single
+  /// high-entropy path capability is generated here, never caller supplied.
+  /// Do not use this endpoint outside the isolated guarded ACP runtime.
+  static Future<McpEndpoint> startPredeclared(
+    McpHandler handle, {
+    Uri? retainedEndpoint,
+  }) async {
+    final saved = retainedEndpoint;
+    if (saved != null &&
+        (saved.scheme != 'http' ||
+            saved.host != '127.0.0.1' ||
+            !saved.hasPort ||
+            saved.port <= 0 ||
+            saved.port > 65535 ||
+            saved.userInfo.isNotEmpty ||
+            saved.hasQuery ||
+            saved.hasFragment ||
+            saved.pathSegments.length != 1 ||
+            !RegExp(r'^[0-9a-f]{48}$').hasMatch(saved.pathSegments.single))) {
+      throw const FormatException('Invalid retained MCP endpoint');
+    }
+    final server = await HttpServer.bind(
+      InternetAddress.loopbackIPv4,
+      saved?.port ?? 0,
+    );
+    return McpHttpServer._(
+      server,
+      saved?.pathSegments.single ?? newToken(),
+      true,
+    ).serve('', handle, closes: true);
+  }
+
+  final bool _secretPathOnly;
 
   /// Serves [handle] alone, on a free port.
   static Future<McpEndpoint> start(McpHandler handle) async =>
@@ -50,7 +84,11 @@ class McpHttpServer {
   /// reaches it, until its endpoint is closed. One served at [key] already
   /// is replaced.
   McpEndpoint serve(String key, McpHandler handle, {bool closes = false}) {
-    final path = key.isEmpty ? '/mcp/$token' : '/mcp/$token/$key';
+    final path = _secretPathOnly
+        ? '/$token'
+        : key.isEmpty
+        ? '/mcp/$token'
+        : '/mcp/$token/$key';
     _handles[path] = handle;
     return _Endpoint(this, path, handle, closes: closes);
   }
@@ -62,8 +100,10 @@ class McpHttpServer {
     try {
       final handle = _handles[request.uri.path];
       if (handle == null ||
-          request.headers.value(HttpHeaders.authorizationHeader) !=
-              'Bearer $token') {
+          (_secretPathOnly
+              ? request.uri.hasQuery || request.headers.value('origin') != null
+              : request.headers.value(HttpHeaders.authorizationHeader) !=
+                    'Bearer $token')) {
         // What it looks for to sign in (`/.well-known/oauth-…`) too: there
         // is nothing to sign in to.
         response.statusCode = HttpStatus.notFound;
@@ -71,7 +111,9 @@ class McpHttpServer {
       }
       switch (request.method) {
         case 'POST':
-          final body = await utf8.decoder.bind(request).join();
+          final body = _secretPathOnly
+              ? await _guardedBody(request)
+              : await utf8.decoder.bind(request).join();
           final reply = await _reply(handle, jsonDecode(body));
           if (reply == null) {
             response.statusCode = HttpStatus.accepted;
@@ -93,6 +135,22 @@ class McpHttpServer {
     } finally {
       await response.close().catchError((_) {});
     }
+  }
+
+  static Future<String> _guardedBody(HttpRequest request) async {
+    const limit = 128 * 1024;
+    if (request.contentLength > limit ||
+        request.headers.contentType?.mimeType != 'application/json') {
+      throw const FormatException('Invalid MCP body');
+    }
+    final bytes = <int>[];
+    await for (final chunk in request.timeout(const Duration(seconds: 8))) {
+      if (bytes.length + chunk.length > limit) {
+        throw const FormatException('MCP body exceeds the limit');
+      }
+      bytes.addAll(chunk);
+    }
+    return utf8.decode(bytes);
   }
 
   /// The reply to [body], one message or a batch: null when it is only
@@ -135,9 +193,9 @@ class _Endpoint implements McpEndpoint {
       Uri(scheme: 'http', host: '127.0.0.1', port: _server.port, path: _path);
 
   @override
-  Map<String, String> get headers => {
-    'Authorization': 'Bearer ${_server.token}',
-  };
+  Map<String, String> get headers => _server._secretPathOnly
+      ? const {}
+      : {'Authorization': 'Bearer ${_server.token}'};
 
   @override
   Future<void> close() {

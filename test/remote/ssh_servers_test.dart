@@ -166,9 +166,16 @@ void main() {
 
     test('aliases: what ssh takes, one per host', () {
       final alias = sshServerAlias('root@1.2.3.4:22');
-      expect(alias, matches(RegExp(r'^baocode-[A-Za-z0-9.-]+$')));
+      expect(
+        alias,
+        matches(RegExp('^${RemoteEdition.sshAliasPrefix}-[A-Za-z0-9.-]+\$')),
+      );
       expect(sshServerAlias('root@1.2.3.4:22'), alias);
       expect(sshServerAlias('root_1.2.3.4:22'), isNot(alias));
+      expect(
+        sshServerAlias('root@1.2.3.4:22', prefix: 'abyss'),
+        matches(RegExp(r'^abyss-[A-Za-z0-9.-]+$')),
+      );
     });
 
     test('as ssh reads it', () async {

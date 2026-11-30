@@ -1,5 +1,6 @@
 import 'package:bao_remote/client.dart';
 import 'package:baocode/ide/ide_input.dart';
+import 'package:baocode/platform/app_edition.dart';
 import 'package:baocode/remote/ssh_server_form.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -58,11 +59,12 @@ void main() {
     expect(saved.host, 'admin@10.1.2.3:2200');
     expect(
       saved.server,
-      const SshServer(
+      SshServer(
         hostName: '10.1.2.3',
         port: 2200,
         user: 'admin',
         auth: SshAuth.password,
+        core: AppEdition.isAbyss ? SshCore.cli : SshCore.auto,
       ),
     );
     expect(saved.password, 'hunter2');
@@ -125,7 +127,7 @@ void main() {
     final saved = (await result)!;
     expect(saved.host, 'me@box');
     expect(saved.server.auth, SshAuth.auto);
-    expect(saved.server.core, SshCore.auto);
+    expect(saved.server.core, AppEdition.isAbyss ? SshCore.cli : SshCore.auto);
     expect(saved.password, isNull);
   });
 
@@ -134,8 +136,18 @@ void main() {
     final result = await open(
       tester,
       host: 'prod',
-      server: const SshServer(hostName: 'prod.example', core: SshCore.cli),
+      server: SshServer(
+        hostName: 'prod.example',
+        core: AppEdition.isAbyss ? SshCore.builtin : SshCore.cli,
+      ),
     );
+    if (AppEdition.isAbyss) {
+      expect(find.text('Built-in'), findsNothing);
+      await tester.tap(find.text('Save'));
+      await tester.pumpAndSettle();
+      expect((await result)!.server.core, SshCore.cli);
+      return;
+    }
     expect(find.textContaining('installed there if it has none'), findsOne);
     await tester.tap(find.text('Built-in'));
     await tester.pump();

@@ -9,6 +9,7 @@ import '../../ide/ide_input.dart';
 import '../../ide/ide_menu.dart';
 import '../../kernel/claude_code/claude_core_setting.dart';
 import '../../l10n/l10n.dart';
+import '../../platform/app_edition.dart';
 import '../../theme/codicons.dart';
 import '../user_settings.dart';
 import 'settings_dropdown.dart';
@@ -126,7 +127,7 @@ class _BuiltinCoreSettingsPageState extends State<BuiltinCoreSettingsPage> {
   }
 
   void _loadDefault() {
-    final text = defaultCoreSystemPrompt();
+    final text = defaultCoreSystemPrompt(productName: AppEdition.name);
     _controller.text = text;
     _committed = text;
     final settings = _settings;
@@ -143,7 +144,11 @@ class _BuiltinCoreSettingsPageState extends State<BuiltinCoreSettingsPage> {
   }
 
   Future<void> _copyDefault() async {
-    await Clipboard.setData(ClipboardData(text: defaultCoreSystemPrompt()));
+    await Clipboard.setData(
+      ClipboardData(
+        text: defaultCoreSystemPrompt(productName: AppEdition.name),
+      ),
+    );
     if (!mounted) return;
     _copiedReset?.cancel();
     setState(() => _copied = true);
@@ -172,7 +177,7 @@ class _BuiltinCoreSettingsPageState extends State<BuiltinCoreSettingsPage> {
     final current = _current;
     final mode = current.mode;
     final modeName = _modeLabel(l10n, mode);
-    final defaultPrompt = defaultCoreSystemPrompt();
+    final defaultPrompt = defaultCoreSystemPrompt(productName: AppEdition.name);
 
     return SettingsPage(
       title: l10n.builtinCoreSettingsTitle,

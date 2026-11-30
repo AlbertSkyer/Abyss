@@ -16,6 +16,8 @@ import '../icons/emoji_sheet.dart';
 import '../icons/icon_library.dart';
 import '../icons/project_icon.dart';
 import '../kernel/agent_kernel.dart';
+import '../kernel/antigravity/abyss_acp_preview_settings.dart';
+import '../kernel/claude_code/claude_core_setting.dart' show ClaudeCore;
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
 import '../platform/app_edition.dart';
@@ -133,8 +135,11 @@ class AgentThread {
     this.pinned = false,
     this.archived = false,
     bool unread = false,
+    this.persistedStandaloneAcp = false,
   }) : _seenSeq = unread ? -1 : 0,
        _wantsTitle = record == null && _title.isEmpty;
+
+  final bool persistedStandaloneAcp;
 
   /// Its project: replaced by one of the new name when a workspace is
   /// renamed.
@@ -231,6 +236,9 @@ class AgentThread {
 
   KernelDescriptor get kernel => _session?.kernel ?? _kernel;
 
+  /// Preview sessions are not accessible through Link or scheduled senders.
+  bool get standaloneAcp => _session?.standaloneAcp ?? persistedStandaloneAcp;
+
   ThreadStatus get status {
     final session = _session;
     // A plan awaiting and a pending request both wait on the user, and
@@ -278,6 +286,7 @@ class AgentThread {
     title: title,
     diff: diff,
     kernel: kernel.id,
+    core: _session?.executionCore,
     mode: _session?.selected(KernelChoiceKind.mode),
     permission: _session?.selected(KernelChoiceKind.permission),
     model: _session?.selected(KernelChoiceKind.model),
@@ -303,6 +312,7 @@ typedef _Snapshot = ({
   String title,
   ({int added, int removed})? diff,
   String kernel,
+  String? core,
   String? mode,
   String? permission,
   String? model,
@@ -984,6 +994,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         project: project,
         kernel: kernel,
         record: session,
+        persistedStandaloneAcp:
+            AppEdition.isAbyss &&
+            _agentSettings[id]?[ClaudeCore.sessionKey] ==
+                AbyssAcpPreviewSettings.executionCore,
         title:
             _names[id] ??
             (session.title.isEmpty ? l10n().agentImageUntitled : session.title),
@@ -1004,6 +1018,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               }),
               workspace: () => _kernelWorkspace(session.cwd),
               chatOnly: _scratches.containsKey(session.id),
+              desktopInteractive: true,
             ),
             historyCount: 0,
           );
@@ -3585,6 +3600,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final id = thread.isOpen ? thread.session.sessionId : thread.record?.id;
     if (id == null) return false;
     final choices = {
+      ClaudeCore.sessionKey: ?snapshot.core,
       for (final (kind, value) in [
         (KernelChoiceKind.mode, snapshot.mode),
         (KernelChoiceKind.permission, snapshot.permission),
@@ -3942,6 +3958,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
               .firstOrNull ??
           _newThread(project);
     }
+
     // Each pane's other tabs, those whose agent is gone left out.
     List<AgentThread> keptTabs(String key, int pane) => [
       if (kept[key] case final List<Object?> lists)
@@ -4707,13 +4724,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (!forceNew) {
       for (final thread in _threads) {
         if (thread.project == project &&
+            !thread.standaloneAcp &&
             _isUntouched(thread) &&
             !_hasPane(thread)) {
           return thread;
         }
       }
     }
-    final thread = _newThread(project);
+    final thread = _newThread(project, desktopInteractive: false);
     notifyListeners();
     return thread;
   }
@@ -4724,6 +4742,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     bool chatOnly = false,
     String? dockSlot,
     String? draftKey,
+    bool desktopInteractive = true,
   }) {
     final kernel =
         switch (agentSetup?.call(project.path)?.kernel) {
@@ -4736,6 +4755,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       // Settings → Models' pick, if any, over the last one.
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
     });
+    // ACP is an opt-in for each new main conversation, not a global default.
+    final newChoices =
+        AppEdition.isAbyss &&
+            ModelProviders.current.isAgyRef(
+              settings[KernelChoiceKind.model.name],
+            )
+        ? ({...settings}..remove(KernelChoiceKind.model.name))
+        : settings;
     final cwd = project.path;
     final thread = AgentThread._(
       project: project,
@@ -4746,9 +4773,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         kernels: kernels,
         kernelContext: KernelContext(
           cwd: cwd,
-          settings: settings,
+          settings: newChoices,
           workspace: () => _kernelWorkspace(cwd),
           chatOnly: chatOnly,
+          desktopInteractive: desktopInteractive,
         ),
         historyCount: 0,
       ),
@@ -4810,6 +4838,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     chatOnly = chatOnly || session.kernelContext.chatOnly;
     if (chatOnly) _scratches[record.id] = (source: '', at: session.forkEndsAt);
     final settings = {
+      ClaudeCore.sessionKey: ?session.executionCore,
       for (final kind in KernelChoiceKind.values)
         if (kind != KernelChoiceKind.fast) kind.name: ?session.selected(kind),
     };
@@ -5625,7 +5654,17 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       stopped = thread.session.stopped;
     }
     if ((catalog, id) case (final catalog?, final id?)) {
-      unawaited(stopped.then((_) => catalog.delete(id)).catchError((_) {}));
+      final cwd = thread.project.path;
+      unawaited(
+        stopped
+            .then(
+              (_) => switch (catalog) {
+                final DeletesScopedSessions scoped => scoped.deleteIn(cwd, id),
+                _ => catalog.delete(id),
+              },
+            )
+            .catchError((_) {}),
+      );
     }
     return true;
   }

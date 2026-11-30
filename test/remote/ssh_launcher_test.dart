@@ -193,7 +193,7 @@ printf '%s\n' "$*" >> "$FAKE_LOG.keygen"
 
   /// A "server build" that runs the real server from source.
   List<int> serverScript() => utf8.encode('''#!/bin/sh
-exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart')}' --data "\$HOME/server-data" "\$@"
+exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart')}' --data "\$HOME/server-data" "\$@"
 ''');
 
   List<String> commands() => log.existsSync()
@@ -216,7 +216,12 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(connection.hello.home, home.path);
     expect(connection.hello.dataDir, p.join(home.path, 'server-data'));
     final installed = File(
-      p.join(home.path, '.baocode-server', '1-abc', 'baocode-server'),
+      p.join(
+        home.path,
+        RemoteEdition.serverRoot,
+        '1-abc',
+        RemoteEdition.serverBinary,
+      ),
     );
     expect(installed.existsSync(), isTrue);
     expect(installed.readAsBytesSync(), serverScript());
@@ -226,7 +231,9 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(commands(), [
       allOf(
         startsWith("sh -c '"),
-        contains('.baocode-server/1-abc/baocode-server --session '),
+        contains(
+          '${RemoteEdition.serverRoot}/1-abc/${RemoteEdition.serverBinary} --session ',
+        ),
       ),
     ]);
 
@@ -246,7 +253,9 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(commands(), [
       allOf(
         startsWith("sh -c '"),
-        contains('.baocode-server/1-abc/baocode-server --session '),
+        contains(
+          '${RemoteEdition.serverRoot}/1-abc/${RemoteEdition.serverBinary} --session ',
+        ),
       ),
     ]);
     await again.close();
@@ -462,7 +471,9 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     expect(
       commands().last,
       allOf(
-        contains('.baocode-server/1-abc/baocode-server --session $id --resume'),
+        contains(
+          '${RemoteEdition.serverRoot}/1-abc/${RemoteEdition.serverBinary} --session $id --resume',
+        ),
         contains('BAOCODE-REBORN '),
       ),
     );
@@ -543,7 +554,12 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     // machine's architecture; what was put there is the riscv64 build.
     expect(binaries.reads, ['linux-riscv64']);
     final installed = File(
-      p.join(home.path, '.baocode-server', '1-abc', 'baocode-server'),
+      p.join(
+        home.path,
+        RemoteEdition.serverRoot,
+        '1-abc',
+        RemoteEdition.serverBinary,
+      ),
     );
     expect(installed.existsSync(), isTrue);
     await connection.close();
@@ -574,7 +590,7 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
     );
     expect(
       launcher.windowsServerPath,
-      r'.baocode-server\9.9-abc\baocode-server.exe',
+      '${RemoteEdition.serverRoot}\\9.9-abc\\${RemoteEdition.serverWindowsBinary}',
     );
     expect(launcher.windowsProbeScript, contains('PROCESSOR_ARCHITECTURE'));
     // ssh's options sftp takes: -o's alone (not -T, -e).
@@ -905,6 +921,10 @@ exec '$dartExecutable' '${p.absolute('packages', 'bao_remote', 'bin', 'baocode_s
       SshLauncher.goneCause('baocode-server: session gone (cause=overflow)\n'),
       'overflow',
     );
+    expect(
+      SshLauncher.goneCause('abyss-server: session gone (cause=sigterm)\n'),
+      'sigterm',
+    );
     expect(SshLauncher.goneCause('Connection closed'), isNull);
 
     // The reborn session works normally.
@@ -989,7 +1009,9 @@ exec /bin/sh -c "$6"
     expect(File('${log.path}.wsl').readAsLinesSync(), [
       allOf(
         startsWith("--distribution Ubuntu --exec sh -c cd && sh -c '"),
-        contains('.baocode-server/1-abc/baocode-server --session '),
+        contains(
+          '${RemoteEdition.serverRoot}/1-abc/${RemoteEdition.serverBinary} --session ',
+        ),
       ),
     ]);
 
@@ -1051,7 +1073,10 @@ exec /bin/sh -c "$6"
     expect(arguments, containsAllInOrder(['-T', '-o', 'BatchMode=yes']));
     expect(arguments, contains('ServerAliveInterval=15'));
     expect(arguments.sublist(arguments.length - 2), ['dev', 'cmd']);
-    expect(launcher.serverPath, '.baocode-server/7/baocode-server');
+    expect(
+      launcher.serverPath,
+      '${RemoteEdition.serverRoot}/7/${RemoteEdition.serverBinary}',
+    );
     expect(launcher.uploadCommand('n', gzip: false), contains('cat >'));
   });
 

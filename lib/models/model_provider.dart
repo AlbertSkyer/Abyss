@@ -5,6 +5,8 @@
 library;
 
 import '../icons/project_icon.dart';
+import '../kernel/antigravity/abyss_acp_availability.dart';
+import '../kernel/antigravity/abyss_acp_preview_settings.dart';
 import '../platform/app_edition.dart';
 import 'magpie.dart';
 
@@ -54,9 +56,14 @@ enum ProviderProtocol {
   /// already keep it. Its CLI ([agy]), Google's own tool, may be.
   bool get selectable => this != antigravity && supportedInEdition;
 
-  /// Abyss runs conversations only on the external Claude Code CLI.
+  /// Abyss never supports the legacy direct Antigravity protocol. Official
+  /// ACP setup is separate from entitlement to start a session.
   bool get supportedInEdition =>
-      !AppEdition.isAbyss || (this != agy && this != antigravity);
+      !AppEdition.isAbyss ||
+      (this != antigravity &&
+          (this != agy ||
+              AbyssAcpPreviewSettings.enabled ||
+              AbyssAcpAvailability.canSetUp));
 
   /// Those a model may be spoken to at instead of its upstream's
   /// ([ProviderModel.protocol]): at the same base URL and key, so not

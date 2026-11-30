@@ -12,6 +12,7 @@ import '../ide/git/repository_scan.dart';
 import '../ide/lsp/language_features.dart';
 import '../ide/terminal/terminal_instance.dart';
 import '../kernel/claude_code/claude_install_progress.dart';
+import '../platform/app_edition.dart';
 import '../platform/data_dir.dart';
 import '../platform/event_log.dart';
 import 'project_host.dart';
@@ -542,11 +543,11 @@ class SshHosts extends ChangeNotifier {
             .nextInt(0x7fffffff)
             .toRadixString(16)
             .padLeft(8, '0');
-        dir = '/tmp/bc-$nonce';
+        dir = '/tmp/${AppEdition.isAbyss ? 'ab' : 'bc'}-$nonce';
         _ownsControlDir = true;
       } else {
         final uid = await _resolveUid();
-        dir = '/tmp/baocode-ssh-$uid';
+        dir = '/tmp/${AppEdition.dataFolder}-ssh-$uid';
       }
       _resolvedControlDir ??= dir;
       dir = _resolvedControlDir!;
@@ -636,6 +637,7 @@ class SshHosts extends ChangeNotifier {
           configFile: file.path,
           windows: Platform.isWindows,
           controlPath: controlPath,
+          edition: AppEdition.name,
           includes:
               configIncludes ??
               [
@@ -657,7 +659,12 @@ class SshHosts extends ChangeNotifier {
     }
     return SshTarget.configured(
       target.text,
-      destination: saved ? sshServerAlias(target.text) : target.destination,
+      destination: saved
+          ? sshServerAlias(
+              target.text,
+              prefix: RemoteEdition.sshAliasPrefixFor(AppEdition.name),
+            )
+          : target.destination,
       port: saved ? null : target.port,
       configFile: file.path,
     );
@@ -688,7 +695,7 @@ class SshHosts extends ChangeNotifier {
       onCode: (host, client, cwd, args) async {
         final open = onCode;
         return open == null
-            ? 'BaoCode cannot open files from here.'
+            ? '${AppEdition.name} cannot open files from here.'
             : open(host, client, cwd, args);
       },
     )..addListener(notifyListeners);
@@ -753,16 +760,20 @@ class SshHosts extends ChangeNotifier {
     if (binaries == null) {
       throw const SshConnectException(
         SshFailure.server,
-        'This build of the app has no remote server '
-        '(dart run tool/build_remote_server.dart makes one).',
+        'This build of ${AppEdition.name} has no remote server '
+        '(dart run tool/build_remote_server.dart'
+        '${AppEdition.isAbyss ? ' --abyss' : ''} makes one).',
       );
     }
     return binaries;
   }
 
   /// WSL distributions' launcher: `ssh` never run.
-  Future<SshLauncher> _makeWslLauncher() async =>
-      SshLauncher(ssh: 'ssh', binaries: await _serverBinaries());
+  Future<SshLauncher> _makeWslLauncher() async => SshLauncher(
+    ssh: 'ssh',
+    binaries: await _serverBinaries(),
+    edition: AppEdition.name,
+  );
 
   Future<SshLauncher> _makeLauncher() async {
     final ssh = await chooseSsh(
@@ -785,6 +796,7 @@ class SshHosts extends ChangeNotifier {
       prompter: _promptWithLog,
       onMuxError: _closeControlSockets,
       log: (message) => appEvent('ssh', message),
+      edition: AppEdition.name,
     );
   }
 

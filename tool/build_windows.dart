@@ -181,6 +181,12 @@ Future<void> main(List<String> arguments) async {
             !arguments[releaseAt + 1].startsWith('--')
       ? arguments[releaseAt + 1]
       : 'latest';
+  if (abyss && remoteRelease != null) {
+    _fail(
+      '--remote-release cannot be used with --abyss '
+      '(Abyss never downloads BaoCode remote server releases).',
+    );
+  }
   final channel = arguments.contains('--channel');
   final archAt = arguments.indexOf('--arch');
   final arch = archAt >= 0 && archAt + 1 < arguments.length
@@ -298,13 +304,42 @@ Future<void> main(List<String> arguments) async {
 
   // The server remote projects run on their host (Linux and macOS, x64 and
   // arm64; macOS ones only when built on a Mac):
-  // which build, and where it is downloaded from, beside the executable
-  // (the installer takes the bundle whole); not the builds themselves,
-  // which the app downloads.
+  // - BaoCode bundles VERSION and servers.json beside the executable (and
+  //   downloads builds on demand).
+  // - Abyss bundles VERSION and the built abyss-server-* binaries directly
+  //   into remote\ so it works offline with zero dl.baocode.dev fetches.
   final remote = Directory(
-    '${root.path}\\build\\${remoteRelease == null ? 'remote' : 'remote-release'}',
+    '${root.path}\\build\\'
+    '${abyss ? 'remote-abyss' : (remoteRelease == null ? 'remote' : 'remote-release')}',
   );
-  if (remoteRelease != null) {
+  if (abyss) {
+    if (remoteBuilt) {
+      _step('Using the Abyss remote server already built');
+      final hasBinary =
+          remote.existsSync() &&
+          remote.listSync().any(
+            (entry) =>
+                entry is File &&
+                entry.uri.pathSegments.last.startsWith('abyss-server-') &&
+                !entry.path.endsWith('.gz'),
+          );
+      if (!File('${remote.path}\\VERSION').existsSync() || !hasBinary) {
+        _fail(
+          'No Abyss remote server built in ${remote.path} '
+          '(expected VERSION and abyss-server-*).',
+        );
+      }
+    } else {
+      _step('Building the Abyss remote server');
+      await _run(Platform.resolvedExecutable, [
+        'run',
+        '${root.path}\\tool\\build_remote_server.dart',
+        '--abyss',
+        '--out',
+        remote.path,
+      ], root.path);
+    }
+  } else if (remoteRelease != null) {
     _step('Taking the remote server published');
     await _run(Platform.resolvedExecutable, [
       'run',
@@ -331,10 +366,27 @@ Future<void> main(List<String> arguments) async {
   // The builds an older run put there go.
   if (bundleRemote.existsSync()) bundleRemote.deleteSync(recursive: true);
   bundleRemote.createSync(recursive: true);
-  for (final name in ['VERSION', 'servers.json']) {
-    File('${remote.path}\\$name').copySync('${bundleRemote.path}\\$name');
+  if (abyss) {
+    File('${remote.path}\\VERSION').copySync('${bundleRemote.path}\\VERSION');
+    final copied = <String>[];
+    for (final entry in remote.listSync()) {
+      if (entry is! File) continue;
+      final name = entry.uri.pathSegments.last;
+      if (!name.startsWith('abyss-server-') || name.endsWith('.gz')) continue;
+      entry.copySync('${bundleRemote.path}\\$name');
+      copied.add('remote\\$name');
+    }
+    if (copied.isEmpty) {
+      _fail('No abyss-server-* binaries were produced in ${remote.path}.');
+    }
+    _checkBundle(bundle, [r'remote\VERSION', ...copied]);
+    _checkRemoteServerIdentity(bundle);
+  } else {
+    for (final name in ['VERSION', 'servers.json']) {
+      File('${remote.path}\\$name').copySync('${bundleRemote.path}\\$name');
+    }
+    _checkBundle(bundle, [r'remote\VERSION', r'remote\servers.json']);
   }
-  _checkBundle(bundle, [r'remote\VERSION', r'remote\servers.json']);
   final remoteVersion = File('${remote.path}\\VERSION')
       .readAsStringSync()
       .trim();
@@ -390,7 +442,14 @@ Future<void> main(List<String> arguments) async {
     final mb = (file.lengthSync() / (1024 * 1024)).toStringAsFixed(1);
     stdout.writeln('  ${file.path}  ($mb MB)');
   }
-  if (servers.isEmpty) {
+  if (abyss) {
+    stdout
+      ..writeln()
+      ..writeln(
+        'The bundle carries the Abyss remote server binaries offline in '
+        'remote\\ ($remoteVersion).',
+      );
+  } else if (servers.isEmpty) {
     stdout
       ..writeln()
       ..writeln('The app downloads the remote server published:')
@@ -577,6 +636,10 @@ void _checkIndependentIdentity(Directory bundle) {
       'abyss',
       'ABYSS_DATA_DIR',
       '.abyss',
+      '.abyss-server',
+      'abyss-server',
+      'ABYSS_REMOTE_SERVER_DIR',
+      'ABYSS_CLAUDE_DATA_PATH',
       '--abyss-cli',
       '--abyss-agent',
       '--abyss-link',
@@ -585,12 +648,76 @@ void _checkIndependentIdentity(Directory bundle) {
       'BAOCODE_DATA_DIR',
       '.baocode/config-dir.json',
       '.baocode\\config-dir.json',
+      '.baocode-server',
+      'BAOCODE_CLAUDE_DATA_PATH',
+      'BAOCODE_REMOTE_SERVER_DIR',
       r'Software\BaoCode',
       '--baocode-cli',
       '--baocode-agent',
       '--baocode-link',
     ],
   );
+  if (Directory('${bundle.path}\\remote').existsSync()) {
+    _checkRemoteServerIdentity(bundle);
+  }
+}
+
+void _checkRemoteServerIdentity(Directory bundle) {
+  final remoteDir = Directory('${bundle.path}\\remote');
+  if (!remoteDir.existsSync()) {
+    _fail('Missing bundled Abyss remote server directory at ${remoteDir.path}.');
+  }
+  final binaries = [
+    for (final entry in remoteDir.listSync())
+      if (entry is File &&
+          entry.uri.pathSegments.last.startsWith('abyss-server-') &&
+          !entry.path.endsWith('.gz'))
+        entry,
+  ];
+  if (binaries.isEmpty) {
+    _fail('No bundled abyss-server-* binaries found in ${remoteDir.path}.');
+  }
+  for (final entry in remoteDir.listSync()) {
+    final name = entry.uri.pathSegments.where((s) => s.isNotEmpty).last;
+    if (name.startsWith('baocode-server')) {
+      _fail('The independent Abyss bundle contains BaoCode remote binary $name.');
+    }
+  }
+  for (final file in binaries) {
+    final bytes = file.readAsBytesSync();
+    bool has(String identity) =>
+        bytes.containsBytes(ascii.encode(identity)) ||
+        bytes.containsBytes([
+          for (final unit in identity.codeUnits) ...[unit, 0],
+        ]);
+    const own = [
+      '.abyss-server',
+      'abyss-server',
+      'ABYSS_CLAUDE_DATA_PATH',
+      'ABYSS_SERVER_DATA',
+    ];
+    const foreign = [
+      '.baocode-server',
+      'BAOCODE_CLAUDE_DATA_PATH',
+      'BAOCODE_REMOTE_SERVER_DIR',
+      'BAOCODE_DATA_DIR',
+    ];
+    final missing = own.where((identity) => !has(identity)).toList();
+    final leaked = foreign.where(has).toList();
+    if (missing.isEmpty && leaked.isEmpty) {
+      stdout.writeln(
+        '  remote\\${file.uri.pathSegments.last} passed the Abyss-only '
+        'remote isolation identity check.',
+      );
+      continue;
+    }
+    _fail(
+      'Remote server edition isolation check failed for ${file.path}.\n'
+      '${missing.isEmpty ? '' : 'Missing Abyss identities: $missing\n'}'
+      '${leaked.isEmpty ? '' : 'Foreign BaoCode isolation identities: $leaked\n'}'
+      'Do not package a stale or BaoCode-contaminated remote server build.',
+    );
+  }
 }
 
 extension on List<int> {

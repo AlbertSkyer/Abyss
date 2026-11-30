@@ -345,9 +345,8 @@ Future<(String, int)> _run(
   ClaudeHaikuTools? tools,
   void Function()? onStart,
 }) async {
-  if (!AppEdition.isAbyss &&
-      (ClaudeCore.current() == ClaudeCore.builtin ||
-          claudeHaikuBuiltinOnly(env, model))) {
+  if (ClaudeCore.current() == ClaudeCore.builtin ||
+      (!AppEdition.isAbyss && claudeHaikuBuiltinOnly(env, model))) {
     return _runBuiltin(
       system,
       prompt,
@@ -515,6 +514,8 @@ Future<(String, int)> _runBuiltin(
     maxTurns: tools?.maxTurns,
     strictMcpConfig: true,
     slashCommands: false,
+    productName: AppEdition.name,
+    rootCertificates: pemCertificates(await systemCertificatesPem()),
   );
   final AgentIsolate agent;
   try {

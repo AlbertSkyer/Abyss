@@ -14,5 +14,6 @@ export 'src/acp/control_channel.dart';
 export 'src/acp/handoff.dart';
 export 'src/acp/mcp_endpoint.dart';
 export 'src/acp/mcp_http_server.dart';
+export 'src/acp/primary_session.dart';
 export 'src/acp/swarm_model.dart';
 export 'src/acp/swarm_watcher.dart';

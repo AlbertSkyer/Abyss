@@ -162,6 +162,42 @@ void main() {
     expect(upstream.requests, isEmpty);
   });
 
+  test('worker grant is exact, tool-free, and revocable', () async {
+    final grant = await proxy.workerEndpoint('gw', 'gpt-5');
+    expect(grant.endpoint.token, isNot(proxy.token));
+    final url = Uri.parse('${grant.endpoint.baseUrl}/v1/messages/count_tokens');
+    final input = <String, Object?>{
+      'model': '@gw/gpt-5',
+      'messages': [
+        {'role': 'user', 'content': 'synthetic text'},
+      ],
+    };
+    final headers = {'authorization': 'Bearer ${grant.endpoint.token}'};
+    expect((await post(url, input, headers: headers)).status, 200);
+    expect(
+      (await post(url, {
+        ...input,
+        'model': '@gw/plain',
+      }, headers: headers)).status,
+      403,
+    );
+    expect(
+      (await post(url, {...input, 'tools': tools}, headers: headers)).status,
+      403,
+    );
+    expect(
+      (await post(
+        url.replace(path: '/p/foreign/v1/messages'),
+        input,
+        headers: headers,
+      )).status,
+      403,
+    );
+    grant.revoke();
+    expect((await post(url, input, headers: headers)).status, 401);
+    expect(upstream.requests, isEmpty);
+  });
+
   test('counts tokens itself, as an estimate', () async {
     final answer = await post(
       await messages('/count_tokens'),

@@ -7,6 +7,7 @@ import '../../bash_exe/bao_bash.dart';
 import '../../models/launch_environment.dart';
 import '../../network/network_proxy_io.dart';
 import '../../network/tls.dart';
+import '../../platform/app_edition.dart';
 import 'claude_code_transport.dart';
 import 'claude_core_setting.dart';
 import 'claude_environment.dart';
@@ -102,6 +103,7 @@ class DartCoreTransport implements ClaudeCodeTransport {
       environment: environment,
       // Only this core routes the pool; the CLI is started without it.
       subagentPool: launch.subagentPool,
+      productName: AppEdition.name,
       // The machine's own certificates, as the app's requests trust them:
       // the core bundles Mozilla's roots alone.
       rootCertificates: pemCertificates(await systemCertificatesPem()),

@@ -8,6 +8,7 @@ import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
 import 'package:path/path.dart' as p;
 
 import '../../network/network_proxy_io.dart';
+import '../../platform/app_edition.dart';
 import '../../platform/child_process_registry.dart';
 import '../../platform/data_dir.dart';
 import '../acp/acp_connection.dart';
@@ -35,7 +36,8 @@ class LocalAgyRuntime implements AgyRuntime {
   String get root {
     if (_rootOverride case final override?) return override;
     final dir = p.join(DataDirectory.current.path, 'antigravity');
-    if (_adoptedForTarget != dir &&
+    if (!AppEdition.isAbyss &&
+        _adoptedForTarget != dir &&
         !Platform.environment.containsKey('FLUTTER_TEST')) {
       _adoptedForTarget = dir;
       final home = AppPaths.home(Platform.environment);

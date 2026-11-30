@@ -50,6 +50,11 @@ class ProcessTransport implements ClaudeCodeTransport {
   factory ProcessTransport.forProcess(Process process) =>
       ProcessTransport._(process);
 
+  /// Uses the same process transport for a worker whose environment and
+  /// settings sources were explicitly isolated by its host.
+  static ProcessTransport teamWorker(Process process, String executable) =>
+      ProcessTransport._(process, executable: executable);
+
   /// Where the running processes are kept track of across runs.
   @visibleForTesting
   static ClaudeProcessRegistry registry = ClaudeProcessRegistry(

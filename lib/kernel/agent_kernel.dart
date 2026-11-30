@@ -59,6 +59,7 @@ class KernelContext {
     this.settings = const {},
     this.workspace,
     this.chatOnly = false,
+    this.desktopInteractive = false,
   });
 
   /// The project directory.
@@ -78,6 +79,10 @@ class KernelContext {
   /// A chat-only session: text in and out, no built-in or MCP tools.
   /// It is not a read-only composer, nor a different history policy.
   final bool chatOnly;
+
+  /// Created by the desktop workbench for direct user interaction, not by
+  /// a linked device, bot, auxiliary action or noninteractive launcher.
+  final bool desktopInteractive;
 }
 
 // --- Capabilities -----------------------------------------------------------
@@ -485,6 +490,23 @@ class ProjectRecord {
   DateTime? get updatedAt => sessions.isEmpty ? null : sessions.first.updatedAt;
 }
 
+/// Reports the concrete execution core backing this session (e.g. `cli` vs
+/// `builtin`), so persisted sessions keep their execution identity across
+/// global setting changes and UI can show the real core.
+abstract interface class ReportsExecutionCore {
+  /// Stable persisted identifier (`cli`, `builtin`), or null if not applicable.
+  String? get executionCore;
+
+  /// Human-readable label for the active execution core.
+  String? get executionCoreLabel;
+}
+
+/// Identifies a selected or persisted standalone desktop ACP preview before
+/// its first turn, so composers and non-desktop callers can keep it separate.
+abstract interface class ReportsStandaloneAcp {
+  bool get standaloneAcp;
+}
+
 /// The sessions a kernel has kept, by project.
 abstract interface class SessionCatalog {
   Future<List<ProjectRecord>> projects();
@@ -495,6 +517,12 @@ abstract interface class SessionCatalog {
   /// Deletes the session [id] and everything kept with it, for good.
   /// Deleting one that is gone (or never was) does nothing.
   Future<void> delete(String id);
+}
+
+/// A [SessionCatalog] that binds session deletion to its concrete location
+/// ([cwd], including host and project path) rather than guessing by global ID.
+abstract interface class DeletesScopedSessions {
+  Future<void> deleteIn(String cwd, String id);
 }
 
 /// A [SessionCatalog] that can have a directory's sessions belong to

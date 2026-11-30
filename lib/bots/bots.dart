@@ -618,7 +618,11 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
   AgentThread? threadOf(Bot bot) {
     AgentThread? latest;
     for (final thread in workspace.threads) {
-      if (thread.project.path != bot.folder || thread.archived) continue;
+      if (thread.project.path != bot.folder ||
+          thread.archived ||
+          thread.standaloneAcp) {
+        continue;
+      }
       if (latest == null || thread.updatedAt.isAfter(latest.updatedAt)) {
         latest = thread;
       }
@@ -1123,7 +1127,11 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     for (final (catalog, id) in gone) {
       if (nowOpen.contains(id)) continue;
       try {
-        await catalog.delete(id);
+        if (catalog case final DeletesScopedSessions scoped) {
+          await scoped.deleteIn(folder, id);
+        } else {
+          await catalog.delete(id);
+        }
       } on Object catch (error) {
         debugPrint('bots: session $id not deleted: $error');
       }

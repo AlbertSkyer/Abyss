@@ -9,6 +9,7 @@ import '../ide/file_service_io.dart';
 import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/kernel_types.dart';
 import '../l10n/app_localizations.dart';
+import '../platform/app_edition.dart';
 import '../platform/shell_command_io.dart' show windowsPowerShell;
 import 'port_forwards.dart';
 import 'remote_host_settings.dart';
@@ -96,7 +97,7 @@ abstract final class LocalTools {
           'computer ($thisSystem), not on $name. They have turned off '
           'agents on $name acting on their computer: asked to run '
           'something or copy files there, tell them they can turn it on '
-          'in BaoCode\'s Settings → SSH Servers.';
+          'in ${AppEdition.name}\'s Settings → SSH Servers.';
     }
     return 'You work on $name (${_hostSystem(host)}) over SSH: your files, '
         'commands and tools are all there. The user sits at their own '

@@ -1713,7 +1713,9 @@ class _ChatScreenState extends State<ChatScreen>
                           child: showHealthBanner
                               ? HealthBanner(
                                   health: health,
-                                  kernelName: _session.kernel.label,
+                                  kernelName:
+                                      _session.executionCoreLabel ??
+                                      _session.kernel.label,
                                   onRetry: _session.restart,
                                   onSetUpModel: () =>
                                       unawaited(showModelWelcome(context)),

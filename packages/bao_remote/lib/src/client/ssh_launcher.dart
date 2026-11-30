@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import '../edition.dart';
 import '../protocol.dart';
 import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
@@ -858,8 +859,33 @@ class SshLauncher {
     this.silence = const Duration(seconds: 60),
     this.onMuxError,
     this.log,
+    this.edition = RemoteEdition.name,
+    String? serverRoot,
+    String? serverBinary,
+    String? serverWindowsBinary,
+    String? tempPrefix,
   }) : _start = start ?? Process.start,
-       _askpass = askpass ?? SshAskpass();
+       serverRoot = serverRoot ?? RemoteEdition.serverRootFor(edition),
+       serverBinary = serverBinary ?? RemoteEdition.serverBinaryFor(edition),
+       serverWindowsBinary =
+           serverWindowsBinary ?? RemoteEdition.serverWindowsBinaryFor(edition),
+       tempPrefix = tempPrefix ?? RemoteEdition.tempPrefixFor(edition),
+       _askpass =
+           askpass ??
+           SshAskpass(
+             dirVariable: RemoteEdition.askpassDirVariableFor(edition),
+             tempPrefix:
+                 '${tempPrefix ?? RemoteEdition.tempPrefixFor(edition)}-askpass-',
+           );
+
+  /// The product edition (`BaoCode` or `Abyss`).
+  final String edition;
+
+  /// Where the server's builds go on the host, from its home folder.
+  final String serverRoot;
+  final String serverBinary;
+  final String serverWindowsBinary;
+  final String tempPrefix;
 
   /// The `ssh` executable.
   final String ssh;
@@ -905,11 +931,11 @@ class SshLauncher {
   void _log(SshTarget target, String message) =>
       log?.call('${hostTag(target.text)} $message');
 
-  /// Privacy-safe daemon death cause emitted by `baocode-server --resume`
+  /// Privacy-safe daemon death cause emitted by `<server> --resume`
   /// when the previous session is gone (`overflow`, `grace_timeout`,
   /// `sigterm`, `uncaught`, `killed_while_unlinked`, `no_log`, etc.).
   static String? goneCause(String stderr) =>
-      RegExp(r'baocode-server: session gone \(cause=([a-z0-9_]+)\)')
+      RegExp(r'(?:baocode|abyss)-server: session gone \(cause=([a-z0-9_]+)\)')
           .firstMatch(stderr)
           ?.group(1);
 
@@ -1012,21 +1038,18 @@ class SshLauncher {
   /// [SshConnectException.message] when the user cancelled signing in.
   static const cancelledMessage = 'Signing in was cancelled.';
 
-  /// Where the server's builds go on the host, from its home folder.
-  static const serverRoot = '.baocode-server';
-
   String get _folder => '$serverRoot/${binaries.version}';
 
   /// The server's path on the host, from the home folder.
-  String get serverPath => '$_folder/baocode-server';
+  String get serverPath => '$_folder/$serverBinary';
 
   /// On a Windows host, from the user's folder.
   String get windowsServerPath =>
-      '$serverRoot\\${binaries.version}\\baocode-server.exe';
+      '$serverRoot\\${binaries.version}\\$serverWindowsBinary';
 
   /// Where a Windows host's sessions keep their ports, from the user's
   /// folder.
-  static const windowsRunFolder = '$serverRoot\\run';
+  String get windowsRunFolder => '$serverRoot\\run';
 
   /// `ssh`'s arguments to run [command] on [target], with [extra] options
   /// (see [hostKeyOptions]).
@@ -1733,7 +1756,7 @@ exit 2
       }
 
       if (state == 'BAOCODE-NEED') {
-        progress('Installing the BaoCode server on ${target.name}');
+        progress('Installing the $edition server on ${target.name}');
         final List<int>? payload;
         if (hasGzip && binaries is GzippedRemoteServerBinaries) {
           payload = await (binaries as GzippedRemoteServerBinaries).readGzipped(
@@ -1772,7 +1795,7 @@ exit 2
               prompted: prompted,
             );
           }
-          progress('Starting the BaoCode server on ${target.name}');
+          progress('Starting the $edition server on ${target.name}');
           return await _launch(target, extra);
         }
         try {
@@ -1857,7 +1880,7 @@ exit 2
         }
       }
 
-      progress('Starting the BaoCode server on ${target.name}');
+      progress('Starting the $edition server on ${target.name}');
       stream.handoff();
       final gone = keeper.attachProcess(process, stream.rest, null);
       final connection = await _initializeKeeper(
@@ -1920,7 +1943,7 @@ exit 2
       );
     }
     if (!lines.contains('BAOCODE-PRESENT')) {
-      progress('Installing the BaoCode server on ${target.name}');
+      progress('Installing the $edition server on ${target.name}');
       final binary = await binaries.read(platform);
       if (binary == null) {
         throw SshConnectException(
@@ -1930,7 +1953,7 @@ exit 2
       }
       await _uploadWindows(target, extra, binary);
     }
-    progress('Starting the BaoCode server on ${target.name}');
+    progress('Starting the $edition server on ${target.name}');
     return _launchWindows(target, extra);
   }
 
@@ -1957,7 +1980,7 @@ exit 2
     List<String> extra,
     List<int> binary,
   ) async {
-    final local = await Directory.systemTemp.createTemp('baocode-upload-');
+    final local = await Directory.systemTemp.createTemp('$tempPrefix-upload-');
     try {
       final file = File('${local.path}${Platform.pathSeparator}server.exe');
       await file.writeAsBytes(binary);
@@ -1971,8 +1994,8 @@ exit 2
           '-mkdir $serverRoot',
           '-mkdir $folder',
           'put "${file.path.replaceAll(r'\', '/')}" "$temporary"',
-          '-rm "$folder/baocode-server.exe"',
-          'rename "$temporary" "$folder/baocode-server.exe"',
+          '-rm "$folder/$serverWindowsBinary"',
+          'rename "$temporary" "$folder/$serverWindowsBinary"',
           '',
         ].join('\n'),
       );
@@ -2077,7 +2100,7 @@ exit 2
   }) async {
     final target = keeper.target;
     final peer = RpcPeer(keeper.channel.messages, keeper.channel.send);
-    final client = RemoteClient(peer);
+    final client = RemoteClient(peer, expectedEdition: edition);
     try {
       // 30 seconds, and as long as the user is asked to sign in; failed
       // at once when ssh ends first.

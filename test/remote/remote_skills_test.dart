@@ -38,6 +38,7 @@ void main() {
     ClaudeEnvironment.use({
       ...Platform.environment,
       'CLAUDE_CONFIG_DIR': remoteConfig.path,
+      RemoteEdition.claudeDataPathVariable: remoteConfig.path,
     });
   });
 

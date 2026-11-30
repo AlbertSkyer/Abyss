@@ -1,5 +1,6 @@
 import 'package:bao_remote/claude.dart';
 import 'package:bao_remote/client.dart';
+import 'package:baocode/platform/app_edition.dart';
 import 'package:baocode/remote/remote_claude.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -57,11 +58,16 @@ void main() {
   }
 
   test('automatic: the CLI the host has; else, on an upstream, the '
-      'built-in core', () async {
+      'built-in core (or CLI-only in Abyss)', () async {
     expect((await start('auto', model: true, installed: true)).$1, [null]);
     final (tried, outcome) = await start('auto', model: true, installed: false);
-    expect(tried, [null, 'builtin']);
-    expect(outcome, isA<RemoteProcess>());
+    if (AppEdition.isAbyss) {
+      expect(tried, [null]);
+      expect(outcome, isA<ClaudeNotInstalled>());
+    } else {
+      expect(tried, [null, 'builtin']);
+      expect(outcome, isA<RemoteProcess>());
+    }
   });
 
   test("automatic, on Claude Code's own model: the CLI the host has; else "
@@ -71,33 +77,56 @@ void main() {
       'auto',
       model: false,
       installed: false,
-      install: true,
+      install: !AppEdition.isAbyss,
     );
     expect(tried, [null]);
-    expect(outcome, isA<ClaudeNoModel>());
+    expect(
+      outcome,
+      AppEdition.isAbyss ? isA<ClaudeNotInstalled>() : isA<ClaudeNoModel>(),
+    );
   });
 
   test('a host not saved in the app: automatic', () async {
     expect(remoteCoreOf('me@elsewhere'), SshCore.auto);
-    expect((await start('me@elsewhere', model: true, installed: false)).$1, [
-      null,
-      'builtin',
-    ]);
+    final (tried, outcome) = await start(
+      'me@elsewhere',
+      model: true,
+      installed: false,
+    );
+    if (AppEdition.isAbyss) {
+      expect(tried, [null]);
+      expect(outcome, isA<ClaudeNotInstalled>());
+    } else {
+      expect(tried, [null, 'builtin']);
+      expect(outcome, isA<RemoteProcess>());
+    }
   });
 
   test(
-    'built-in: never the CLI; without an upstream, a model asked for',
+    'built-in: never the CLI; rejected over SSH in Abyss',
     () async {
-      expect((await start('builtin', model: true, installed: true)).$1, [
+      final (triedWithModel, outcomeWithModel) = await start(
         'builtin',
-      ]);
+        model: true,
+        installed: true,
+      );
+      if (AppEdition.isAbyss) {
+        expect(triedWithModel, isEmpty);
+        expect(outcomeWithModel, isA<ClaudeUnavailable>());
+      } else {
+        expect(triedWithModel, ['builtin']);
+        expect(outcomeWithModel, isA<RemoteProcess>());
+      }
       final (tried, outcome) = await start(
         'builtin',
         model: false,
         installed: true,
       );
       expect(tried, isEmpty);
-      expect(outcome, isA<ClaudeNoModel>());
+      expect(
+        outcome,
+        AppEdition.isAbyss ? isA<ClaudeUnavailable>() : isA<ClaudeNoModel>(),
+      );
     },
   );
 

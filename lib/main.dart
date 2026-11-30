@@ -3,7 +3,12 @@ import 'dart:convert' show jsonEncode;
 import 'dart:ui' show AppExitResponse, AppExitType;
 
 import 'package:flutter/foundation.dart'
-    show kDebugMode, kIsWeb, visibleForTesting;
+    show
+        TargetPlatform,
+        defaultTargetPlatform,
+        kDebugMode,
+        kIsWeb,
+        visibleForTesting;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show ServicesBinding;
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -56,6 +61,8 @@ import 'icons/emoji_sheet.dart';
 import 'icons/icon_library.dart';
 import 'icons/icon_storage.dart';
 import 'icons/site_icons.dart';
+import 'kernel/antigravity/abyss_agy_preview_runtime.dart';
+import 'kernel/antigravity/abyss_acp_preview_settings.dart';
 import 'kernel/claude_code/claude_code_kernel.dart';
 import 'kernel/claude_code/claude_core_setting.dart';
 import 'kernel/claude_code/claude_onboarding.dart';
@@ -291,7 +298,9 @@ Future<void> main(List<String> arguments) async {
       ? null
       : LinkHost(
           workspace: workspace,
-          supportsRemoteScreen: !AppEdition.isAbyss,
+          supportsRemoteScreen:
+              !AppEdition.isAbyss ||
+              defaultTargetPlatform == TargetPlatform.windows,
           customizations: customizations,
           bots: bots,
           quota: LinkQuota(
@@ -602,6 +611,19 @@ void followSettingsFiles(SettingsFiles files) {
   );
   // Settings → Models: the upstreams, kept in settings.json.
   ModelProviders.current = ModelProviders.settings(files.settings);
+  if (AbyssAcpPreviewSettings.enabled) {
+    unawaited(() async {
+      try {
+        final preview = AbyssAgyPreviewRuntime.instance;
+        if (await preview.version() != null) await preview.models();
+      } on Object {
+        // Settings shows sign-in and installation status. Never start OAuth
+        // automatically or fall back to another account.
+      } finally {
+        ModelProviders.current.refreshAcpPreviewAvailability();
+      }
+    }());
+  }
   // The upstream that follows magpie: its models got again as it starts,
   // and now and then.
   MagpieFollow.current = MagpieFollow()..start();
@@ -958,6 +980,10 @@ class _BaoCodeAppState extends State<BaoCodeApp>
       await _workspace.keepQueued();
       await Future.wait([
         stopClaudeProcesses(),
+        if (AbyssAcpPreviewSettings.supported)
+          AbyssAgyPreviewRuntime.instance.stopAll().catchError((Object error) {
+            appEvent('app', 'Could not confirm the ACP preview stopped');
+          }),
         RemoteClaudeTransport.stopAll(),
         stopModelProxy(),
         stopLspProcesses(),

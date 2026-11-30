@@ -3,6 +3,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../edition.dart';
 import 'ssh_launcher.dart' show SshTarget;
 
 /// What `ssh` asks while signing in to [target]: a password, a key's
@@ -38,12 +39,16 @@ class SshAskpass {
   SshAskpass({
     this.pollInterval = const Duration(milliseconds: 100),
     bool? windows,
+    this.dirVariable = RemoteEdition.askpassDirVariable,
+    this.tempPrefix = '${RemoteEdition.tempPrefix}-askpass-',
   }) : windows = windows ?? Platform.isWindows;
 
   /// Whether the scripts are Windows' ([windowsScript]) rather than `sh`'s.
   final bool windows;
 
   final Duration pollInterval;
+  final String dirVariable;
+  final String tempPrefix;
 
   Future<Directory>? _root;
   int _runs = 0;
@@ -53,9 +58,31 @@ class SshAskpass {
   /// for `answer.<pid>`: `1` and the answer, or `0` for none (`ssh` then
   /// takes it as refused). Gives up after ten minutes, or once the run's
   /// folder is gone (its `ssh` ended).
-  static const script = r'''#!/bin/sh
-d="$BAOCODE_ASKPASS_DIR"
-[ -d "$d" ] || exit 1
+  static const script =
+      '#!/bin/sh\n'
+      'd="\$${RemoteEdition.askpassDirVariable}"\n'
+      r'''[ -d "$d" ] || exit 1
+umask 077
+printf '%s' "$1" > "$d/prompt.$$.tmp" && mv -f "$d/prompt.$$.tmp" "$d/prompt.$$" || exit 1
+i=0
+while [ ! -f "$d/answer.$$" ]; do
+  i=$((i + 1))
+  [ "$i" -gt 6000 ] && exit 1
+  [ -d "$d" ] || exit 1
+  sleep 0.1
+done
+a=$(cat "$d/answer.$$")
+rm -f "$d/answer.$$"
+case "$a" in
+  1*) printf '%s\n' "${a#1}" ;;
+  *) exit 1 ;;
+esac
+''';
+
+  static String scriptFor(String dirVariable) =>
+      '#!/bin/sh\n'
+      'd="\$$dirVariable"\n'
+      r'''[ -d "$d" ] || exit 1
 umask 077
 printf '%s' "$1" > "$d/prompt.$$.tmp" && mv -f "$d/prompt.$$.tmp" "$d/prompt.$$" || exit 1
 i=0
@@ -87,9 +114,37 @@ esac
 
   /// What [script] does, in PowerShell: the prompt is its arguments, the
   /// answer written to stdout as UTF-8.
-  static const powershellScript = r'''
-$d = $env:BAOCODE_ASKPASS_DIR
-if (-not $d -or -not (Test-Path -LiteralPath $d -PathType Container)) { exit 1 }
+  static const powershellScript =
+      '\n\$d = \$env:${RemoteEdition.askpassDirVariable}\n'
+      r'''if (-not $d -or -not (Test-Path -LiteralPath $d -PathType Container)) { exit 1 }
+$utf8 = New-Object System.Text.UTF8Encoding $false
+$prompt = $args -join ' '
+$file = Join-Path $d "prompt.$PID"
+$answer = Join-Path $d "answer.$PID"
+try {
+  [IO.File]::WriteAllText("$file.tmp", $prompt, $utf8)
+  [IO.File]::Move("$file.tmp", $file)
+} catch { exit 1 }
+$i = 0
+while (-not (Test-Path -LiteralPath $answer)) {
+  $i++
+  if ($i -gt 6000) { exit 1 }
+  if (-not (Test-Path -LiteralPath $d -PathType Container)) { exit 1 }
+  Start-Sleep -Milliseconds 100
+}
+$a = [IO.File]::ReadAllText($answer, $utf8)
+Remove-Item -LiteralPath $answer -Force
+if (-not $a.StartsWith('1')) { exit 1 }
+$bytes = $utf8.GetBytes($a.Substring(1) + "`n")
+$out = [Console]::OpenStandardOutput()
+$out.Write($bytes, 0, $bytes.Length)
+$out.Flush()
+exit 0
+''';
+
+  static String powershellScriptFor(String dirVariable) =>
+      '\n\$d = \$env:$dirVariable\n'
+      r'''if (-not $d -or -not (Test-Path -LiteralPath $d -PathType Container)) { exit 1 }
 $utf8 = New-Object System.Text.UTF8Encoding $false
 $prompt = $args -join ' '
 $file = Join-Path $d "prompt.$PID"
@@ -121,14 +176,14 @@ exit 0
   /// The folder of the script and the runs' folders: made once, only the
   /// user's (`mkdtemp`; on Windows, the user's own temporary folder).
   Future<Directory> get _folder => _root ??= () async {
-    final root = await Directory.systemTemp.createTemp('baocode-askpass-');
+    final root = await Directory.systemTemp.createTemp(tempPrefix);
     final file = File(p.join(root.path, _scriptName));
     if (windows) {
       await file.writeAsString(windowsScript, flush: true);
       await File(p.join(root.path, 'askpass.ps1'))
-          .writeAsString(powershellScript, flush: true);
+          .writeAsString(powershellScriptFor(dirVariable), flush: true);
     } else {
-      await file.writeAsString(script, flush: true);
+      await file.writeAsString(scriptFor(dirVariable), flush: true);
       await Process.run('chmod', ['700', root.path, file.path]);
     }
     return root;
@@ -145,6 +200,7 @@ exit 0
       folder,
       p.join(root.path, _scriptName),
       pollInterval,
+      dirVariable,
     );
   }
 }
@@ -157,11 +213,12 @@ class AskpassRun {
     this._folder,
     String script,
     Duration interval,
+    String dirVariable,
   ) : environment = {
         'SSH_ASKPASS': script,
         // Even with no display (OpenSSH 8.4 and later).
         'SSH_ASKPASS_REQUIRE': 'force',
-        'BAOCODE_ASKPASS_DIR': _folder.path,
+        dirVariable: _folder.path,
       } {
     _timer = Timer.periodic(interval, (_) => _poll());
   }

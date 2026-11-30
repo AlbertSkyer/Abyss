@@ -89,7 +89,13 @@ class McpServer {
 class McpManager {
   McpManager(this.session)
     : oauth = McpOAuth(
-        storeFile: p.join(session.paths.configDir, '.baocode-mcp-oauth.json'),
+        storeFile: p.join(
+          session.paths.configDir,
+          const String.fromEnvironment('APP_EDITION', defaultValue: 'BaoCode') ==
+                  'Abyss'
+              ? '.abyss-mcp-oauth.json'
+              : '.baocode-mcp-oauth.json',
+        ),
         environment: session.environment,
       );
 

@@ -19,6 +19,7 @@ final class AgentMemberRecord {
     required this.sessionId,
     required this.memberId,
     this.cliAgentId,
+    this.cliSessionId,
     this.model,
     this.description,
     this.name,
@@ -30,6 +31,9 @@ final class AgentMemberRecord {
   final String sessionId;
   final String memberId;
   final String? cliAgentId;
+
+  /// A standalone, host-owned CLI session. Never an Agent/Task subagent ID.
+  final String? cliSessionId;
   final String? model;
   final String? description;
   final String? name;
@@ -46,6 +50,7 @@ final class AgentMemberRecord {
     sessionId: sessionId,
     memberId: memberId,
     cliAgentId: cliAgentId,
+    cliSessionId: cliSessionId,
     model: model,
     description: description,
     name: name ?? this.name,
@@ -58,6 +63,7 @@ final class AgentMemberRecord {
     'sessionId': sessionId,
     'memberId': memberId,
     if (cliAgentId != null) 'cliAgentId': cliAgentId,
+    if (cliSessionId != null) 'cliSessionId': cliSessionId,
     if (model != null) 'model': model,
     if (description != null) 'description': description,
     if (name != null) 'name': name,
@@ -71,6 +77,7 @@ final class AgentMemberRecord {
         sessionId: _requiredString(json, 'sessionId'),
         memberId: _requiredString(json, 'memberId'),
         cliAgentId: _optionalString(json, 'cliAgentId'),
+        cliSessionId: _optionalString(json, 'cliSessionId'),
         model: _optionalString(json, 'model'),
         description: _optionalString(json, 'description'),
         name: _optionalString(json, 'name'),
@@ -185,17 +192,20 @@ final class _DeletedMemberTombstone {
     this.sessionId,
     this.memberId,
     this.cliAgentId,
+    this.cliSessionId,
     this.calls,
   );
   final String sessionId;
   final String memberId;
   final String? cliAgentId;
+  final String? cliSessionId;
   final Set<String> calls;
 
   Map<String, Object?> toJson() => {
     'sessionId': sessionId,
     'memberId': memberId,
     if (cliAgentId != null) 'cliAgentId': cliAgentId,
+    if (cliSessionId != null) 'cliSessionId': cliSessionId,
     'toolUseIds': calls.toList(),
   };
 
@@ -208,6 +218,7 @@ final class _DeletedMemberTombstone {
       _requiredString(json, 'sessionId'),
       _requiredString(json, 'memberId'),
       _optionalString(json, 'cliAgentId'),
+      _optionalString(json, 'cliSessionId'),
       calls.cast<String>().toSet(),
     );
   }
@@ -227,6 +238,9 @@ final class AgentTaskLedger {
     this._deletedMembers,
   );
 
+  static final _workerId = RegExp(
+    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+  );
   static final Map<String, AgentTaskLedger> _instances = {};
   static final Map<String, Future<AgentTaskLedger>> _openings = {};
 
@@ -344,6 +358,26 @@ final class AgentTaskLedger {
                 item.calls.contains(task.toolUseId)),
       );
     }
+    final workerIds = <String>{};
+    for (final item in [...members.values, ...deleted.values]) {
+      final (workerId, nestedId) = switch (item) {
+        final AgentMemberRecord member => (
+          member.cliSessionId,
+          member.cliAgentId,
+        ),
+        final _DeletedMemberTombstone entry => (
+          entry.cliSessionId,
+          entry.cliAgentId,
+        ),
+        _ => (null, null),
+      };
+      if (workerId != null &&
+          (nestedId != null ||
+              !_workerId.hasMatch(workerId) ||
+              !workerIds.add(workerId))) {
+        throw const FormatException('Invalid or duplicate worker session id');
+      }
+    }
     final ledger = AgentTaskLedger._(file.path, tasks, members, {
       for (final entry in json.entries)
         if (entry.key != 'version' &&
@@ -429,6 +463,7 @@ final class AgentTaskLedger {
       sessionId,
       memberId,
       member.cliAgentId,
+      member.cliSessionId,
       {for (final task in tasks) task.toolUseId},
     );
     _members.remove(key);
@@ -481,15 +516,21 @@ final class AgentTaskLedger {
           (task) => task.sessionId == sessionId && task.memberId == memberId,
         )
         .toList();
+    final recoverableTask = member.cliSessionId == null
+        ? tasks.lastOrNull?.status == AgentTaskStatus.completed
+        : tasks.any((task) => task.status == AgentTaskStatus.completed);
     final state = tasks.any((task) => task.status == AgentTaskStatus.running)
         ? AgentMemberState.running
         : !member.enabled || member.archived
         ? AgentMemberState.disabled
-        : tasks.any((task) => task.hostStopped || task.hostCancelled)
+        : tasks.any(
+            (task) =>
+                task.hostStopped ||
+                (member.cliSessionId == null && task.hostCancelled),
+          )
         ? AgentMemberState.stopped
-        : member.cliAgentId != null &&
-              tasks.isNotEmpty &&
-              tasks.last.status == AgentTaskStatus.completed
+        : (member.cliAgentId != null || member.cliSessionId != null) &&
+              recoverableTask
         ? AgentMemberState.standby
         : AgentMemberState.unverified;
     return AgentMemberProjection(member: member, state: state);
@@ -555,6 +596,47 @@ final class AgentTaskLedger {
     return next;
   }
 
+  /// Binds a standalone worker once. The caller must flush before execution.
+  AgentMemberRecord bindWorker({
+    required String sessionId,
+    required String memberId,
+    required String cliSessionId,
+    required String model,
+    required String description,
+  }) {
+    _requireId(sessionId, 'sessionId');
+    _requireId(memberId, 'memberId');
+    _requireId(model, 'model');
+    if (!_workerId.hasMatch(cliSessionId) || cliSessionId == sessionId) {
+      throw ArgumentError.value(cliSessionId, 'cliSessionId');
+    }
+    final key = _key(sessionId, memberId);
+    final existing = _members[key];
+    if (existing != null) {
+      if (existing.cliSessionId == cliSessionId && existing.model == model) {
+        return existing;
+      }
+      throw StateError('The member is already bound');
+    }
+    if (_deletedMembers.containsKey(key) ||
+        _deletedMembers.values.any(
+          (item) => item.cliSessionId == cliSessionId,
+        ) ||
+        _members.values.any((item) => item.cliSessionId == cliSessionId)) {
+      throw StateError('The worker session is not available');
+    }
+    final record = AgentMemberRecord(
+      sessionId: sessionId,
+      memberId: memberId,
+      cliSessionId: cliSessionId,
+      model: model,
+      description: description,
+    );
+    _members[key] = record;
+    _persist();
+    return record;
+  }
+
   /// Associates a stable member with a CLI agent, without changing a task's
   /// terminal decision. Placeholder ids from [cancelStart] can be replaced.
   AgentMemberRecord? recordMember({
@@ -576,6 +658,7 @@ final class AgentTaskLedger {
       return null;
     }
     final previous = _members[key];
+    if (previous?.cliSessionId != null) return previous;
     var changed = previous == null;
     final next = AgentMemberRecord(
       sessionId: sessionId,

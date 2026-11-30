@@ -14,6 +14,7 @@ import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
 import '../../l10n/l10n.dart';
+import '../../platform/app_edition.dart';
 import '../../remote/remote_location.dart';
 import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
@@ -2182,7 +2183,8 @@ class ChatComposerState extends State<ChatComposer>
                             selected: localized(permission.selected),
                             // `context` is the session's here.
                             title: l10n.composerApprovalTitle(
-                              session.kernel.label,
+                              session.executionCoreLabel ??
+                                  session.kernel.label,
                             ),
                             menuWidth: 290,
                             tapRegionGroupId: widget.tapRegionGroupId,
@@ -2200,6 +2202,36 @@ class ChatComposerState extends State<ChatComposer>
                             tapRegionGroupId: widget.tapRegionGroupId,
                             focusNode: _focusNode,
                           ),
+                        if (AppEdition.isAbyss &&
+                            session.executionCoreLabel != null) ...[
+                          const SizedBox(width: 4),
+                          Tooltip(
+                            message: session.executionCoreLabel!,
+                            child: Container(
+                              key: const ValueKey('abyss-session-core-badge'),
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 6,
+                                vertical: 2,
+                              ),
+                              decoration: BoxDecoration(
+                                color: AppColors.textPrimary.withValues(
+                                  alpha: 0.06,
+                                ),
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                              child: Text(
+                                session.executionCore == 'builtin'
+                                    ? l10n.generalSettingsClaudeCoreBuiltin
+                                    : 'CLI',
+                                style: TextStyle(
+                                  fontSize: 10.5,
+                                  fontWeight: FontWeight.w500,
+                                  color: AppColors.textFaint,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ],
                     ),
                   ),

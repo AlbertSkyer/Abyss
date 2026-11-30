@@ -4,6 +4,7 @@ import 'package:bao_remote/client.dart';
 import 'package:path/path.dart' as p;
 
 import '../customize/customization_disk.dart';
+import '../platform/app_edition.dart';
 import 'ssh_host.dart';
 import 'remote_location.dart';
 
@@ -43,6 +44,15 @@ class RemoteCustomizationDisk implements CustomizationDisk {
 
   Future<String> _findConfigDir() async {
     final client = await _client;
+    final reported = client.hello?.claudeConfigDir ?? '';
+    if (reported.isNotEmpty) return reported;
+    if (AppEdition.isAbyss) {
+      throw const RemoteException(
+        'The Abyss remote server did not report an isolated Claude config '
+        'directory',
+        type: 'edition',
+      );
+    }
     try {
       // Windows has no printenv.
       final output = client.hello?.platform.os == 'win'

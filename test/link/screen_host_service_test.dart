@@ -6,6 +6,7 @@ import 'package:bao_link/bao_link.dart';
 import 'package:bao_screen/bao_screen.dart';
 import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/screen_host_service.dart';
+import 'package:baocode/platform/app_edition.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -754,11 +755,30 @@ void main() {
       ),
     );
 
-    // Enable control -> writeClipboard + paste injects Shortcut.paste!
+    // Enable control -> writeClipboard + paste does NOT inject Shortcut.paste
+    // without an active controllable screen session.
     host.setAllowScreenControl(true);
     await pumpEventQueue();
     expect(host.allowScreenControl, isTrue);
     expect(platform.kept['allowScreenControl'], isTrue);
+
+    final wroteIdle =
+        (await peer.call(LinkMethods.screenClipboardWrite, {
+              'text': 'written while idle',
+              'paste': true,
+            }))!
+            as Map<String, Object?>;
+    expect(wroteIdle['ok'], isTrue);
+    expect(fakeScreen.clipboardText, 'written while idle');
+    expect(fakeScreen.injectedInputs, isEmpty);
+
+    // Open an active control screen session -> writeClipboard + paste injects
+    // Shortcut.paste unless local input yield is active.
+    final streamChannel = await peer.openChannel(LinkMethods.screenStream, {
+      'mode': 'control',
+    });
+    addTearDown(streamChannel.close);
+    await pumpEventQueue();
 
     final wrote =
         (await peer.call(LinkMethods.screenClipboardWrite, {
@@ -773,6 +793,22 @@ void main() {
       ScreenInputEvent.fromNativePayload(fakeScreen.injectedInputs.single),
       const ShortcutEvent(shortcut: ScreenShortcut.paste),
     );
+
+    // During local-input yield, paste: true updates clipboard without pasting.
+    fakeScreen.localInputYieldController.add(true);
+    await pumpEventQueue();
+    final wroteYielding =
+        (await peer.call(LinkMethods.screenClipboardWrite, {
+              'text': 'written while yielding',
+              'paste': true,
+            }))!
+            as Map<String, Object?>;
+    expect(wroteYielding['ok'], isTrue);
+    expect(fakeScreen.clipboardText, 'written while yielding');
+    expect(fakeScreen.injectedInputs, hasLength(1));
+    fakeScreen.localInputYieldController.add(false);
+    await streamChannel.close();
+    await pumpEventQueue();
 
     // Reloading a second LinkHost restores persisted toggles.
     final reloadedService = ScreenHostService(host: fakeScreen);
@@ -887,4 +923,314 @@ void main() {
     await pumpEventQueue();
     expect(host.injectedInputs, hasLength(2));
   });
+
+  test(
+    'allowClipboard=false rejects clipboard RPCs even with view+control enabled, and preview-only blocks input',
+    () async {
+      final defaultHost = LinkHost(
+        workspace: Workspace.mock(),
+        platform: FakeLinkPlatform(),
+      );
+      addTearDown(defaultHost.dispose);
+      expect(defaultHost.allowScreenClipboard, !AppEdition.isAbyss);
+      expect(defaultHost.screenHost.allowClipboard, !AppEdition.isAbyss);
+
+      final fakeScreen = _FakeBaoScreenHost();
+      final service = ScreenHostService(
+        host: fakeScreen,
+        allowClipboard: false,
+      )..configure(allowView: true, allowControl: true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeScreen.dispose();
+      });
+
+      await expectLater(
+        service.readClipboard(),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unsupported,
+          ),
+        ),
+      );
+      await expectLater(
+        service.writeClipboard('blocked', paste: true),
+        throwsA(
+          isA<LinkRemoteException>().having(
+            (e) => e.code,
+            'code',
+            LinkErrors.unsupported,
+          ),
+        ),
+      );
+      expect(fakeScreen.clipboardText, 'hello from desktop');
+      expect(fakeScreen.injectedInputs, isEmpty);
+
+      // Preview-only cannot inject any input.
+      service.setAllowControl(false);
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      addTearDown(channel.close);
+      expect(channel.handshake['canControl'], isFalse);
+
+      for (final event in const <ScreenInputEvent>[
+        PointerMoveAbsEvent(displayId: 1, x: 0.3, y: 0.4),
+        PointerButtonEvent(
+          displayId: 1,
+          button: ScreenPointerButton.left,
+          down: true,
+          x: 0.3,
+          y: 0.4,
+        ),
+        KeyCodeEvent(hidUsage: HidKeys.a, down: true),
+        UnicodeTextEvent(text: 'abc'),
+        ShortcutEvent(shortcut: ScreenShortcut.paste),
+      ]) {
+        await channel.sendRaw(
+          ScreenProtocol.encode(InputEventPacket(event: event)),
+        );
+      }
+      await pumpEventQueue();
+      expect(fakeScreen.injectedInputs, isEmpty);
+    },
+  );
+
+  test(
+    'revoking allowControl mid-session releases held button and key immediately and rejects subsequent inputs',
+    () async {
+      final fakeHost = _FakeBaoScreenHost();
+      final service = ScreenHostService(host: fakeHost)
+        ..configure(allowView: true, allowControl: true);
+      addTearDown(() async {
+        service.dispose();
+        await fakeHost.dispose();
+      });
+
+      final (client, server, _, _) = await _peerPair();
+      addTearDown(() async {
+        await client.close();
+        await server.close();
+      });
+      server.onChannel = (method, params, channel) =>
+          service.handleChannel(server, 'iPhone', params, channel);
+
+      final channel = await client.openChannel(LinkMethods.screenStream, {
+        'mode': 'control',
+      });
+      addTearDown(channel.close);
+      await pumpEventQueue();
+
+      const mouseDown = PointerButtonEvent(
+        displayId: 1,
+        button: ScreenPointerButton.left,
+        down: true,
+        x: 0.4,
+        y: 0.5,
+      );
+      const keyDown = KeyCodeEvent(
+        hidUsage: HidKeys.a,
+        down: true,
+        modifiers: KeyModifiers.ctrl,
+      );
+      await channel.sendRaw(
+        ScreenProtocol.encode(const InputEventPacket(event: mouseDown)),
+      );
+      await channel.sendRaw(
+        ScreenProtocol.encode(const InputEventPacket(event: keyDown)),
+      );
+      await pumpEventQueue();
+      expect(fakeHost.injectedInputs, hasLength(2));
+
+      // Revoking control immediately releases both held inputs.
+      service.setAllowControl(false);
+      await pumpEventQueue();
+      expect(fakeHost.injectedInputs, hasLength(4));
+      final released = fakeHost.injectedInputs
+          .skip(2)
+          .map(ScreenInputEvent.fromNativePayload)
+          .toList();
+      expect(
+        released,
+        containsAll(<ScreenInputEvent>[
+          const PointerButtonEvent(
+            displayId: 1,
+            button: ScreenPointerButton.left,
+            down: false,
+            x: -1,
+            y: -1,
+          ),
+          const KeyCodeEvent(
+            hidUsage: HidKeys.a,
+            down: false,
+            modifiers: KeyModifiers.ctrl,
+          ),
+        ]),
+      );
+
+      // Subsequent press / move / key-down are rejected.
+      for (final event in const <ScreenInputEvent>[
+        mouseDown,
+        PointerMoveAbsEvent(displayId: 1, x: 0.7, y: 0.8),
+        keyDown,
+      ]) {
+        await channel.sendRaw(
+          ScreenProtocol.encode(InputEventPacket(event: event)),
+        );
+      }
+      await pumpEventQueue();
+      expect(fakeHost.injectedInputs, hasLength(4));
+
+      // Re-enable control, hold again, and verify stopAll() releases before stopCapture.
+      service.setAllowControl(true);
+      await channel.sendRaw(
+        ScreenProtocol.encode(const InputEventPacket(event: mouseDown)),
+      );
+      await channel.sendRaw(
+        ScreenProtocol.encode(const InputEventPacket(event: keyDown)),
+      );
+      await pumpEventQueue();
+      expect(fakeHost.injectedInputs, hasLength(6));
+
+      await service.stopAll();
+      expect(fakeHost.stopCalls, 1);
+      expect(fakeHost.injectedInputs, hasLength(8));
+      final releasedOnStop = fakeHost.injectedInputs
+          .skip(6)
+          .map(ScreenInputEvent.fromNativePayload)
+          .toList();
+      expect(
+        releasedOnStop,
+        containsAll(<ScreenInputEvent>[
+          const PointerButtonEvent(
+            displayId: 1,
+            button: ScreenPointerButton.left,
+            down: false,
+            x: -1,
+            y: -1,
+          ),
+          const KeyCodeEvent(
+            hidUsage: HidKeys.a,
+            down: false,
+            modifiers: KeyModifiers.ctrl,
+          ),
+        ]),
+      );
+    },
+  );
+
+  test(
+    'remote-initiated LinkMethods.unpair immediately stops the active screen stream',
+    () async {
+      final platform = FakeLinkPlatform();
+      final fakeScreen = _FakeBaoScreenHost();
+      final screenService = ScreenHostService(host: fakeScreen);
+      final host = LinkHost(
+        workspace: Workspace.mock(),
+        platform: platform,
+        screenHost: screenService,
+      );
+      addTearDown(() async {
+        host.dispose();
+        screenService.dispose();
+        await fakeScreen.dispose();
+      });
+
+      await host.load();
+      final offer = (await host.beginPairing())!;
+      final phone = LinkIdentity.generate();
+      final conn = await platform.phone(phone).connect(offer.address);
+      final peer = await LinkPeer.connect(conn);
+      addTearDown(peer.close);
+      await peer.call(LinkMethods.hello, {
+        'name': 'Remote Phone',
+        'system': 'iOS 26',
+        'token': encodeKey(offer.token),
+      });
+      await peer.call(LinkMethods.confirm);
+
+      host.setAllowScreenView(true);
+      final channel = await peer.openChannel(LinkMethods.screenStream, {
+        'mode': 'preview',
+      });
+      final sub = channel.incoming.listen((_) {}, onError: (Object _) {});
+      addTearDown(sub.cancel);
+      expect(screenService.isActive, isTrue);
+      expect(screenService.activeBanner.value, isNotNull);
+
+      // Remote phone unpairs -> screen stream stops immediately (before 200ms close timer).
+      await peer.call(LinkMethods.unpair);
+      await pumpEventQueue();
+      expect(host.phones, isEmpty);
+      expect(screenService.isActive, isFalse);
+      expect(screenService.activeBanner.value, isNull);
+      expect(fakeScreen.stopCalls, 1);
+      expect(channel.isClosed, isTrue);
+
+      // Wait past the 200ms peer-close timer so no pending timers remain.
+      await Future<void>.delayed(const Duration(milliseconds: 250));
+    },
+  );
+
+  test(
+    'WorkspaceBridge rejects missing or non-string text in screenClipboardWrite',
+    () async {
+      final platform = FakeLinkPlatform();
+      final fakeScreen = _FakeBaoScreenHost();
+      final screenService = ScreenHostService(
+        host: fakeScreen,
+        allowClipboard: true,
+      );
+      final host = LinkHost(
+        workspace: Workspace.mock(),
+        platform: platform,
+        screenHost: screenService,
+      );
+      addTearDown(() async {
+        host.dispose();
+        screenService.dispose();
+        await fakeScreen.dispose();
+      });
+
+      await host.load();
+      final offer = (await host.beginPairing())!;
+      final phone = LinkIdentity.generate();
+      final conn = await platform.phone(phone).connect(offer.address);
+      final peer = await LinkPeer.connect(conn);
+      addTearDown(peer.close);
+      await peer.call(LinkMethods.hello, {
+        'name': 'Test Phone',
+        'system': 'iOS 26',
+        'token': encodeKey(offer.token),
+      });
+      await peer.call(LinkMethods.confirm);
+
+      host.setAllowScreenView(true);
+      host.setAllowScreenControl(true);
+
+      for (final params in <Map<String, Object?>>[
+        const {},
+        const {'text': null},
+        const {'text': 123},
+        const {'text': ['not', 'a', 'string']},
+      ]) {
+        await expectLater(
+          peer.call(LinkMethods.screenClipboardWrite, params),
+          throwsA(
+            isA<LinkRemoteException>().having((e) => e.code, 'code', 'bad'),
+          ),
+        );
+      }
+      expect(fakeScreen.clipboardText, 'hello from desktop');
+    },
+  );
 }

@@ -15,10 +15,15 @@ enum ClaudeCore {
   /// the machine has none (see LocalClaude), once picked.
   cli;
 
-  static const settingKey = 'claudeCode.core';
+  /// Distinct in Abyss so a previously ignored legacy `claudeCode.core` value
+  /// never migrates Abyss onto the built-in core until the user picks it.
+  static String get settingKey =>
+      AppEdition.isAbyss ? 'abyss.claudeCode.core' : 'claudeCode.core';
 
-  /// Abyss local sessions always run the external Claude Code CLI. An old
-  /// `builtin` setting cannot put them back on the Dart core. BaoCode keeps
+  /// Per-session persisted execution core key in workspace agent settings.
+  static const sessionKey = 'core';
+
+  /// Abyss defaults to the external Claude Code CLI when unset; BaoCode keeps
   /// its automatic choice: the CLI where installed, else the built-in core.
   static ClaudeCore get fallback => AppEdition.isAbyss
       ? cli
@@ -30,9 +35,10 @@ enum ClaudeCore {
   /// it at `LocalClaude.installed`.
   static bool Function() cliInstalled = () => false;
 
-  static ClaudeCore parse(Object? setting) => AppEdition.isAbyss
-      ? cli
-      : values.where((value) => value.name == setting).firstOrNull ?? fallback;
+  static ClaudeCore? tryParse(Object? setting) =>
+      values.where((value) => value.name == setting).firstOrNull;
+
+  static ClaudeCore parse(Object? setting) => tryParse(setting) ?? fallback;
 
   /// The setting as it is now, read as each session starts; main() points
   /// it at settings.json.
@@ -43,10 +49,13 @@ enum ClaudeCore {
   static Listenable changes = const _Never();
 
   /// Why [builtin] has nothing to run on: no upstream turned on.
-  static const noModel =
-      'No model to run on: BaoCode\'s own core runs on the upstreams of '
-      'Settings → Models. Add one there, or switch the core to the Claude '
-      'Code CLI in Settings → General.';
+  static const noModel = AppEdition.isAbyss
+      ? 'No model to run on: Abyss\'s built-in core runs on the upstreams of '
+            'Settings → Models. Add one there, or switch the core to the '
+            'Claude Code CLI in Settings → General.'
+      : 'No model to run on: BaoCode\'s own core runs on the upstreams of '
+            'Settings → Models. Add one there, or switch the core to the '
+            'Claude Code CLI in Settings → General.';
 }
 
 /// How Settings → Built-in Core customizes the built-in core's system prompt

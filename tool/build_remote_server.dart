@@ -58,18 +58,21 @@ const _downloadsBase = 'https://dl.baocode.dev/releases/remote';
 
 Future<void> main(List<String> arguments) async {
   final root = File.fromUri(Platform.script).parent.parent.absolute;
-  final at = arguments.indexOf('--out');
-  final out = Directory(
-    at >= 0 && at + 1 < arguments.length
-        ? arguments[at + 1]
-        : '${root.path}/build/remote',
-  )..createSync(recursive: true);
-  final version = _readVersion(File('${root.path}/pubspec.yaml'));
-  final source = '${root.path}/packages/bao_remote/bin/baocode_server.dart';
+  final abyss = arguments.contains('--abyss');
+  final binaryPrefix = abyss ? 'abyss-server' : 'baocode-server';
   String? option(String name) {
     final at = arguments.indexOf(name);
     return at >= 0 && at + 1 < arguments.length ? arguments[at + 1] : null;
   }
+
+  final out = Directory(
+    option('--out') ??
+        '${root.path}/build/${abyss ? 'remote-abyss' : 'remote'}',
+  )..createSync(recursive: true);
+  final downloadsBase =
+      option('--downloads-base') ?? (abyss ? null : _downloadsBase);
+  final version = _readVersion(File('${root.path}/pubspec.yaml'));
+  final source = '${root.path}/packages/bao_remote/bin/baocode_server.dart';
 
   final host = switch (Abi.current()) {
     Abi.macosArm64 => 'darwin-arm64',
@@ -90,18 +93,18 @@ Future<void> main(List<String> arguments) async {
   final built = <String>[];
   for (final platform in only ?? _platforms) {
     final [os, arch] = platform.split('-');
-    final output = '${out.path}/baocode-server-$platform';
+    final output = '${out.path}/$binaryPrefix-$platform';
     // Not left from an earlier run: servers.json names only those built.
     File(output).deleteIfExists();
     final carried = [
       for (final dir in from)
-        if (File('$dir/baocode-server-$platform') case final file
+        if (File('$dir/$binaryPrefix-$platform') case final file
             when file.existsSync())
           file,
     ].firstOrNull;
     if (carried != null) {
       _step(
-        'Taking baocode-server for ${_describe(platform)} from ${carried.parent.path}',
+        'Taking $binaryPrefix for ${_describe(platform)} from ${carried.parent.path}',
       );
       carried.copySync(output);
       digests.addAll(sha256.convert(File(output).readAsBytesSync()).bytes);
@@ -114,7 +117,7 @@ Future<void> main(List<String> arguments) async {
         ? option('--macos-$arch-dart')
         : null;
     if (dart == null) {
-      _step('Not building baocode-server for ${_describe(platform)}');
+      _step('Not building $binaryPrefix for ${_describe(platform)}');
       stdout.writeln(switch (os) {
         'darwin' when Platform.isMacOS =>
           '  Give an $arch Dart SDK\'s dart with --macos-$arch-dart.',
@@ -123,7 +126,7 @@ Future<void> main(List<String> arguments) async {
       });
       continue;
     }
-    _step('Compiling baocode-server for ${_describe(platform)}');
+    _step('Compiling $binaryPrefix for ${_describe(platform)}');
     await _run(dart, [
       'compile',
       'exe',
@@ -132,6 +135,7 @@ Future<void> main(List<String> arguments) async {
       '--target-arch',
       arch,
       '-Dbaocode.version=$version',
+      if (abyss) '-DAPP_EDITION=Abyss',
       '-o',
       output,
       source,
@@ -158,23 +162,29 @@ Future<void> main(List<String> arguments) async {
   final name = '${version.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '.')}-$hash';
   File('${out.path}/VERSION').writeAsStringSync('$name\n');
 
-  _step('Compressing the builds for download');
   final files = <String, Object?>{};
-  for (final platform in _platforms) {
-    final file = 'baocode-server-$platform.gz';
-    File('${out.path}/$file').deleteIfExists();
-    if (!built.contains(platform)) continue;
-    final bytes = GZipCodec(level: 9)
-        .encode(File('${out.path}/baocode-server-$platform').readAsBytesSync());
-    File('${out.path}/$file').writeAsBytesSync(bytes);
-    files[platform] = {
-      'url': '$_downloadsBase/$name/$file',
-      'size': bytes.length,
-      'sha256': '${sha256.convert(bytes)}',
-    };
-    stdout.writeln(
-      '  $file (${(bytes.length / 1048576).toStringAsFixed(1)} MB)',
-    );
+  if (downloadsBase != null) {
+    _step('Compressing the builds for download');
+    for (final platform in _platforms) {
+      final file = '$binaryPrefix-$platform.gz';
+      File('${out.path}/$file').deleteIfExists();
+      if (!built.contains(platform)) continue;
+      final bytes = GZipCodec(level: 9)
+          .encode(File('${out.path}/$binaryPrefix-$platform').readAsBytesSync());
+      File('${out.path}/$file').writeAsBytesSync(bytes);
+      files[platform] = {
+        'url': '$downloadsBase/$name/$file',
+        'size': bytes.length,
+        'sha256': '${sha256.convert(bytes)}',
+      };
+      stdout.writeln(
+        '  $file (${(bytes.length / 1048576).toStringAsFixed(1)} MB)',
+      );
+    }
+  } else {
+    for (final platform in _platforms) {
+      File('${out.path}/$binaryPrefix-$platform.gz').deleteIfExists();
+    }
   }
   File('${out.path}/servers.json').writeAsStringSync(
     '${const JsonEncoder.withIndent('  ').convert({'version': name, 'files': files})}\n',

@@ -5,6 +5,7 @@ import 'package:path/path.dart' as p;
 import '../claude/claude_environment.dart';
 import '../claude/claude_settings_file.dart';
 import '../claude/staged_skills.dart';
+import '../edition.dart';
 
 /// Projects the app's local user-level skills into a private, temporary
 /// directory on the remote host (in RAM where `/dev/shm` or
@@ -23,10 +24,12 @@ class ServerSkills {
   ServerSkills({
     Future<String> Function()? configDir,
     this.parent,
+    this.tempPrefix = '${RemoteEdition.tempPrefix}-skills-',
   }) : _configDir = configDir ?? ClaudeEnvironment.configDir;
 
   final Future<String> Function() _configDir;
   final Directory Function()? parent;
+  final String tempPrefix;
 
   final List<Directory> _created = [];
   String? _currentKey;
@@ -133,13 +136,13 @@ class ServerSkills {
     final preferred = parent?.call() ?? ClaudeSettingsFile.parent;
     if (preferred != null) {
       try {
-        return preferred.createTempSync('baocode-skills-');
+        return preferred.createTempSync(tempPrefix);
       } on FileSystemException {
         // Fall back to system temp (e.g. /dev/shm unavailable or full).
       }
     }
     final fallback = Directory(Directory.systemTemp.resolveSymbolicLinksSync());
-    return fallback.createTempSync('baocode-skills-');
+    return fallback.createTempSync(tempPrefix);
   }
 
   Future<Set<String>> _remoteSkillNames() async {

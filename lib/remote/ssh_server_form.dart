@@ -18,6 +18,7 @@ import '../ide/ide_input.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
 import '../l10n/l10n.dart';
+import '../platform/app_edition.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/window_controls.dart';
@@ -150,7 +151,9 @@ class _SshServerFormState extends State<SshServerForm> {
   late final _key = TextEditingController();
   late SshAuth _auth;
   String? _jump;
-  late SshCore _core = widget.server?.core ?? SshCore.auto;
+  late SshCore _core = AppEdition.isAbyss
+      ? SshCore.cli
+      : (widget.server?.core ?? SshCore.auto);
 
   /// The messages of the fields, once saving was tried.
   final Map<String, String> _errors = {};
@@ -242,7 +245,7 @@ class _SshServerFormState extends State<SshServerForm> {
       auth: _auth,
       identityFile: _auth == SshAuth.key ? _expand(key) : null,
       jump: _jump,
-      core: _core,
+      core: AppEdition.isAbyss ? SshCore.cli : _core,
     );
     final password = _password.text;
     _close((
@@ -492,30 +495,34 @@ class _SshServerFormState extends State<SshServerForm> {
                               onOpen: _pickJump,
                             ),
                           ),
-                          const SizedBox(height: 18),
-                          _Field(
-                            label: l10n.sshServerCore,
-                            trailing: _Segments<SshCore>(
-                              value: _core,
-                              options: [
-                                (SshCore.auto, l10n.sshServerCoreAuto),
-                                (
-                                  SshCore.builtin,
-                                  l10n.generalSettingsClaudeCoreBuiltin,
-                                ),
-                                (
-                                  SshCore.cli,
-                                  l10n.generalSettingsClaudeCoreCli,
-                                ),
-                              ],
-                              onChanged: (core) => setState(() => _core = core),
+                          if (!AppEdition.isAbyss) ...[
+                            const SizedBox(height: 18),
+                            _Field(
+                              label: l10n.sshServerCore,
+                              trailing: _Segments<SshCore>(
+                                value: _core,
+                                options: [
+                                  (SshCore.auto, l10n.sshServerCoreAuto),
+                                  (
+                                    SshCore.builtin,
+                                    l10n.generalSettingsClaudeCoreBuiltin,
+                                  ),
+                                  (
+                                    SshCore.cli,
+                                    l10n.generalSettingsClaudeCoreCli,
+                                  ),
+                                ],
+                                onChanged: (core) =>
+                                    setState(() => _core = core),
+                              ),
+                              child: _Hint(switch (_core) {
+                                SshCore.auto => l10n.sshServerCoreAutoHint,
+                                SshCore.builtin =>
+                                  l10n.sshServerCoreBuiltinHint,
+                                SshCore.cli => l10n.sshServerCoreCliHint,
+                              }, top: 0),
                             ),
-                            child: _Hint(switch (_core) {
-                              SshCore.auto => l10n.sshServerCoreAutoHint,
-                              SshCore.builtin => l10n.sshServerCoreBuiltinHint,
-                              SshCore.cli => l10n.sshServerCoreCliHint,
-                            }, top: 0),
-                          ),
+                          ],
                         ],
                       ),
                     ),

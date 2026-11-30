@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import 'package:path/path.dart' as p;
 
+import '../edition.dart';
 import '../protocol.dart';
 import '../rpc/rpc_peer.dart';
 import '../terminal/uuid.dart';
@@ -21,18 +22,23 @@ import '../terminal/uuid.dart';
 /// its own `code` command would, and says back what went wrong, if
 /// anything, for the command to print.
 class ServerCli {
-  ServerCli(this._peer, {required this.directory, this.executable});
+  ServerCli(
+    this._peer, {
+    required this.directory,
+    this.executable,
+    this.edition = RemoteEdition.name,
+  });
 
   /// The first argument the server's binary takes as the `code` command's.
   static const cliArgument = 'code';
 
   /// The variable of the terminals' environment that tells the command
   /// where the server is: `<port>:<secret>`.
-  static const hookVariable = 'BAOCODE_IPC_HOOK_CLI';
+  static const hookVariable = RemoteEdition.cliHookVariable;
 
   /// The variable that tells the script which binary to run: the server's
   /// own, the script being the same for all versions of it.
-  static const executableVariable = 'BAOCODE_CLI';
+  static const executableVariable = RemoteEdition.cliExecutableVariable;
 
   /// How long the app has to answer before the command gives up on it
   /// (its connection lost, say).
@@ -46,6 +52,13 @@ class ServerCli {
   /// The binary the script runs; null where there is none to run (the
   /// server run from its sources, under test): then no `code` command.
   final String? executable;
+
+  /// The product edition (`BaoCode` or `Abyss`).
+  final String edition;
+
+  String get _hookVariable => RemoteEdition.cliHookVariableFor(edition);
+  String get _executableVariable =>
+      RemoteEdition.cliExecutableVariableFor(edition);
 
   Future<Map<String, String>?>? _prepared;
   ServerSocket? _socket;
@@ -70,8 +83,8 @@ class ServerCli {
         onError: (Object _) {},
       );
       return {
-        hookVariable: '${socket.port}:$secret',
-        executableVariable: executable,
+        _hookVariable: '${socket.port}:$secret',
+        _executableVariable: executable,
       };
     } on Object {
       return null;
@@ -84,7 +97,9 @@ class ServerCli {
     await Directory(directory).create(recursive: true);
     final name = Platform.isWindows ? 'code.cmd' : 'code';
     final target = File(p.join(directory, name));
-    final script = Platform.isWindows ? windowsScript : posixScript;
+    final script = Platform.isWindows
+        ? windowsScriptFor(edition)
+        : posixScriptFor(edition);
     if (await target.exists() && await target.readAsString() == script) return;
     final temporary = File('${target.path}.$pid');
     await temporary.writeAsString(script, flush: true);
@@ -97,25 +112,51 @@ class ServerCli {
   /// The script on Linux and macOS.
   static const posixScript =
       '#!/bin/sh\n'
-      '# Opens files and folders in BaoCode, from its terminals.\n'
+      '# Opens files and folders in ${RemoteEdition.name}, from its terminals.\n'
       'if [ -z "\$$executableVariable" ] || [ -z "\$$hookVariable" ]; then\n'
-      '  echo "code: run it in a terminal of BaoCode" >&2\n'
+      '  echo "code: run it in a terminal of ${RemoteEdition.name}" >&2\n'
       '  exit 1\n'
       'fi\n'
       'exec "\$$executableVariable" $cliArgument "\$PWD" "\$@"\n';
+
+  static String posixScriptFor(String edition) {
+    final exeVar = RemoteEdition.cliExecutableVariableFor(edition);
+    final hookVar = RemoteEdition.cliHookVariableFor(edition);
+    return '#!/bin/sh\n'
+        '# Opens files and folders in $edition, from its terminals.\n'
+        'if [ -z "\$$exeVar" ] || [ -z "\$$hookVar" ]; then\n'
+        '  echo "code: run it in a terminal of $edition" >&2\n'
+        '  exit 1\n'
+        'fi\n'
+        'exec "\$$exeVar" $cliArgument "\$PWD" "\$@"\n';
+  }
 
   /// The script on Windows: the console's folder with `\.` after it, as a
   /// drive's own (`C:\`) would end in a backslash that escapes the quote.
   static const windowsScript =
       '@echo off\r\n'
-      'REM Opens files and folders in BaoCode, from its terminals.\r\n'
+      'REM Opens files and folders in ${RemoteEdition.name}, from its terminals.\r\n'
       'if not defined $executableVariable goto outside\r\n'
       'if not defined $hookVariable goto outside\r\n'
       '"%$executableVariable%" $cliArgument "%CD%\\." %*\r\n'
       'exit /b %ERRORLEVEL%\r\n'
       ':outside\r\n'
-      'echo code: run it in a terminal of BaoCode 1>&2\r\n'
+      'echo code: run it in a terminal of ${RemoteEdition.name} 1>&2\r\n'
       'exit /b 1\r\n';
+
+  static String windowsScriptFor(String edition) {
+    final exeVar = RemoteEdition.cliExecutableVariableFor(edition);
+    final hookVar = RemoteEdition.cliHookVariableFor(edition);
+    return '@echo off\r\n'
+        'REM Opens files and folders in $edition, from its terminals.\r\n'
+        'if not defined $exeVar goto outside\r\n'
+        'if not defined $hookVar goto outside\r\n'
+        '"%$exeVar%" $cliArgument "%CD%\\." %*\r\n'
+        'exit /b %ERRORLEVEL%\r\n'
+        ':outside\r\n'
+        'echo code: run it in a terminal of $edition 1>&2\r\n'
+        'exit /b 1\r\n';
+  }
 
   /// One command's request: `{secret, cwd, args}` on a line, answered with
   /// `{error}` on a line (null when it went well).
@@ -139,9 +180,9 @@ class ServerCli {
           .timeout(answerTimeout);
       if (answer case {'error': final String message}) error = message;
     } on TimeoutException {
-      error = 'BaoCode did not answer: is it still connected to this host?';
+      error = '$edition did not answer: is it still connected to this host?';
     } on RpcClosed {
-      error = 'BaoCode is not connected to this host.';
+      error = '$edition is not connected to this host.';
     } on Object catch (failure) {
       error = '$failure';
     }
@@ -161,19 +202,20 @@ class ServerCli {
   }
 }
 
-/// The `code` command (`baocode-server code <cwd> <args…>`, run by the
+/// The `code` command (`<server> code <cwd> <args…>`, run by the
 /// script of [ServerCli]): hands [arguments] to the server [environment]
 /// names, and prints to [errors] what went wrong. Its exit code.
 Future<int> runCodeCommand(
   List<String> arguments, {
   required Map<String, String> environment,
   required IOSink errors,
+  String edition = RemoteEdition.name,
 }) async {
-  final hook = environment[ServerCli.hookVariable] ?? '';
+  final hook = environment[RemoteEdition.cliHookVariableFor(edition)] ?? '';
   final colon = hook.indexOf(':');
   final port = colon < 0 ? null : int.tryParse(hook.substring(0, colon));
   if (port == null || arguments.isEmpty) {
-    errors.writeln('code: run it in a terminal of BaoCode');
+    errors.writeln('code: run it in a terminal of $edition');
     return 1;
   }
   try {
@@ -200,8 +242,8 @@ Future<int> runCodeCommand(
     return 0;
   } on Object {
     errors.writeln(
-      'code: BaoCode is not connected to this host: '
-      'run it in a terminal of BaoCode.',
+      'code: $edition is not connected to this host: '
+      'run it in a terminal of $edition.',
     );
     return 1;
   }

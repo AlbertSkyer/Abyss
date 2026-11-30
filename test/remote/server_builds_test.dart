@@ -8,9 +8,9 @@ void main() {
   late Directory temp;
   late Directory root;
 
-  Directory build(String name, int day, {String binary = 'baocode-server'}) {
+  Directory build(String name, int day, {String? binary}) {
     final dir = Directory(p.join(root.path, name))..createSync();
-    File(p.join(dir.path, binary))
+    File(p.join(dir.path, binary ?? RemoteEdition.serverBinary))
       ..createSync()
       ..setLastModifiedSync(DateTime.utc(2025, 1, day));
     return dir;
@@ -21,7 +21,7 @@ void main() {
 
   setUp(() {
     temp = Directory.systemTemp.createTempSync('baocode-server-builds-');
-    root = Directory(p.join(temp.path, '.baocode-server'))..createSync();
+    root = Directory(p.join(temp.path, RemoteEdition.serverRoot))..createSync();
   });
   tearDown(() => temp.deleteSync(recursive: true));
 
@@ -33,7 +33,7 @@ void main() {
     build('d', 1);
 
     await pruneServerBuildsForExecutable(
-      p.join(current.path, 'baocode-server'),
+      p.join(current.path, RemoteEdition.serverBinary),
     );
 
     expect(remaining(), unorderedEquals(['current', 'a', 'b']));
@@ -67,7 +67,7 @@ void main() {
       build('data', 1);
       build('run', 1);
       build('old', 1);
-      Directory(p.join(root.path, 'partial', 'baocode-server'))
+      Directory(p.join(root.path, 'partial', RemoteEdition.serverBinary))
           .createSync(recursive: true);
       final uploading = Directory(p.join(root.path, 'uploading'))..createSync();
       File(p.join(uploading.path, '.upload-deadbeef')).createSync();
@@ -95,8 +95,8 @@ void main() {
       final current = build('current', 2);
       final alias = Link(p.join(root.path, 'alias'))..createSync(current.path);
       final dir = Directory(p.join(root.path, 'linked-binary'))..createSync();
-      final binary = Link(p.join(dir.path, 'baocode-server'))
-        ..createSync(p.join(current.path, 'baocode-server'));
+      final binary = Link(p.join(dir.path, RemoteEdition.serverBinary))
+        ..createSync(p.join(current.path, RemoteEdition.serverBinary));
 
       await pruneServerBuilds(root: root, currentDir: current, keep: 1);
 
@@ -124,8 +124,12 @@ void main() {
   }, skip: Platform.isWindows);
 
   test('recognizes the Windows server binary', () async {
-    final current = build('current', 2, binary: 'baocode-server.exe');
-    build('old', 1, binary: 'baocode-server.exe');
+    final current = build(
+      'current',
+      2,
+      binary: RemoteEdition.serverWindowsBinary,
+    );
+    build('old', 1, binary: RemoteEdition.serverWindowsBinary);
 
     await pruneServerBuilds(root: root, currentDir: current, keep: 1);
 
@@ -140,7 +144,7 @@ void main() {
     build('three', 3);
 
     await pruneServerBuildsForExecutable(
-      p.join(current.path, 'baocode-server'),
+      p.join(current.path, RemoteEdition.serverBinary),
     );
 
     expect(remaining(), unorderedEquals(['current', 'one', 'two', 'three']));
@@ -157,7 +161,7 @@ void main() {
 
       await pruneServerBuildsForExecutable(p.join(current.path, 'dart'));
       await pruneServerBuildsForExecutable(
-        p.join(dataDir.path, 'baocode-server'),
+        p.join(dataDir.path, RemoteEdition.serverBinary),
       );
       await pruneServerBuildsForExecutable('');
 
@@ -167,6 +171,34 @@ void main() {
       );
     },
   );
+
+  test('edition parameterization isolates Abyss and BaoCode install roots', () async {
+    final abyssRoot = Directory(p.join(temp.path, '.abyss-server'))
+      ..createSync();
+    Directory make(Directory base, String name, int day, String bin) {
+      final dir = Directory(p.join(base.path, name))..createSync();
+      File(p.join(dir.path, bin))
+        ..createSync()
+        ..setLastModifiedSync(DateTime.utc(2025, 1, day));
+      return dir;
+    }
+
+    final current = make(abyssRoot, 'current', 4, 'abyss-server');
+    make(abyssRoot, 'old', 1, 'abyss-server');
+    make(abyssRoot, 'foreign', 2, 'baocode-server');
+
+    await pruneServerBuildsForExecutable(
+      p.join(current.path, 'abyss-server'),
+      keep: 1,
+      installRootName: '.abyss-server',
+      serverBinaryNames: const ['abyss-server', 'abyss-server.exe'],
+    );
+
+    expect(
+      abyssRoot.listSync(followLinks: false).map((e) => p.basename(e.path)),
+      unorderedEquals(['current', 'foreign']),
+    );
+  });
 
   test('one locked build does not stop later deletions', () async {
     final current = build('current', 3);

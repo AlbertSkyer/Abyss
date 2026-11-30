@@ -2,6 +2,7 @@
 library;
 
 export 'protocol.dart';
+export 'src/edition.dart';
 export 'src/acp/agy_cli.dart' show AgyCommandLine, runAgyCommandLine;
 export 'src/acp/agy_release.dart'
     show adoptLegacyAgyRoot, resolveGuiDataDir, resolveSharedAgyRoot;

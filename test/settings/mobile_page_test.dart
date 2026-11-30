@@ -7,6 +7,7 @@ import 'package:baocode/link/link_host.dart';
 import 'package:baocode/link/phone_downloads.dart';
 import 'package:baocode/link/qr_view.dart';
 import 'package:baocode/link/screen_host_service.dart';
+import 'package:baocode/platform/app_edition.dart';
 import 'package:baocode/settings/pages/mobile_page.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
@@ -570,5 +571,54 @@ void main() {
       expect(find.text('Granted'), findsNWidgets(2));
     },
     variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+  );
+
+  testWidgets(
+    'fresh LinkHost defaults remote screen toggles off and renders Remote Screen & Control only when supported',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1800);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+
+      final supportedHost = LinkHost(
+        workspace: Workspace.mock(),
+        platform: FakeLinkPlatform(),
+        supportsRemoteScreen: true,
+      );
+      addTearDown(supportedHost.dispose);
+      await supportedHost.load();
+
+      expect(supportedHost.allowScreenView, isFalse);
+      expect(supportedHost.allowScreenControl, isFalse);
+      expect(supportedHost.allowScreenClipboard, !AppEdition.isAbyss);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MobileSettingsPage(host: supportedHost)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Remote Screen & Control'), findsOneWidget);
+      expect(find.text('Allow Screen Viewing'), findsOneWidget);
+      expect(find.text('Allow Remote Mouse & Keyboard'), findsOneWidget);
+
+      final unsupportedHost = LinkHost(
+        workspace: Workspace.mock(),
+        platform: FakeLinkPlatform(),
+        supportsRemoteScreen: false,
+      );
+      addTearDown(unsupportedHost.dispose);
+      await unsupportedHost.load();
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: MobileSettingsPage(host: unsupportedHost)),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      expect(find.text('Remote Screen & Control'), findsNothing);
+    },
   );
 }

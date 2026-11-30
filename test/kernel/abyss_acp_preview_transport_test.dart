@@ -1,0 +1,712 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:bao_remote/acp.dart' as acp;
+import 'package:baocode/kernel/acp/acp_connection.dart';
+import 'package:baocode/kernel/antigravity/agy_runtime.dart';
+import 'package:baocode/kernel/antigravity/agy_transport_io.dart';
+import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/claude_code/claude_environment.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:path/path.dart' as p;
+
+/// An in-memory `agy acp` for the independent-preview fixtures.
+class FixtureAgent implements AcpTransport {
+  FixtureAgent(
+    this.issuedId, {
+    this.resumeError,
+    this.onPrompt,
+    this.modelConfig,
+  });
+
+  final String? issuedId;
+  final Object? resumeError;
+  final Map<String, Object?>? modelConfig;
+  Future<void> Function(FixtureAgent agent, String session)? onPrompt;
+
+  final _out = StreamController<Map<String, Object?>>.broadcast();
+  final _exit = Completer<AcpExit>();
+  final List<(String, Map<String, Object?>)> requests = [];
+  final _hostReplies = <String, Completer<Map<String, Object?>>>{};
+  var _hostSeq = 0;
+
+  Future<Map<String, Object?>> askHost(
+    String method,
+    Map<String, Object?> params,
+  ) {
+    final id = 'fixture-to-host-${++_hostSeq}';
+    final reply = Completer<Map<String, Object?>>();
+    _hostReplies[id] = reply;
+    _send({'jsonrpc': '2.0', 'id': id, 'method': method, 'params': params});
+    return reply.future.timeout(const Duration(seconds: 3));
+  }
+
+  @override
+  Stream<Map<String, Object?>> get messages => _out.stream;
+
+  @override
+  Future<AcpExit> get exited => _exit.future;
+
+  @override
+  void write(Map<String, Object?> message) {
+    final method = message['method'];
+    if (method is! String) {
+      _hostReplies.remove(message['id'])?.complete(message);
+      return;
+    }
+    final params = (message['params'] as Map?)?.cast<String, Object?>() ?? {};
+    requests.add((method, params));
+    final id = message['id'];
+    if (id == null) {
+      unawaited(_answer(method, params));
+      return;
+    }
+    unawaited(
+      _answer(method, params).then(
+        (result) => _send({'jsonrpc': '2.0', 'id': id, 'result': result}),
+        onError: (Object error) => _send({
+          'jsonrpc': '2.0',
+          'id': id,
+          'error': {'code': -32603, 'message': '$error'},
+        }),
+      ),
+    );
+  }
+
+  Future<Object?> _answer(String method, Map<String, Object?> params) async {
+    switch (method) {
+      case 'initialize':
+        return {'protocolVersion': 1, 'agentCapabilities': const {}};
+      case 'session/new':
+        return {'sessionId': issuedId ?? 'agy-main-1'};
+      case 'session/resume':
+        if (resumeError != null) throw resumeError!;
+        return {if (params['sessionId'] case final String id) 'sessionId': id};
+      case 'session/set_config_option':
+        // A fixture that does not say otherwise confirms exactly what it was
+        // asked to configure, like the reviewed official runtime.
+        return modelConfig ??
+            {
+              'configOptions': [
+                {'id': params['configId'], 'currentValue': params['value']},
+              ],
+            };
+      case 'session/prompt':
+        final session = params['sessionId'] as String;
+        await onPrompt?.call(this, session);
+        say(session, {
+          'sessionUpdate': 'agent_message_chunk',
+          'content': {'type': 'text', 'text': 'ok'},
+        });
+        return {'stopReason': 'end_turn'};
+    }
+    return {};
+  }
+
+  void say(String session, Map<String, Object?> update) => _send({
+    'jsonrpc': '2.0',
+    'method': 'session/update',
+    'params': {'sessionId': session, 'update': update},
+  });
+
+  void _send(Map<String, Object?> message) {
+    if (!_out.isClosed) _out.add(message);
+  }
+
+  List<String> get methods => [for (final (method, _) in requests) method];
+
+  Map<String, Object?> request(String method) =>
+      requests.lastWhere((request) => request.$1 == method).$2;
+
+  @override
+  void close() {
+    if (_exit.isCompleted) return;
+    _exit.complete(const AcpExit(0));
+    unawaited(_out.close());
+  }
+}
+
+/// The host's independent, durable ownership store for the fixtures.
+class FixtureOwnership implements acp.AgyPrimarySessionOwnership {
+  final Map<String, acp.AgyPrimarySessionClaim> byLocal = {};
+
+  @override
+  Future<bool> claim(acp.AgyPrimarySessionClaim claim) async {
+    final reUsed = byLocal.values.any(
+      (other) =>
+          other.agySessionId == claim.agySessionId &&
+          other.localSessionId != claim.localSessionId,
+    );
+    if (reUsed) return false;
+    byLocal[claim.localSessionId] = claim;
+    return true;
+  }
+
+  @override
+  Future<bool> owns(acp.AgyPrimarySessionClaim claim) async {
+    final mine = byLocal[claim.localSessionId];
+    return mine != null && mine.sameBinding(claim);
+  }
+}
+
+class FixtureRuntime implements AgyRuntime {
+  FixtureRuntime(this.agent);
+
+  final FixtureAgent Function() agent;
+  final List<FixtureAgent> started = [];
+  final List<String> startCwds = [];
+
+  @override
+  Future<String?> version() async => '1.5.20';
+
+  @override
+  Future<String> latestVersion() async => '1.5.20';
+
+  @override
+  Future<void> install({void Function(double progress)? onProgress}) async {}
+
+  @override
+  Future<List<AgyModel>> models() async => const [];
+
+  @override
+  Future<void> signIn({Future<void>? cancel}) async {}
+
+  @override
+  Future<void> signOut() async {}
+
+  @override
+  Future<AcpTransport> start(String cwd) async {
+    final made = agent();
+    started.add(made);
+    startCwds.add(cwd);
+    return made;
+  }
+
+  @override
+  Future<void> deleteSession(String sessionId) async {}
+
+  @override
+  void warm() {}
+
+  @override
+  Future<void> stopAll() async {}
+}
+
+void main() {
+  late Directory home;
+  late String project;
+  late String workspace;
+  late FixtureOwnership ownership;
+
+  setUp(() {
+    home = Directory.systemTemp.createTempSync('agy-preview-');
+    project = p.join(home.path, 'project');
+    workspace = p.join(home.path, 'workspace');
+    Directory(project).createSync(recursive: true);
+    Directory(workspace).createSync(recursive: true);
+    ownership = FixtureOwnership();
+    ClaudeEnvironment.use({
+      'HOME': home.path,
+      'CLAUDE_CONFIG_DIR': p.join(home.path, '.claude'),
+    });
+  });
+
+  tearDown(() {
+    ClaudeEnvironment.use(null);
+    if (home.existsSync()) home.deleteSync(recursive: true);
+  });
+
+  acp.AgyPrimarySessionPolicy policy({
+    String? workspaceDir,
+    bool dynamicMcpServers = false,
+  }) => acp.AgyPrimarySessionPolicy(
+    host: 'abyss-preview-host',
+    project: project,
+    runtime: '1.5.20',
+    policyVersion: 'preview-policy-1',
+    workspaceDir: workspaceDir ?? workspace,
+    dynamicMcpServers: dynamicMcpServers,
+  );
+
+  Future<acp.AgyTransportCore> start({
+    acp.AgyPrimarySessionPolicy? primaryPolicy,
+    FixtureRuntime? runtime,
+    String? model = 'preview-model',
+    bool standalonePreview = true,
+    List<String> sdkServers = const [],
+    acp.AgyPrimarySessionOwnership? store,
+    String? protectedMcpServer,
+  }) => acp.AgyTransportCore.start(
+    acp.AgyLaunchOptions(
+      cwd: project,
+      model: model,
+      primarySessionPolicy: primaryPolicy ?? policy(),
+      standalonePreview: standalonePreview,
+      sdkServers: sdkServers,
+    ),
+    runtime: runtime ?? FixtureRuntime(() => FixtureAgent('agy-main-1')),
+    ownership: store ?? ownership,
+    protectedMcpServer: protectedMcpServer,
+  );
+
+  Future<Map<String, Object?>> send(
+    acp.AgyTransportCore core,
+    String text, {
+    String uuid = 'u1',
+  }) {
+    final result = core.messages.firstWhere((m) => m['type'] == 'result');
+    core.write({
+      'type': 'user',
+      'uuid': uuid,
+      'message': {
+        'role': 'user',
+        'content': [
+          {'type': 'text', 'text': text},
+        ],
+      },
+    });
+    return result;
+  }
+
+  test('the preview mode is explicit and needs its primary binding', () async {
+    final runtime = FixtureRuntime(() => FixtureAgent('agy-main-1'));
+    await expectLater(
+      acp.AgyTransportCore.start(
+        acp.AgyLaunchOptions(
+          cwd: project,
+          model: 'preview-model',
+          standalonePreview: true,
+        ),
+        runtime: runtime,
+        ownership: ownership,
+      ),
+      throwsA(predicate((e) => '$e'.contains('primary session binding'))),
+    );
+    expect(runtime.started, isEmpty);
+
+    final options = acp.AgyLaunchOptions(
+      cwd: project,
+      model: 'preview-model',
+      standalonePreview: true,
+      primarySessionPolicy: policy(),
+    );
+    final decoded = acp.AgyLaunchOptions.fromJson(options.toJson());
+    expect(decoded.standalonePreview, isTrue);
+    expect(decoded.primarySessionPolicy?.policyVersion, 'preview-policy-1');
+  });
+
+  test('the preview needs an exact model before anything starts', () async {
+    final runtime = FixtureRuntime(() => FixtureAgent('agy-main-1'));
+    await expectLater(
+      start(model: null, runtime: runtime),
+      throwsA(predicate((e) => '$e'.contains('exact model'))),
+    );
+    expect(runtime.started, isEmpty);
+  });
+
+  test('the preview refuses team servers, a shared project folder, and a '
+      'protected MCP endpoint before starting', () async {
+    await expectLater(
+      start(
+        sdkServers: const ['abyss-team'],
+        runtime: FixtureRuntime(() => FixtureAgent('agy-main-1')),
+      ),
+      throwsA(predicate((e) => '$e'.contains('cannot attach app servers'))),
+    );
+    await expectLater(
+      start(
+        primaryPolicy: policy(dynamicMcpServers: true),
+        runtime: FixtureRuntime(() => FixtureAgent('agy-main-1')),
+      ),
+      throwsA(predicate((e) => '$e'.contains('cannot inject MCP'))),
+    );
+    await expectLater(
+      start(
+        protectedMcpServer: 'abyss-team',
+        runtime: FixtureRuntime(() => FixtureAgent('agy-main-1')),
+      ),
+      throwsA(predicate((e) => '$e'.contains('no protected MCP'))),
+    );
+    await expectLater(
+      start(
+        primaryPolicy: policy(workspaceDir: project),
+        runtime: FixtureRuntime(() => FixtureAgent('agy-main-1')),
+      ),
+      throwsA(predicate((e) => '$e'.contains('separate workspace'))),
+    );
+  });
+
+  test('the preview presents Abyss itself and sends no MCP server or team '
+      'prompt, inside the isolated workspace', () async {
+    final agent = FixtureAgent('agy-main-1');
+    final runtime = FixtureRuntime(() => agent);
+    final core = await start(runtime: runtime);
+    addTearDown(core.close);
+
+    expect((await send(core, 'hello'))['is_error'], isFalse);
+
+    final hello = agent.request('initialize');
+    final info = hello['clientInfo'] as Map;
+    expect(info['name'], 'abyss');
+    expect(info['title'], 'Abyss');
+    expect(info['name'], isNot('baocode'));
+    expect(
+      (hello['clientCapabilities'] as Map).containsKey('elicitation'),
+      isFalse,
+      reason: 'the preview answers no host form on the model\'s behalf',
+    );
+
+    final created = agent.request('session/new');
+    expect(created['cwd'], workspace);
+    expect(created['mcpServers'], isEmpty);
+    expect(created.containsKey('additionalDirectories'), isFalse);
+    final append =
+        (((created['_meta'] as Map)['antigravity'] as Map)['systemPrompt']
+                as Map)['append']
+            as String;
+    expect(append, contains('independent preview'));
+    expect(append, contains('conversation-only'));
+    expect(append, contains('native subagents'));
+    expect(append, isNot(contains('Abyss team MCP')));
+    expect(append, isNot(contains(project)));
+
+    expect(runtime.startCwds.single, workspace);
+    expect(core.workingDirectory, workspace);
+    expect(core.acceptsProtectedMcpCall('agy-main-1', 'abyss-team'), isFalse);
+  });
+
+  test('the preview sends text only: no image, reminder, or handoff', () async {
+    final agent = FixtureAgent('agy-main-1');
+    final core = await start(runtime: FixtureRuntime(() => agent));
+    addTearDown(core.close);
+
+    final result = core.messages.firstWhere((m) => m['type'] == 'result');
+    core.write({
+      'type': 'user',
+      'uuid': 'u1',
+      'message': {
+        'role': 'user',
+        'content': [
+          {
+            'type': 'text',
+            'text': '<system-reminder>host workspace note</system-reminder>',
+          },
+          {
+            'type': 'image',
+            'source': {
+              'type': 'base64',
+              'media_type': 'image/png',
+              'data': 'AAAA',
+            },
+          },
+          {'type': 'text', 'text': 'hello preview'},
+        ],
+      },
+    });
+    expect((await result)['is_error'], isFalse);
+
+    final prompt = (agent.request('session/prompt')['prompt'] as List)
+        .cast<Map<String, Object?>>();
+    expect(prompt, [
+      {'type': 'text', 'text': 'hello preview'},
+    ]);
+  });
+
+  test('the preview grants no tool or host method automatically', () async {
+    final agent = FixtureAgent('agy-main-1');
+    final core = await start(runtime: FixtureRuntime(() => agent));
+    addTearDown(core.close);
+    expect((await send(core, 'hello'))['is_error'], isFalse);
+
+    final reply = await agent.askHost('session/request_permission', {
+      'sessionId': 'agy-main-1',
+      'toolCall': {
+        'toolCallId': 'tool-1',
+        'kind': 'read',
+        'title': 'Read a file',
+        'rawInput': {'path': '/tmp/secret'},
+      },
+      'options': [
+        {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
+        {'optionId': 'reject', 'kind': 'reject_once', 'name': 'Reject'},
+      ],
+    });
+    expect(reply['error'], isNull);
+    expect((reply['result'] as Map)['outcome'], {
+      'outcome': 'selected',
+      'optionId': 'reject',
+    });
+
+    final form = await agent.askHost('elicitation/create', {
+      'mode': 'form',
+      'message': 'A host form',
+    });
+    expect(form['error'], isNotNull);
+    expect((form['error'] as Map)['code'], -32601);
+  });
+
+  for (final command in ['/swarm go', '/plan', '/compact']) {
+    test('the preview forwards no native slash command: $command', () async {
+      final agent = FixtureAgent('agy-main-1');
+      final runtime = FixtureRuntime(() => agent);
+      final core = await start(runtime: runtime);
+      addTearDown(core.close);
+
+      final result = await send(core, command, uuid: 'u-$command');
+      expect(result['is_error'], isTrue);
+      expect(
+        '${result['result']}',
+        contains('Native slash commands are not available'),
+      );
+      expect(runtime.started, isEmpty);
+      expect(agent.methods, isNot(contains('session/prompt')));
+    });
+  }
+
+  test('a message that merely starts with a path is ordinary text', () async {
+    final agent = FixtureAgent('agy-main-1');
+    final core = await start(runtime: FixtureRuntime(() => agent));
+    addTearDown(core.close);
+
+    final result = await send(core, '/Users/me/notes.txt is the file?');
+    expect(result['is_error'], isFalse);
+    expect(agent.request('session/prompt')['prompt'], [
+      {'type': 'text', 'text': '/Users/me/notes.txt is the file?'},
+    ]);
+  });
+
+  test('the preview requires the official model confirmation and starts no '
+      'prompt when it is missing', () async {
+    final agent = FixtureAgent(
+      'agy-main-1',
+      modelConfig: {
+        'configOptions': [
+          {'id': 'model', 'currentValue': 'another-model'},
+        ],
+      },
+    );
+    final core = await start(runtime: FixtureRuntime(() => agent));
+    addTearDown(core.close);
+
+    final result = await send(core, 'hello');
+    expect(result['is_error'], isTrue);
+    expect('${result['result']}', contains('did not confirm'));
+    expect(agent.methods, contains('session/set_config_option'));
+    expect(agent.methods, isNot(contains('session/prompt')));
+  });
+
+  test(
+    'the preview resumes strictly: a refused resume starts no new session',
+    () async {
+      final firstAgent = FixtureAgent('agy-main-1');
+      final first = await start(runtime: FixtureRuntime(() => firstAgent));
+      expect((await send(first, 'first'))['is_error'], isFalse);
+      final localId = first.sessionId;
+      first.close();
+
+      final resumedAgent = FixtureAgent(
+        'agy-main-1',
+        resumeError: StateError('gone'),
+      );
+      final runtime = FixtureRuntime(() => resumedAgent);
+      // The same conversation, reopened, reaches the registered session id.
+      final resumed = await acp.AgyTransportCore.start(
+        acp.AgyLaunchOptions(
+          cwd: project,
+          resume: localId,
+          model: 'preview-model',
+          primarySessionPolicy: policy(),
+          standalonePreview: true,
+        ),
+        runtime: runtime,
+        ownership: ownership,
+      );
+      addTearDown(resumed.close);
+      final result = await send(resumed, 'second');
+      expect(result['is_error'], isTrue);
+      expect('${result['result']}', contains('could not be resumed'));
+      expect(resumedAgent.methods, contains('session/resume'));
+      expect(resumedAgent.methods, isNot(contains('session/new')));
+    },
+  );
+
+  test(
+    'the preview resumes the same official session with the fixed prompt and '
+    'no handoff',
+    () async {
+      final firstAgent = FixtureAgent('agy-main-1');
+      final first = await start(runtime: FixtureRuntime(() => firstAgent));
+      expect((await send(first, 'first'))['is_error'], isFalse);
+      final localId = first.sessionId;
+      first.close();
+
+      final resumedAgent = FixtureAgent('agy-main-1');
+      final resumed = await acp.AgyTransportCore.start(
+        acp.AgyLaunchOptions(
+          cwd: project,
+          resume: localId,
+          model: 'preview-model',
+          primarySessionPolicy: policy(),
+          standalonePreview: true,
+        ),
+        runtime: FixtureRuntime(() => resumedAgent),
+        ownership: ownership,
+      );
+      addTearDown(resumed.close);
+      expect((await send(resumed, 'second'))['is_error'], isFalse);
+
+      final resume = resumedAgent.request('session/resume');
+      expect(resume['sessionId'], 'agy-main-1');
+      expect(resume['cwd'], workspace);
+      expect(resume['mcpServers'], isEmpty);
+      final append =
+          (((resume['_meta'] as Map)['antigravity'] as Map)['systemPrompt']
+                  as Map)['append']
+              as String;
+      expect(append, contains('conversation-only'));
+      expect(resumedAgent.methods, isNot(contains('session/new')));
+
+      final prompt = (resumedAgent.request('session/prompt')['prompt'] as List)
+          .cast<Map<String, Object?>>();
+      expect(prompt, [
+        {'type': 'text', 'text': 'second'},
+      ]);
+      expect(
+        jsonEncode(prompt),
+        isNot(contains('scratch')),
+        reason: 'no handoff transcript path is handed off',
+      );
+    },
+  );
+
+  test(
+    'the team session path keeps its prompt and dynamic MCP behaviour',
+    () async {
+      final agent = FixtureAgent('agy-main-1');
+      final core = await start(
+        standalonePreview: false,
+        model: null,
+        runtime: FixtureRuntime(() => agent),
+      );
+      addTearDown(core.close);
+      expect((await send(core, 'hello'))['is_error'], isFalse);
+
+      final created = agent.request('session/new');
+      final append =
+          (((created['_meta'] as Map)['antigravity'] as Map)['systemPrompt']
+                  as Map)['append']
+              as String;
+      expect(append, contains('Abyss team MCP'));
+      expect(created['mcpServers'], isEmpty);
+    },
+  );
+
+  test(
+    'the desktop adapter refuses the preview without an isolated runtime',
+    () async {
+      await expectLater(
+        AgyTransport.start(
+          ClaudeLaunch(cwd: project, model: 'preview-model'),
+          primarySessionPolicy: policy(),
+          ownership: ownership,
+          standalonePreview: true,
+        ),
+        throwsA(predicate((e) => '$e'.contains('isolated runtime'))),
+      );
+      // A preview with a runtime but a team endpoint is refused explicitly.
+      await expectLater(
+        AgyTransport.start(
+          ClaudeLaunch(cwd: project, model: 'preview-model'),
+          runtime: FixtureRuntime(() => FixtureAgent('agy-main-1')),
+          primarySessionPolicy: policy(),
+          ownership: ownership,
+          protectedMcpServer: 'abyss-team',
+          standalonePreview: true,
+        ),
+        throwsA(predicate((e) => '$e'.contains('no protected MCP'))),
+      );
+    },
+  );
+
+  test('the preview keeps no commands in the cross-session cache', () async {
+    Future<List<Object?>> commandsOf(acp.AgyTransportCore core) async {
+      final answer = core.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map)['request_id'] == 'init-1',
+      );
+      core.write({
+        'type': 'control_request',
+        'request_id': 'init-1',
+        'request': {'subtype': 'initialize'},
+      });
+      final response = (await answer)['response'] as Map;
+      return (response['response'] as Map)['commands'] as List<Object?>;
+    }
+
+    final previewAgent = FixtureAgent('agy-main-1');
+    final preview = await start(runtime: FixtureRuntime(() => previewAgent));
+    addTearDown(preview.close);
+    previewAgent.say('agy-main-1', {
+      'sessionUpdate': 'available_commands_update',
+      'availableCommands': [
+        {'name': 'native-only', 'description': 'preview command'},
+      ],
+    });
+    expect((await send(preview, 'hello'))['is_error'], isFalse);
+    expect(await commandsOf(preview), isEmpty);
+
+    // A later plain session still starts from the default command list.
+    final plainAgent = FixtureAgent('agy-plain-2');
+    final plain = await start(
+      standalonePreview: false,
+      model: null,
+      runtime: FixtureRuntime(() => plainAgent),
+    );
+    addTearDown(plain.close);
+    expect((await send(plain, 'hello'))['is_error'], isFalse);
+    final names = [
+      for (final command in await commandsOf(plain))
+        if (command is Map) command['name'],
+    ];
+    expect(names, isNotEmpty);
+    expect(names, isNot(contains('native-only')));
+  });
+
+  test(
+    'the desktop adapter passes the explicit preview mode through',
+    () async {
+      final agent = FixtureAgent('agy-main-1');
+      final runtime = FixtureRuntime(() => agent);
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: project, model: 'preview-model'),
+        runtime: runtime,
+        primarySessionPolicy: policy(),
+        ownership: ownership,
+        standalonePreview: true,
+      );
+      addTearDown(transport.close);
+
+      final result = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'u1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'hello'},
+          ],
+        },
+      });
+      expect((await result)['is_error'], isFalse);
+      expect(
+        (agent.request('initialize')['clientInfo'] as Map)['title'],
+        'Abyss',
+      );
+      expect(runtime.startCwds.single, workspace);
+    },
+  );
+}

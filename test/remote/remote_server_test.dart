@@ -476,8 +476,8 @@ printf '%s\n' "$line"
         'PATH': '/usr/bin:/bin',
         'HOME': home.path,
         'ANTHROPIC_MODEL': 'from-the-shell',
-        'BAOCODE_CLAUDE_PATH': fake.path,
-        'BAOCODE_CLAUDE_DATA_PATH': p.join(home.path, '.claude'),
+        RemoteEdition.claudePathVariable: fake.path,
+        RemoteEdition.claudeDataPathVariable: p.join(home.path, '.claude'),
       });
     });
     tearDown(() {
@@ -520,7 +520,7 @@ printf '%s\n' "$line"
       CliLocator.use({
         'PATH': '/nowhere',
         'HOME': home.path,
-        'BAOCODE_CLAUDE_PATH': p.join(home.path, 'not-there'),
+        RemoteEdition.claudePathVariable: p.join(home.path, 'not-there'),
       });
       await expectLater(
         client().locateClaude(),

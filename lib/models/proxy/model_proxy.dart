@@ -142,6 +142,25 @@ class ModelProxy {
     );
   }
 
+  final Map<String, ({String provider, String model})> _workerGrants = {};
+
+  /// A revocable capability for one host-approved, text-only worker model.
+  /// Never pass the proxy's general-purpose token to a worker.
+  Future<WorkerProxyGrant> workerEndpoint(String provider, String model) async {
+    final server = await (_server ??= _bind());
+    final key = _newToken();
+    _workerGrants[key] = (provider: provider, model: model);
+    return (
+      endpoint: (
+        baseUrl: modelProxyUrl(server.port, provider).toString(),
+        token: key,
+      ),
+      revoke: () {
+        _workerGrants.remove(key);
+      },
+    );
+  }
+
   Future<HttpServer> _bind() async {
     final sockets = _sockets = await WatchedServerSocket.bind(
       InternetAddress.loopbackIPv4,
@@ -163,6 +182,7 @@ class ModelProxy {
   Future<void> close() async {
     final server = await _server;
     _server = null;
+    _workerGrants.clear();
     await server?.close(force: true);
     await _sockets?.close();
     _sockets = null;
@@ -172,13 +192,53 @@ class ModelProxy {
 
   // --- A request -----------------------------------------------------------
 
-  bool _authorized(HttpRequest request) {
+  static String? _requestToken(HttpRequest request) {
     final bearer = request.headers.value(HttpHeaders.authorizationHeader);
     final given = switch (bearer) {
       final value? when value.startsWith('Bearer ') => value.substring(7),
       _ => request.headers.value('x-api-key'),
     };
-    return given != null && _same(given.trim(), token);
+    return given?.trim();
+  }
+
+  static bool _workerTextRequest(
+    Map<String, Object?> body, {
+    required String expectedModel,
+  }) {
+    if (body['model'] != expectedModel ||
+        (body['tools'] != null && body['tools'] is! List) ||
+        (body['tools'] as List?)?.isNotEmpty == true ||
+        body['tool_choice'] != null ||
+        body['mcp_servers'] != null ||
+        body['container'] != null ||
+        body['skills'] != null) {
+      return false;
+    }
+    bool text(Object? content, Set<String> kinds) =>
+        content is String ||
+        (content is List &&
+            content.every(
+              (block) => block is Map && kinds.contains(block['type']),
+            ));
+    final messages = body['messages'];
+    if (messages is! List ||
+        messages.isEmpty ||
+        !messages.every(
+          (message) =>
+              message is Map &&
+              switch (message['role']) {
+                'user' || 'system' => text(message['content'], const {'text'}),
+                'assistant' => text(message['content'], const {
+                  'text',
+                  'thinking',
+                  'redacted_thinking',
+                }),
+                _ => false,
+              },
+        )) {
+      return false;
+    }
+    return body['system'] == null || text(body['system'], const {'text'});
   }
 
   /// In time that does not say how much of it matched.
@@ -254,7 +314,9 @@ class ModelProxy {
     UsageMeter? meter;
     UsageLedger? ledger;
     try {
-      if (!_authorized(request)) {
+      final given = _requestToken(request);
+      final worker = given == null ? null : _workerGrants[given];
+      if (given == null || (worker == null && !_same(given, token))) {
         return await _fail(response, 401, 'Not this proxy\'s token');
       }
       final segments = request.uri.pathSegments;
@@ -282,6 +344,19 @@ class ModelProxy {
           'No such endpoint: ${request.uri.path}',
         );
       }
+      if (worker != null &&
+          (_workerGrants[given] != worker ||
+              providerId != worker.provider ||
+              !_workerTextRequest(
+                body,
+                expectedModel: modelRef(worker.provider, worker.model),
+              ))) {
+        return await _fail(
+          response,
+          403,
+          'Worker request exceeds its model grant',
+        );
+      }
       // A model of another upstream (a subagent's, `@<id>/<model>`): to
       // that one, by its own name.
       final ref = parseModelRef('${body['model'] ?? ''}');
@@ -293,6 +368,23 @@ class ModelProxy {
       // A model of an endpoint of its own (a relay's Claude at its Messages
       // API): spoken to there, its effort after its name as ever.
       final requested = parseSuffix(ref?.model ?? '${body['model'] ?? ''}');
+      if (worker != null) {
+        final exact = found.model(worker.model);
+        if (!found.enabled ||
+            !found.connected ||
+            exact == null ||
+            !exact.enabled ||
+            exact.missing ||
+            exact.kind.generatesImages ||
+            found.protocolOf(exact) == ProviderProtocol.agy ||
+            found.protocolOf(exact) == ProviderProtocol.antigravity) {
+          return await _fail(
+            response,
+            403,
+            'Worker model is no longer available',
+          );
+        }
+      }
       final provider = found.speakingFor(requested.modelName.trim());
       if (ref != null) {
         // Agent definitions send effort separately; the picker uses a suffix.

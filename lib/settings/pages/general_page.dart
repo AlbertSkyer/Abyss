@@ -554,15 +554,12 @@ class GeneralSettingsPage extends StatelessWidget {
                         context,
                         key: ClaudeCore.settingKey,
                         label: l10n.generalSettingsClaudeCore,
-                        description: AppEdition.isAbyss
-                            ? l10n.generalSettingsClaudeCoreAbyssDescription
-                            : l10n.generalSettingsClaudeCoreDescription,
+                        description: l10n.generalSettingsClaudeCoreDescription,
                         values: {
                           ClaudeCore.cli.name:
                               l10n.generalSettingsClaudeCoreCli,
-                          if (!AppEdition.isAbyss)
-                            ClaudeCore.builtin.name:
-                                l10n.generalSettingsClaudeCoreBuiltin,
+                          ClaudeCore.builtin.name:
+                              l10n.generalSettingsClaudeCoreBuiltin,
                         },
                         fallback: ClaudeCore.fallback.name,
                       ),

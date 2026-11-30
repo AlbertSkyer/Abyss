@@ -58,12 +58,15 @@ class RemoteScreenSessionBanner {
 /// screen/input permissions, single active session ownership, demand-driven
 /// backpressure (`maxInFlight = 1`), and dynamic rate/path adaptation.
 class ScreenHostService extends ChangeNotifier {
-  ScreenHostService({BaoScreenHost? host})
+  ScreenHostService({BaoScreenHost? host, this.allowClipboard = true})
     : _host = host,
       _ownsHost = host == null;
 
   BaoScreenHost? _host;
   final bool _ownsHost;
+
+  /// Whether remote clipboard read/write RPCs are permitted on this host.
+  final bool allowClipboard;
 
   bool _allowView = false;
   bool _allowControl = false;
@@ -223,6 +226,12 @@ class ScreenHostService extends ChangeNotifier {
 
   /// Reads desktop clipboard text for [LinkMethods.screenClipboardRead].
   Future<String> readClipboard() async {
+    if (!allowClipboard) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'Remote clipboard access is disabled',
+      );
+    }
     if (!_allowView) {
       throw const LinkRemoteException(
         'disabled',
@@ -238,6 +247,12 @@ class ScreenHostService extends ChangeNotifier {
   /// [LinkMethods.screenClipboardWrite]. Allowed only when [allowControl] is
   /// enabled.
   Future<bool> writeClipboard(String text, {bool paste = false}) async {
+    if (!allowClipboard) {
+      throw const LinkRemoteException(
+        LinkErrors.unsupported,
+        'Remote clipboard access is disabled',
+      );
+    }
     if (!allowControl) {
       throw const LinkRemoteException(
         'disabled',
@@ -248,10 +263,11 @@ class ScreenHostService extends ChangeNotifier {
     if (host == null) return false;
     final wrote = await host.writeClipboard(text);
     if (wrote && paste) {
-      final perms = _permissions ?? await refreshPermissions();
-      if (perms.input &&
-          allowControl &&
-          !(_activeSession?.localInputActive ?? false)) {
+      final session = _activeSession;
+      if (session != null &&
+          !session._closed &&
+          session.canControlNow &&
+          !session.localInputActive) {
         await host.injectInputEvent(
           const ShortcutEvent(shortcut: ScreenShortcut.paste),
         );
@@ -533,7 +549,9 @@ class _ActiveScreenSession {
     required List<ScreenDisplay> displays,
     required this.activeDisplay,
     required this.rateController,
-  }) : _displays = List<ScreenDisplay>.of(displays);
+  }) : _displays = List<ScreenDisplay>.of(displays) {
+    _lastCanControl = canControlNow;
+  }
 
   final ScreenHostService service;
   final BaoScreenHost host;
@@ -555,8 +573,13 @@ class _ActiveScreenSession {
   int _lastHeight = 0;
   bool _idrRequestedWhileIdle = false;
   bool _localInputActive = false;
+  bool _lastCanControl = false;
   bool _closed = false;
   Future<void>? _closing;
+
+  static const int _maxTrackedHeldKeys = 64;
+  final Map<ScreenPointerButton, int> _heldButtons = {};
+  final Map<int, int> _heldKeys = {};
 
   /// Recent frame sequence numbers mapped to local monotonic send timestamps
   /// (milliseconds) for RTT calculation from `FrameAckPacket`.
@@ -592,11 +615,20 @@ class _ActiveScreenSession {
   void _onLocalInputYieldChanged(bool active) {
     if (_closed || _localInputActive == active) return;
     _localInputActive = active;
+    if (active) {
+      unawaited(_releaseHeldInputs());
+    }
     sendStatus();
   }
 
   void onPermissionsOrPolicyChanged() {
     if (_closed) return;
+    final nowCanControl = canControlNow;
+    final revoked = _lastCanControl && !nowCanControl;
+    _lastCanControl = nowCanControl;
+    if (revoked) {
+      unawaited(_releaseHeldInputs());
+    }
     service._syncBanner(this);
     sendStatus();
   }
@@ -689,6 +721,7 @@ class _ActiveScreenSession {
           if (_localInputActive && !_isReleaseOnlyEvent(event)) {
             break;
           }
+          _trackHeldInput(event);
           unawaited(host.injectInput(event.toNativePayload()));
         }
       case StreamConfigPacket(:final config):
@@ -796,6 +829,7 @@ class _ActiveScreenSession {
       unawaited(incomingSub?.cancel());
       unawaited(pathsSub?.cancel());
       unawaited(localInputSub?.cancel());
+      await _releaseHeldInputs();
       unawaited(channel.close());
       try {
         await host.stopCapture();
@@ -805,6 +839,66 @@ class _ActiveScreenSession {
       service._onSessionClosed(this);
     }();
     return _closing = future;
+  }
+
+  void _trackHeldInput(ScreenInputEvent event) {
+    switch (event) {
+      case PointerButtonEvent(:final displayId, :final button, :final down):
+        if (down) {
+          _heldButtons[button] = displayId;
+        } else {
+          _heldButtons.remove(button);
+        }
+      case KeyCodeEvent(:final hidUsage, :final down, :final modifiers):
+        if (down) {
+          final existing = _heldKeys[hidUsage];
+          if (existing != null) {
+            _heldKeys[hidUsage] = existing | modifiers;
+          } else if (_heldKeys.length < _maxTrackedHeldKeys) {
+            _heldKeys[hidUsage] = modifiers;
+          }
+        } else {
+          _heldKeys.remove(hidUsage);
+        }
+      default:
+        break;
+    }
+  }
+
+  Future<void> _releaseHeldInputs() {
+    if (_heldButtons.isEmpty && _heldKeys.isEmpty) {
+      return Future<void>.value();
+    }
+    final buttons = Map<ScreenPointerButton, int>.of(_heldButtons);
+    final keys = Map<int, int>.of(_heldKeys);
+    _heldButtons.clear();
+    _heldKeys.clear();
+
+    final pending = <Future<void>>[
+      for (final MapEntry(key: button, value: displayId) in buttons.entries)
+        host
+            .injectInputEvent(
+              PointerButtonEvent(
+                displayId: displayId,
+                button: button,
+                down: false,
+                x: -1,
+                y: -1,
+              ),
+            )
+            .then((_) {}, onError: (Object _) {}),
+      for (final MapEntry(key: hidUsage, value: modifiers) in keys.entries)
+        host
+            .injectInputEvent(
+              KeyCodeEvent(
+                hidUsage: hidUsage,
+                down: false,
+                modifiers: modifiers,
+              ),
+            )
+            .then((_) {}, onError: (Object _) {}),
+    ];
+    return Future.wait(pending);
   }
 
   static bool _isReleaseOnlyEvent(ScreenInputEvent event) => switch (event) {

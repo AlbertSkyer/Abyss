@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:crypto/crypto.dart' as crypto;
 
+import '../edition.dart';
+
 /// How a server saved in the app signs in.
 enum SshAuth {
   /// As `ssh` would on its own: the agent, the default keys, those
@@ -126,10 +128,13 @@ class SshServer {
 
 /// The `Host` of [host] (as the app knows it) in [sshServersConfig]: a
 /// name ssh takes (letters, digits, dots and dashes) that no one types.
-String sshServerAlias(String host) {
+String sshServerAlias(
+  String host, {
+  String prefix = RemoteEdition.sshAliasPrefix,
+}) {
   final readable = host.replaceAll(RegExp(r'[^A-Za-z0-9.-]+'), '-');
   final hash = '${crypto.sha1.convert(utf8.encode(host))}'.substring(0, 8);
-  return 'baocode-$readable-$hash';
+  return '$prefix-$readable-$hash';
 }
 
 /// The ssh config of [servers], by the host the app knows each as: a `Host`
@@ -148,13 +153,16 @@ String sshServersConfig(
   List<String> includes = const [],
   bool windows = false,
   String? controlPath,
+  String edition = RemoteEdition.name,
+  String? aliasPrefix,
 }) {
+  final prefix = aliasPrefix ?? RemoteEdition.sshAliasPrefixFor(edition);
   final out = StringBuffer()
-    ..writeln('# Written by BaoCode for the servers saved in it: edits are')
+    ..writeln('# Written by $edition for the servers saved in it: edits are')
     ..writeln('# lost. Your own ~/.ssh/config is included at the end.')
     ..writeln();
   for (final MapEntry(key: host, value: server) in servers.entries) {
-    out.writeln('Host ${sshServerAlias(host)}');
+    out.writeln('Host ${sshServerAlias(host, prefix: prefix)}');
     out.writeln('  HostName ${server.hostName}');
     if (server.port case final port?) out.writeln('  Port $port');
     if (server.user case final user? when user.isNotEmpty) {
@@ -178,7 +186,7 @@ String sshServersConfig(
     }
     if (server.jump case final jump? when !_loops(host, servers)) {
       final through = servers.containsKey(jump)
-          ? [sshServerAlias(jump)]
+          ? [sshServerAlias(jump, prefix: prefix)]
           : _typed(jump);
       out.writeln(
         '  ProxyCommand ${_proxyCommand(ssh, configFile, through, windows)}',

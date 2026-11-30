@@ -23,6 +23,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../edition.dart';
 import '../platform/app_paths.dart';
 import 'shell_integration_injection.dart';
 import 'shell_integration_scripts.dart';
@@ -48,7 +49,9 @@ class ShellIntegrationFolder {
     if (folder == null || !folder.existsSync()) {
       final temp =
           _temp ?? Directory(Directory.systemTemp.resolveSymbolicLinksSync());
-      folder = _folder = temp.createTempSync('baocode-shell-integration-');
+      folder = _folder = temp.createTempSync(
+        '${RemoteEdition.tempPrefix}-shell-integration-',
+      );
     }
     writeShellIntegrationScripts(folder.path);
     return folder.path;

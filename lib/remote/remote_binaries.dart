@@ -8,9 +8,18 @@ import 'package:bao_remote/local.dart' show ClaudeEnvironment;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:path/path.dart' as p;
 
+import '../platform/app_edition.dart';
 import '../platform/data_dir.dart';
 import 'host_server_platform.dart'
     if (dart.library.ffi) 'host_server_platform_ffi.dart';
+
+const _remoteServerDirVariable = AppEdition.isAbyss
+    ? 'ABYSS_REMOTE_SERVER_DIR'
+    : 'BAOCODE_REMOTE_SERVER_DIR';
+const _remoteBuildFolder = AppEdition.isAbyss ? 'remote-abyss' : 'remote';
+const _serverBinaryPrefix = AppEdition.isAbyss
+    ? 'abyss-server'
+    : 'baocode-server';
 
 /// The server builds in [directory] (tool/build_remote_server.dart writes
 /// them): `baocode-server-<platform>` (`linux-x64`, `darwin-arm64`, …), and
@@ -45,7 +54,7 @@ class DirectoryServerBinaries implements RemoteServerBinaries {
   @override
   final String version;
 
-  static String fileName(String platform) => 'baocode-server-$platform';
+  static String fileName(String platform) => '$_serverBinaryPrefix-$platform';
 
   /// Those there are builds for.
   static const platforms = [
@@ -107,7 +116,8 @@ class DownloadedServerBinaries implements GzippedRemoteServerBinaries {
   }) : _client = client ?? HttpClient.new;
 
   /// What [directory]'s `servers.json` names; null when it has none, or
-  /// one not for its `VERSION`.
+  /// one not for its `VERSION`, or in Abyss when any URL targets
+  /// `dl.baocode.dev`.
   static DownloadedServerBinaries? at(
     String directory, {
     required String cacheDir,
@@ -120,22 +130,30 @@ class DownloadedServerBinaries implements GzippedRemoteServerBinaries {
       final json = jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
       if (json['version'] != version) return null;
       final files = json['files'] as Map<String, Object?>;
+      final downloads = <String, ServerDownload>{};
+      for (final MapEntry(:key, :value) in files.entries) {
+        if (value case {
+          'url': final String url,
+          'size': final int size,
+          'sha256': final String sha256,
+        }) {
+          final uri = Uri.parse(url);
+          if (AppEdition.isAbyss &&
+              uri.host.toLowerCase() == 'dl.baocode.dev') {
+            return null;
+          }
+          // An architecture alone: Linux, as the first builds were.
+          downloads[key.contains('-') ? key : 'linux-$key'] = ServerDownload(
+            url: uri,
+            size: size,
+            sha256: sha256.toLowerCase(),
+          );
+        }
+      }
+      if (downloads.isEmpty) return null;
       return DownloadedServerBinaries(
         version,
-        {
-          for (final MapEntry(:key, :value) in files.entries)
-            if (value case {
-              'url': final String url,
-              'size': final int size,
-              'sha256': final String sha256,
-            })
-              // An architecture alone: Linux, as the first builds were.
-              key.contains('-') ? key : 'linux-$key': ServerDownload(
-                url: Uri.parse(url),
-                size: size,
-                sha256: sha256.toLowerCase(),
-              ),
-        },
+        downloads,
         cacheDir: cacheDir,
         client: client,
       );
@@ -185,7 +203,9 @@ class DownloadedServerBinaries implements GzippedRemoteServerBinaries {
   }
 
   Future<List<int>> _fetch(String platform, ServerDownload download) async {
-    final file = File(p.join(cacheDir, version, 'baocode-server-$platform.gz'));
+    final file = File(
+      p.join(cacheDir, version, '$_serverBinaryPrefix-$platform.gz'),
+    );
     final name = SshLauncher.describe(platform);
     if (await file.exists()) {
       final kept = await file.readAsBytes();
@@ -197,15 +217,15 @@ class DownloadedServerBinaries implements GzippedRemoteServerBinaries {
     } on Object catch (error) {
       throw SshConnectException(
         SshFailure.server,
-        'The BaoCode server for $name could not be downloaded',
+        'The ${AppEdition.name} server for $name could not be downloaded',
         detail: '${download.url}: $error',
       );
     }
     if (!await download.matchesAsync(bytes)) {
       throw SshConnectException(
         SshFailure.server,
-        'The BaoCode server downloaded for $name is not the one this '
-        'app was built with',
+        'The ${AppEdition.name} server downloaded for $name is not the one '
+        'this app was built with',
         detail: '${download.url}',
       );
     }
@@ -275,14 +295,14 @@ RemoteServerBinaries? bundledServerBinaries({
   current ??= Directory.current.path;
   final exeDir = p.dirname(executable);
   final directories = [
-    ?environment['BAOCODE_REMOTE_SERVER_DIR'],
+    ?environment[_remoteServerDirVariable],
     if (Platform.isMacOS) p.join(p.dirname(exeDir), 'Resources', 'remote'),
     p.join(exeDir, 'remote'),
     p.join(exeDir, 'data', 'remote'),
-    p.join(current, 'build', 'remote'),
+    p.join(current, 'build', _remoteBuildFolder),
     // A debug build's executable is under the checkout's build/.
     for (var dir = exeDir, i = 0; i < 10; dir = p.dirname(dir), i++)
-      if (p.basename(dir) == 'build') p.join(dir, 'remote'),
+      if (p.basename(dir) == 'build') p.join(dir, _remoteBuildFolder),
   ];
   for (final (i, directory) in directories.indexed) {
     if (DirectoryServerBinaries.at(directory) case final found?) return found;
@@ -345,7 +365,8 @@ class SourceServerBinaries implements RemoteServerBinaries {
     final dart = _findDart(environment);
     if (dart == null) return null;
     final hash = await _hashSourcesAside(root);
-    return SourceServerBinaries._(root, 'dev-$hash', dart, environment);
+    final version = AppEdition.isAbyss ? 'abyss-dev-$hash' : 'dev-$hash';
+    return SourceServerBinaries._(root, version, dart, environment);
   }
 
   static const _source = 'packages/bao_remote/bin/baocode_server.dart';
@@ -376,14 +397,15 @@ class SourceServerBinaries implements RemoteServerBinaries {
     if (os != 'linux' && platform != host) {
       throw SshConnectException(
         SshFailure.server,
-        'The BaoCode server for $name can only be built on '
+        'The ${AppEdition.name} server for $name can only be built on '
         '${os == 'darwin' ? 'a Mac' : 'Windows'} of that architecture: run '
-        'tool/build_remote_server.dart there (--only $platform), and give '
-        'its build to this one with --from',
+        'tool/build_remote_server.dart'
+        '${AppEdition.isAbyss ? ' --abyss' : ''} there (--only $platform), '
+        'and give its build to this one with --from',
       );
     }
     final out = File(
-      p.join(root, 'build', 'remote', 'dev', '$version-$platform'),
+      p.join(root, 'build', _remoteBuildFolder, 'dev', '$version-$platform'),
     );
     if (!await out.exists()) {
       await out.parent.create(recursive: true);
@@ -397,6 +419,7 @@ class SourceServerBinaries implements RemoteServerBinaries {
           '--target-arch',
           arch,
           '-Dbaocode.version=$version',
+          if (AppEdition.isAbyss) '-DAPP_EDITION=Abyss',
           '-o',
           out.path,
           _source,
@@ -408,7 +431,7 @@ class SourceServerBinaries implements RemoteServerBinaries {
         _built.remove(platform);
         throw SshConnectException(
           SshFailure.server,
-          'The BaoCode server could not be built for $name',
+          'The ${AppEdition.name} server could not be built for $name',
           detail: '${result.stdout}\n${result.stderr}'.trim(),
         );
       }

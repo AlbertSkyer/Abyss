@@ -10,6 +10,8 @@ import '../claude/claude_environment.dart';
 import '../claude/claude_sessions.dart';
 import '../claude/claude_settings_file.dart';
 import '../claude/claude_release.dart';
+import '../claude/claude_unavailable.dart';
+import '../edition.dart';
 import '../files/browse.dart';
 import '../files/ide_file.dart';
 import '../files/local_files.dart';
@@ -50,15 +52,19 @@ class RemoteServer {
     required this.dataDir,
     String? agyRoot,
     this.version = '',
+    this.edition = RemoteEdition.name,
+    String? claudeConfigDir,
     String? cliExecutable,
     void Function(String message)? log,
   }) : agyRoot = agyRoot ?? p.join(dataDir, 'antigravity'),
+       _explicitClaudeConfigDir = claudeConfigDir,
        _log = log ?? ((_) {}) {
     _streams = ServerStreams(peer);
     _cli = ServerCli(
       peer,
       directory: p.join(dataDir, 'remote-cli'),
       executable: cliExecutable,
+      edition: edition,
     );
     ServerReview(peer, checkpoints: p.join(dataDir, 'checkpoints'));
     _pty = ServerPty(
@@ -66,6 +72,7 @@ class RemoteServer {
       log: _log,
       claudeDirectory: () => _claude.commandDirectory(),
       cli: _cli,
+      edition: edition,
     );
     _tcp = ServerTcp(peer);
     _lsp = ServerLsp(
@@ -76,22 +83,31 @@ class RemoteServer {
     _claude = ServerClaude(
       peer,
       _streams,
-      managed: ManagedClaude(p.join(dataDir, 'claude')),
+      managed: ManagedClaude(
+        p.join(dataDir, isAbyss ? 'claude-runtime' : 'claude'),
+      ),
       platform: ClaudeRelease.platformOf(currentPlatform()),
+      pathVariable: _claudePathVariable,
     );
-    _agy = ServerAgy(
-      peer,
-      _streams,
-      managed: ManagedAgy(this.agyRoot),
-      platform: currentPlatform(),
-    );
+    if (RemoteEdition.isAbyss || isAbyss) {
+      _agy = null;
+      _registerDisabledAgy();
+    } else {
+      _agy = ServerAgy(
+        peer,
+        _streams,
+        managed: ManagedAgy(this.agyRoot),
+        platform: currentPlatform(),
+      );
+    }
     _register();
     unawaited(peer.done.then((_) => shutdown()));
   }
 
   final RpcPeer peer;
 
-  /// Where the server keeps its state: `~/.baocode-server/data`.
+  /// Where the server keeps its state: `~/.baocode-server/data` or
+  /// `~/.abyss-server/data`.
   final String dataDir;
 
   /// Where `ManagedAgy` keeps its binaries and `--gemini-dir` home.
@@ -99,6 +115,10 @@ class RemoteServer {
 
   /// The build of the server, said in [RemoteHello.version].
   final String version;
+
+  /// The server's edition (`BaoCode` or `Abyss`).
+  final String edition;
+  final String? _explicitClaudeConfigDir;
   final void Function(String message) _log;
   late final ServerStreams _streams;
   late final ServerCli _cli;
@@ -106,8 +126,18 @@ class RemoteServer {
   late final ServerTcp _tcp;
   late final ServerLsp _lsp;
   late final ServerClaude _claude;
-  late final ServerAgy _agy;
-  late final ServerSkills _skills = ServerSkills();
+  late final ServerAgy? _agy;
+  late final ServerSkills _skills = ServerSkills(
+    configDir: _resolveClaudeConfigDir,
+    tempPrefix: '$_tempPrefix-skills-',
+  );
+
+  bool get isAbyss => edition == 'Abyss';
+  String get _claudeDataPathVariable =>
+      RemoteEdition.claudeDataPathVariableFor(edition);
+  String get _claudePathVariable =>
+      RemoteEdition.claudePathVariableFor(edition);
+  String get _tempPrefix => RemoteEdition.tempPrefixFor(edition);
   final Map<String, LocalFiles> _files = {};
   final Map<int, _ServerProcess> _processes = {};
   ResumableChannel? _channel;
@@ -131,9 +161,32 @@ class RemoteServer {
     }
   }
 
+  void _registerDisabledAgy() {
+    Future<Never> disabled(Object? _, RpcCall _) async => throw const ClaudeUnavailable(
+      'Antigravity ACP is not available in Abyss',
+    );
+    final handlers = peer.handlers;
+    for (final method in const [
+      RemoteProtocol.agyVersion,
+      RemoteProtocol.agyLatestVersion,
+      RemoteProtocol.agyModels,
+      RemoteProtocol.agyInstall,
+      RemoteProtocol.agyUpload,
+      RemoteProtocol.agySignIn,
+      RemoteProtocol.agyAuthCode,
+      RemoteProtocol.agySignOut,
+      RemoteProtocol.agyDeleteSession,
+      RemoteProtocol.agySwarmSnapshot,
+      RemoteProtocol.agySwarmTranscript,
+    ]) {
+      handlers[method] = disabled;
+    }
+  }
+
   void _register() {
     final handlers = peer.handlers;
-    handlers[RemoteProtocol.initialize] = (_, _) => hello().toJson();
+    handlers[RemoteProtocol.initialize] = (_, _) async =>
+        (await hello()).toJson();
     handlers[RemoteProtocol.shutdown] = (_, _) async {
       // Answered first, then gone.
       Timer.run(() => unawaited(shutdown()));
@@ -375,6 +428,11 @@ class RemoteServer {
       final args = paramsOf(params);
       final cwd = args['cwd'] as String;
       if (args['core'] == 'builtin') {
+        if (RemoteEdition.isAbyss || isAbyss) {
+          throw const ClaudeUnavailable(
+            'Built-in agent core is not available in Abyss',
+          );
+        }
         if (!Directory(cwd).existsSync()) {
           throw IdeFileNotFoundException(cwd);
         }
@@ -391,8 +449,13 @@ class RemoteServer {
         );
       }
       if (args['core'] == 'agy') {
+        if (RemoteEdition.isAbyss || isAbyss) {
+          throw const ClaudeUnavailable(
+            'Antigravity ACP is not available in Abyss',
+          );
+        }
         return _track(
-          await _agy.startAgy(
+          await _agy!.startAgy(
             cwd: cwd,
             arguments: (args['arguments'] as List).cast<String>(),
             settings: (args['settings'] as Map?)?.cast<String, Object?>(),
@@ -414,8 +477,21 @@ class RemoteServer {
         for (final name in (args['cleared'] as List? ?? const []))
           name as String: '',
         ...?(args['environment'] as Map?)?.cast<String, String>(),
-        ...ClaudeEnvironment.stateDirectory(cli.environment),
+        if (!isAbyss) ...ClaudeEnvironment.stateDirectory(cli.environment),
       };
+      if (isAbyss) {
+        final isolatedConfigDir = await _resolveClaudeConfigDir();
+        // Strip foreign edition data-path variables (e.g. BAOCODE_CLAUDE_DATA_PATH)
+        // and pin CLAUDE_CONFIG_DIR + ABYSS_CLAUDE_DATA_PATH after merging
+        // args['environment'] so ordinary launch args cannot override isolation.
+        environment.removeWhere((key, _) {
+          final upper = key.toUpperCase();
+          return upper == 'CLAUDE_CONFIG_DIR' ||
+              upper.endsWith('_CLAUDE_DATA_PATH');
+        });
+        environment['CLAUDE_CONFIG_DIR'] = isolatedConfigDir;
+        environment[_claudeDataPathVariable] = isolatedConfigDir;
+      }
       final arguments = ServerClaude.argumentsFor(
         (args['arguments'] as List).cast<String>(),
         root: ServerClaude.runsAsRoot,
@@ -451,11 +527,12 @@ class RemoteServer {
       return _track(process);
     };
     handlers[RemoteProtocol.claudeProjects] = (_, _) async => [
-      for (final project in await _sessions.projects()) project.toJson(),
+      for (final project in await (await _sessionsFor()).projects())
+        project.toJson(),
     ];
     handlers[RemoteProtocol.claudeRead] = (params, _) async {
       final args = paramsOf(params);
-      final path = args['path'] as String;
+      final path = await _validateClaudeReadPath(args['path'] as String);
       // Whole, as to a client before pages.
       if (args['turns'] case final int turns) {
         final page = await ClaudeSessions.readPage(
@@ -468,28 +545,38 @@ class RemoteServer {
       }
       return ClaudeSessions.read(path);
     };
-    handlers[RemoteProtocol.claudeGoal] = (params, _) =>
-        _sessions.goal(paramsOf(params)['id'] as String);
+    handlers[RemoteProtocol.claudeGoal] = (params, _) async {
+      final args = paramsOf(params);
+      return (await _sessionsFor()).goal(
+        args['id'] as String,
+        projectPath: args['projectPath'] as String?,
+      );
+    };
     handlers[RemoteProtocol.claudeDelete] = (params, _) async {
-      final id = paramsOf(params)['id'] as String;
-      if (RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$').hasMatch(id)) {
-        final configDir = await ClaudeEnvironment.configDir();
+      final args = paramsOf(params);
+      final id = args['id'] as String;
+      final projectPath = args['projectPath'] as String?;
+      if (!RemoteEdition.isAbyss &&
+          !isAbyss &&
+          RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$').hasMatch(id)) {
+        final configDir = await _resolveClaudeConfigDir();
         await AgyTransportCore.forget(
           id,
           configDir,
-          runtime: _agy.defaultRuntime,
+          runtime: _agy!.defaultRuntime,
         );
       }
-      await _sessions.delete(id);
+      await (await _sessionsFor()).delete(id, projectPath: projectPath);
       return null;
     };
-    handlers[RemoteProtocol.claudeFork] = (params, _) {
+    handlers[RemoteProtocol.claudeFork] = (params, _) async {
       final args = paramsOf(params);
-      return _sessions.fork(
+      return (await _sessionsFor()).fork(
         args['id'] as String,
         args['into'] as String,
         before: args['before'] as String?,
         title: args['title'] as String?,
+        projectPath: args['projectPath'] as String?,
       );
     };
     handlers[RemoteProtocol.claudeUsageOffBy] = (_, _) async {
@@ -501,8 +588,62 @@ class RemoteServer {
         _skills.stage(paramsOf(params));
   }
 
-  ClaudeSessions get _sessions =>
-      ClaudeSessions(cacheFile: p.join(dataDir, 'claude-sessions.json'));
+  Future<String> _resolveClaudeConfigDir() async {
+    final explicit = _explicitClaudeConfigDir;
+    if (explicit != null && explicit.isNotEmpty) return explicit;
+    if (isAbyss) {
+      final env = await ClaudeEnvironment.of();
+      final override = env[_claudeDataPathVariable]?.trim();
+      if (override != null && override.isNotEmpty) return override;
+      return p.join(dataDir, 'claude');
+    }
+    return ClaudeEnvironment.configDir();
+  }
+
+  Future<ClaudeSessions> _sessionsFor() async => ClaudeSessions(
+    cacheFile: p.join(dataDir, 'claude-sessions.json'),
+    configDir: await _resolveClaudeConfigDir(),
+  );
+
+  /// Validates that [rawPath] is a regular `.jsonl` file strictly within
+  /// `<configDir>/projects/` after canonicalizing symlinks/junctions.
+  Future<String> _validateClaudeReadPath(String rawPath) async {
+    if (rawPath.isEmpty) {
+      throw IdeFileAccessDeniedException(rawPath);
+    }
+    final linkType = FileSystemEntity.typeSync(rawPath, followLinks: false);
+    if (linkType == FileSystemEntityType.notFound) {
+      throw IdeFileNotFoundException(rawPath);
+    }
+    if (linkType != FileSystemEntityType.file) {
+      throw IdeFileAccessDeniedException(rawPath);
+    }
+    final configDir = await _resolveClaudeConfigDir();
+    final projectsDir = Directory(p.join(configDir, 'projects'));
+    if (!projectsDir.existsSync()) {
+      throw IdeFileAccessDeniedException(rawPath);
+    }
+    final String resolvedProjects;
+    final String resolvedFile;
+    try {
+      resolvedProjects = projectsDir.resolveSymbolicLinksSync();
+      resolvedFile = File(rawPath).resolveSymbolicLinksSync();
+    } on FileSystemException {
+      throw IdeFileAccessDeniedException(rawPath);
+    }
+    if (!resolvedFile.endsWith('.jsonl')) {
+      throw IdeFileAccessDeniedException(rawPath);
+    }
+    if (p.equals(resolvedProjects, resolvedFile) ||
+        !p.isWithin(resolvedProjects, resolvedFile)) {
+      throw IdeFileAccessDeniedException(rawPath);
+    }
+    if (FileSystemEntity.typeSync(resolvedFile, followLinks: false) !=
+        FileSystemEntityType.file) {
+      throw IdeFileAccessDeniedException(rawPath);
+    }
+    return resolvedFile;
+  }
 
   LocalFiles _filesOf(Map<String, Object?> args) {
     final root = args['root'] as String;
@@ -543,13 +684,15 @@ class RemoteServer {
     return {'id': id, 'pid': process.pid};
   }
 
-  RemoteHello hello() => RemoteHello(
+  Future<RemoteHello> hello() async => RemoteHello(
     protocol: RemoteProtocol.version,
     version: version,
     platform: currentPlatform(),
     pid: pid,
     home: AppPaths.home(Platform.environment),
     dataDir: dataDir,
+    edition: edition,
+    claudeConfigDir: await _resolveClaudeConfigDir(),
   );
 
   /// This machine, as mason names it.
@@ -566,7 +709,7 @@ class RemoteServer {
       _streams.closeAll(),
       _tcp.closeAll(),
       _lsp.cancelAll(),
-      _agy.stopAll(),
+      if (_agy case final agy?) agy.stopAll(),
       _cli.close(),
       _skills.dispose(),
     ]);

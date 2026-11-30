@@ -4,6 +4,8 @@ import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
+import '../edition.dart';
+
 /// Flag settings that hold a key, written for `--settings` to a file only
 /// the user reads: in a folder of this run made like mkdtemp (a new name,
 /// 0700; the user's own temp folder on Windows), one file a launch,
@@ -22,7 +24,7 @@ abstract final class ClaudeSettingsFile {
     if (folder == null || !folder.existsSync()) {
       final temp =
           parent ?? Directory(Directory.systemTemp.resolveSymbolicLinksSync());
-      folder = _folder = temp.createTempSync('baocode-settings-');
+      folder = _folder = temp.createTempSync('${RemoteEdition.tempPrefix}-settings-');
     }
     return folder;
   }

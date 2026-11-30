@@ -268,25 +268,64 @@ bool WinInputInjector::InjectShortcut(uint8_t shortcut_id) {
   }
 }
 
-void WinInputInjector::ReleaseHeldButtons() {
+void WinInputInjector::TrackKeyState(uint16_t vk, bool extended, bool down) {
+  if (vk == 0) return;
+  auto it = std::find_if(
+      held_keys_.begin(), held_keys_.end(),
+      [vk, extended](const HeldKey& key) {
+        return key.vk == vk && key.extended == extended;
+      });
+  if (down) {
+    if (it == held_keys_.end() && held_keys_.size() < kMaxHeldKeys) {
+      held_keys_.push_back({vk, extended});
+    }
+  } else if (it != held_keys_.end()) {
+    held_keys_.erase(it);
+  }
+}
+
+void WinInputInjector::ReleaseHeldInputs() {
   const uint8_t mask = held_buttons_mask_;
-  if (mask == 0) return;
   held_buttons_mask_ = 0;
 
-  INPUT inputs[3] = {};
-  UINT count = 0;
-  auto push_up = [&](DWORD flag) {
-    INPUT& in = inputs[count++];
+  std::vector<HeldKey> keys;
+  keys.swap(held_keys_);
+
+  if (mask == 0 && keys.empty()) return;
+
+  std::vector<INPUT> inputs;
+  inputs.reserve(3 + keys.size());
+
+  auto push_mouse_up = [&](DWORD flag) {
+    INPUT in = {};
     in.type = INPUT_MOUSE;
     in.mi.dwFlags = flag;
     in.mi.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
+    inputs.push_back(in);
   };
-  if (mask & 0x01) push_up(MOUSEEVENTF_LEFTUP);
-  if (mask & 0x02) push_up(MOUSEEVENTF_RIGHTUP);
-  if (mask & 0x04) push_up(MOUSEEVENTF_MIDDLEUP);
-  if (count > 0) {
-    SendInput(count, inputs, sizeof(INPUT));
+  if (mask & 0x01) push_mouse_up(MOUSEEVENTF_LEFTUP);
+  if (mask & 0x02) push_mouse_up(MOUSEEVENTF_RIGHTUP);
+  if (mask & 0x04) push_mouse_up(MOUSEEVENTF_MIDDLEUP);
+
+  for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
+    if (it->vk == 0) continue;
+    INPUT in = {};
+    in.type = INPUT_KEYBOARD;
+    in.ki.wVk = it->vk;
+    in.ki.wScan = static_cast<WORD>(MapVirtualKeyW(it->vk, MAPVK_VK_TO_VSC));
+    in.ki.dwFlags =
+        KEYEVENTF_KEYUP | (it->extended ? KEYEVENTF_EXTENDEDKEY : 0);
+    in.ki.dwExtraInfo = static_cast<ULONG_PTR>(kBaoInjectExtraInfo);
+    inputs.push_back(in);
   }
+
+  if (!inputs.empty()) {
+    SendInput(static_cast<UINT>(inputs.size()), inputs.data(), sizeof(INPUT));
+  }
+}
+
+void WinInputInjector::ReleaseHeldButtons() {
+  ReleaseHeldInputs();
 }
 
 bool WinInputInjector::Inject(const uint8_t* payload,
@@ -297,7 +336,7 @@ bool WinInputInjector::Inject(const uint8_t* payload,
   const uint8_t kind = payload[0];
 
   if (local_yielding) {
-    ReleaseHeldButtons();
+    ReleaseHeldInputs();
     // While yielding to the local user, suppress all active pointer/keyboard
     // input. Only allow key-up events through so held remote keys never stick.
     const bool is_key_up = (kind == 5 && length >= 7 && payload[5] == 0);
@@ -432,21 +471,29 @@ bool WinInputInjector::Inject(const uint8_t* payload,
       const VkMapping map = HidUsageToVk(hid);
       if (map.vk == 0) return false;
 
+      auto send_tracked = [this](uint16_t vk, bool ext, bool is_down) -> bool {
+        const bool ok = SendKeyEvent(vk, ext, is_down);
+        if (ok) {
+          TrackKeyState(vk, ext, is_down);
+        }
+        return ok;
+      };
+
       const bool is_mod_key = (hid >= 0xE0 && hid <= 0xE7);
       if (down && modifiers != 0 && !is_mod_key) {
-        if (modifiers & 0x01) SendKeyEvent(VK_LCONTROL, false, true);
-        if (modifiers & 0x02) SendKeyEvent(VK_LSHIFT, false, true);
-        if (modifiers & 0x04) SendKeyEvent(VK_LMENU, false, true);
-        if (modifiers & 0x08) SendKeyEvent(VK_LWIN, true, true);
+        if (modifiers & 0x01) send_tracked(VK_LCONTROL, false, true);
+        if (modifiers & 0x02) send_tracked(VK_LSHIFT, false, true);
+        if (modifiers & 0x04) send_tracked(VK_LMENU, false, true);
+        if (modifiers & 0x08) send_tracked(VK_LWIN, true, true);
       }
 
-      const bool ok = SendKeyEvent(map.vk, map.extended, down);
+      const bool ok = send_tracked(map.vk, map.extended, down);
 
       if (!down && modifiers != 0 && !is_mod_key) {
-        if (modifiers & 0x08) SendKeyEvent(VK_LWIN, true, false);
-        if (modifiers & 0x04) SendKeyEvent(VK_LMENU, false, false);
-        if (modifiers & 0x02) SendKeyEvent(VK_LSHIFT, false, false);
-        if (modifiers & 0x01) SendKeyEvent(VK_LCONTROL, false, false);
+        if (modifiers & 0x08) send_tracked(VK_LWIN, true, false);
+        if (modifiers & 0x04) send_tracked(VK_LMENU, false, false);
+        if (modifiers & 0x02) send_tracked(VK_LSHIFT, false, false);
+        if (modifiers & 0x01) send_tracked(VK_LCONTROL, false, false);
       }
       return ok;
     }

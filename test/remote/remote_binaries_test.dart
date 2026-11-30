@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/client.dart';
+import 'package:baocode/platform/app_edition.dart';
 import 'package:baocode/remote/remote_binaries.dart';
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:flutter_test/flutter_test.dart';
@@ -47,6 +48,11 @@ void main() {
   });
 
   final build = utf8.encode('the x64 server');
+  final envVar = AppEdition.isAbyss
+      ? 'ABYSS_REMOTE_SERVER_DIR'
+      : 'BAOCODE_REMOTE_SERVER_DIR';
+  final buildFolder = AppEdition.isAbyss ? 'remote-abyss' : 'remote';
+  final binaryPrefix = AppEdition.isAbyss ? 'abyss-server' : 'baocode-server';
 
   /// What tool/build_remote_server.dart leaves in an installer: VERSION
   /// and servers.json, the Linux x64 build served gzipped ([gz] in its
@@ -55,9 +61,10 @@ void main() {
     String version = '1.0.0.1-abc',
     List<int>? gz,
     String key = 'linux-x64',
+    String? urlOverride,
   }) {
     final bytes = gzip.encode(build);
-    served['/remote/$version/baocode-server-linux-x64.gz'] = gz ?? bytes;
+    served['/remote/$version/$binaryPrefix-linux-x64.gz'] = gz ?? bytes;
     File(p.join(remote, 'VERSION')).writeAsStringSync('$version\n');
     File(p.join(remote, 'servers.json')).writeAsStringSync(
       jsonEncode({
@@ -65,8 +72,9 @@ void main() {
         'files': {
           key: {
             'url':
+                urlOverride ??
                 'http://127.0.0.1:${server.port}/remote/$version/'
-                'baocode-server-linux-x64.gz',
+                    '$binaryPrefix-linux-x64.gz',
             'size': bytes.length,
             'sha256': '${crypto.sha256.convert(bytes)}',
           },
@@ -76,16 +84,16 @@ void main() {
   }
 
   RemoteServerBinaries? found() => bundledServerBinaries(
-    environment: {'BAOCODE_REMOTE_SERVER_DIR': remote},
-    executable: p.join(temp.path, 'app', 'baocode'),
+    environment: {envVar: remote},
+    executable: p.join(temp.path, 'app', AppEdition.dataFolder),
     current: temp.path,
     cacheDir: cache,
   );
 
   test('the builds in the folder, when they are there', () async {
     installer();
-    File(p.join(remote, 'baocode-server-linux-x64')).writeAsStringSync('raw');
-    File(p.join(remote, 'baocode-server-linux-riscv64'))
+    File(p.join(remote, '$binaryPrefix-linux-x64')).writeAsStringSync('raw');
+    File(p.join(remote, '$binaryPrefix-linux-riscv64'))
         .writeAsStringSync('riscv');
     final binaries = found();
     expect(binaries, isA<DirectoryServerBinaries>());
@@ -106,7 +114,7 @@ void main() {
       expect(await binaries.read('linux-x64'), build);
       expect(requested, hasLength(1));
       expect(
-        File(p.join(cache, '1.0.0.1-abc', 'baocode-server-linux-x64.gz'))
+        File(p.join(cache, '1.0.0.1-abc', '$binaryPrefix-linux-x64.gz'))
             .existsSync(),
         isTrue,
       );
@@ -123,9 +131,9 @@ void main() {
   test('the same builds at hand, not downloaded', () async {
     installer();
     // The checkout the installer's app was built in.
-    final checkout = Directory(p.join(temp.path, 'build', 'remote'))
+    final checkout = Directory(p.join(temp.path, 'build', buildFolder))
       ..createSync(recursive: true);
-    File(p.join(checkout.path, 'baocode-server-linux-x64'))
+    File(p.join(checkout.path, '$binaryPrefix-linux-x64'))
         .writeAsStringSync('built');
     File(p.join(checkout.path, 'VERSION')).writeAsStringSync('1.0.0.1-abc\n');
     final binaries = found();
@@ -168,13 +176,13 @@ void main() {
     installer();
     final binaries = found()!;
     final saved = served.remove(
-      '/remote/1.0.0.1-abc/baocode-server-linux-x64.gz',
+      '/remote/1.0.0.1-abc/$binaryPrefix-linux-x64.gz',
     )!;
     await expectLater(
       binaries.read('linux-x64'),
       throwsA(isA<SshConnectException>()),
     );
-    served['/remote/1.0.0.1-abc/baocode-server-linux-x64.gz'] = saved;
+    served['/remote/1.0.0.1-abc/$binaryPrefix-linux-x64.gz'] = saved;
     expect(await binaries.read('linux-x64'), build);
   });
 
@@ -196,12 +204,34 @@ void main() {
 
   test('the macOS builds in the folder', () async {
     installer();
-    File(p.join(remote, 'baocode-server-darwin-arm64'))
-        .writeAsStringSync('mac');
+    File(p.join(remote, '$binaryPrefix-darwin-arm64')).writeAsStringSync('mac');
     final binaries = found()!;
     expect(binaries, isA<DirectoryServerBinaries>());
     expect(utf8.decode((await binaries.read('darwin-arm64'))!), 'mac');
     expect(await binaries.read('linux-x64'), isNull);
+  });
+
+  test('Abyss ignores BAOCODE_REMOTE_SERVER_DIR and rejects dl.baocode.dev', () {
+    installer(
+      urlOverride:
+          'https://dl.baocode.dev/releases/remote/1.0.0.1-abc/baocode-server-linux-x64.gz',
+    );
+    final downloaded = DownloadedServerBinaries.at(remote, cacheDir: cache);
+    if (AppEdition.isAbyss) {
+      expect(downloaded, isNull);
+      File(p.join(remote, 'abyss-server-linux-x64')).writeAsStringSync('raw');
+      expect(
+        bundledServerBinaries(
+          environment: {'BAOCODE_REMOTE_SERVER_DIR': remote},
+          executable: p.join(temp.path, 'app', 'abyss'),
+          current: temp.path,
+          cacheDir: cache,
+        ),
+        isNull,
+      );
+    } else {
+      expect(downloaded, isNotNull);
+    }
   });
 
   test('not a servers.json of another build', () {

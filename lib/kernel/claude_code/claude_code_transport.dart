@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../models/launch_environment.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
+import 'claude_core_setting.dart';
 
 export 'package:bao_remote/claude.dart'
     show ClaudeFolderGone, ClaudeNoModel, ClaudeUnavailable;
@@ -27,6 +28,12 @@ abstract interface class ClaudeCodeTransport {
   Future<void> get exited;
 }
 
+/// An isolated transport whose host, rather than the model runtime, owns
+/// the execution of team members.
+abstract interface class StopsHostedTeamWorkers {
+  bool stopWorker(String taskId);
+}
+
 /// The message a transport ends with: the process is gone.
 abstract final class ClaudeExit {
   static const type = 'transport_exit';
@@ -49,6 +56,7 @@ class ClaudeLaunch {
   const ClaudeLaunch({
     required this.cwd,
     this.resume,
+    this.newSessionId,
     this.model,
     this.permissionMode,
     this.effort,
@@ -58,6 +66,7 @@ class ClaudeLaunch {
     this.attribution = CommitAttribution.agent,
     this.persist = true,
     this.env,
+    this.core,
     this.builtinCore = false,
     this.agy = false,
     this.settingsPath,
@@ -141,6 +150,9 @@ class ClaudeLaunch {
 
   /// The session id to continue.
   final String? resume;
+
+  /// A host-reserved UUID for a new, persistent external CLI session only.
+  final String? newSessionId;
   final String? model;
 
   /// The models it may be switched to (`set_model`) without Claude Code
@@ -185,6 +197,10 @@ class ClaudeLaunch {
   /// [launchEnvironment]), as the flag settings' `env`, over the user's
   /// own; null for Claude Code as the user set it up.
   final Map<String, String>? env;
+
+  /// Explicit local execution core for this session (`cli` or `builtin`); null
+  /// falls back to [ClaudeCore.current].
+  final ClaudeCore? core;
 
   /// Whether it runs on BaoCode's own core whatever the setting says: an
   /// upstream only it speaks to as it should (Antigravity's, whose prompt
@@ -244,6 +260,7 @@ class ClaudeLaunch {
   }) => ClaudeLaunch(
     cwd: cwd ?? this.cwd,
     resume: resume,
+    newSessionId: newSessionId,
     model: model,
     permissionMode: permissionMode,
     effort: effort,
@@ -253,6 +270,7 @@ class ClaudeLaunch {
     attribution: attribution,
     persist: persist,
     env: env ?? this.env,
+    core: core,
     builtinCore: builtinCore,
     agy: agy,
     settingsPath: settingsPath ?? this.settingsPath,
@@ -389,6 +407,7 @@ class ClaudeLaunch {
       '${tokens > maxAutocompact ? maxAutocompact : tokens}',
     ],
     if (resume case final id?) ...['--resume', id],
+    if (newSessionId case final id?) ...['--session-id', id],
     for (final directory in directories) ...['--add-dir', directory],
     if (skillsDirectory case final dir?) ...['--add-dir', dir],
     if (!withSettings)

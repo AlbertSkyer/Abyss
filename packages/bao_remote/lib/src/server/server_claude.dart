@@ -7,6 +7,7 @@ import '../claude/claude_runtime.dart';
 import '../claude/claude_settings_file.dart';
 import '../claude/claude_unavailable.dart';
 import '../claude/cli_locator.dart';
+import '../edition.dart';
 import '../protocol.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_server.dart' show paramsOf;
@@ -22,10 +23,12 @@ class ServerClaude {
     this._streams, {
     required this.managed,
     required this.platform,
-  }) : _runtime = ClaudeRuntime(
+    String pathVariable = RemoteEdition.claudePathVariable,
+  }) : claudePathVariable = pathVariable,
+       _runtime = ClaudeRuntime(
          managed: managed,
          platform: platform,
-         named: _named,
+         named: (env) => _namedFor(env, pathVariable),
        ) {
     peer.handlers[RemoteProtocol.claudeInstall] = (_, _) => _install();
     peer.handlers[RemoteProtocol.claudeUpload] = (params, _) =>
@@ -35,6 +38,7 @@ class ServerClaude {
   final ServerStreams _streams;
   final ManagedClaude managed;
   final ClaudeRuntime _runtime;
+  final String claudePathVariable;
 
   /// The release's name for this machine (`linux-x64`, …).
   final String platform;
@@ -42,16 +46,18 @@ class ServerClaude {
   /// Names another build to run on the host instead of those installed,
   /// e.g. set in the user's environment there to try a fork. (In the app,
   /// it is a setting.)
-  static const pathVariable = 'BAOCODE_CLAUDE_PATH';
+  static const pathVariable = RemoteEdition.claudePathVariable;
 
-  static ({String path, String undo})? _named(Map<String, String> env) =>
-      switch (env[pathVariable]) {
-        final path? when path.isNotEmpty => (
-          path: path,
-          undo: 'Unset $pathVariable to run the installed Claude Code.',
-        ),
-        _ => null,
-      };
+  static ({String path, String undo})? _namedFor(
+    Map<String, String> env,
+    String variable,
+  ) => switch (env[variable]) {
+    final path? when path.isNotEmpty => (
+      path: path,
+      undo: 'Unset $variable to run the installed Claude Code.',
+    ),
+    _ => null,
+  };
 
   /// The server's argument that has it run BaoCode's own core instead
   /// (bin/baocode_server.dart): `agent`, then the CLI's arguments.
@@ -121,7 +127,7 @@ class ServerClaude {
   Future<String?> commandDirectory() async {
     try {
       final environment = await ClaudeEnvironment.of();
-      if (_named(environment) != null) return null;
+      if (_namedFor(environment, claudePathVariable) != null) return null;
       if (CliLocator.installed(environment).isNotEmpty) return null;
       return managed.command();
     } on Object {

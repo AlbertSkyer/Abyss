@@ -3,11 +3,11 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../edition.dart';
+
 const defaultServerBuildsKeep = 3;
 
-const _installRootName = '.baocode-server';
 const _reservedNames = ['data', 'run'];
-const _serverBinaryNames = ['baocode-server', 'baocode-server.exe'];
 
 bool _sameName(String a, String b) =>
     Platform.isWindows ? a.toLowerCase() == b.toLowerCase() : a == b;
@@ -15,8 +15,8 @@ bool _sameName(String a, String b) =>
 bool _isReservedName(String name) =>
     _reservedNames.any((reserved) => _sameName(name, reserved));
 
-bool _isServerBinaryName(String name) =>
-    _serverBinaryNames.any((binary) => _sameName(name, binary));
+bool _isServerBinaryName(String name, List<String> serverBinaryNames) =>
+    serverBinaryNames.any((binary) => _sameName(name, binary));
 
 Future<String?> _tryResolvePath(FileSystemEntity entity) async {
   try {
@@ -26,20 +26,28 @@ Future<String?> _tryResolvePath(FileSystemEntity entity) async {
   }
 }
 
-/// Prunes sibling builds only when [executable] is a server binary inside a
-/// `.baocode-server` install root.
+/// Prunes sibling builds only when [executable] is a server binary inside an
+/// edition install root ([installRootName], e.g. `.baocode-server` or
+/// `.abyss-server`).
 Future<void> pruneServerBuildsForExecutable(
   String executable, {
   int keep = defaultServerBuildsKeep,
+  String installRootName = RemoteEdition.serverRoot,
+  List<String> serverBinaryNames = RemoteEdition.serverBinaryNames,
 }) async {
   if (executable.isEmpty) return;
   final normalized = p.normalize(p.absolute(executable));
-  if (!_isServerBinaryName(p.basename(normalized))) return;
+  if (!_isServerBinaryName(p.basename(normalized), serverBinaryNames)) return;
   final currentDir = Directory(p.dirname(normalized));
   if (_isReservedName(p.basename(currentDir.path))) return;
   final root = currentDir.parent;
-  if (!_sameName(p.basename(root.path), _installRootName)) return;
-  await pruneServerBuilds(root: root, currentDir: currentDir, keep: keep);
+  if (!_sameName(p.basename(root.path), installRootName)) return;
+  await pruneServerBuilds(
+    root: root,
+    currentDir: currentDir,
+    keep: keep,
+    serverBinaryNames: serverBinaryNames,
+  );
 }
 
 /// Keeps the running build and fills the remaining slots with the newest
@@ -48,6 +56,7 @@ Future<void> pruneServerBuilds({
   required Directory root,
   required Directory currentDir,
   int keep = defaultServerBuildsKeep,
+  List<String> serverBinaryNames = RemoteEdition.serverBinaryNames,
   FutureOr<void> Function(Directory dir)? delete,
 }) async {
   delete ??= (dir) => dir.delete(recursive: true);
@@ -65,7 +74,7 @@ Future<void> pruneServerBuilds({
         continue;
       }
       if (_isReservedName(name)) continue;
-      for (final binary in _serverBinaryNames) {
+      for (final binary in serverBinaryNames) {
         final path = p.join(entry.path, binary);
         try {
           if (await FileSystemEntity.type(path, followLinks: false) !=

@@ -53,8 +53,9 @@ class BaoScreenPlugin : public flutter::Plugin {
   bool StartCaptureInternal(const CaptureConfig& cfg,
                             int32_t* out_width,
                             int32_t* out_height,
-                            std::string* error_out);
-  void StopCaptureInternal();
+                            std::string* error_out,
+                            bool keep_input_monitor = false);
+  void StopCaptureInternal(bool keep_input_monitor = false);
   void CaptureLoop(CaptureConfig cfg, WinDisplayInfo target_display);
 
   void PostEncodedFrameToUiThread(std::vector<uint8_t> packet, bool is_idr);

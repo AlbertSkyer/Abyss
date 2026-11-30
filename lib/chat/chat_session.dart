@@ -676,6 +676,23 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       (KernelChoiceKind.fast, kernel.fast),
   ];
 
+  /// Persisted execution core identity (`cli` / `builtin`), when reported.
+  String? get executionCore => switch (_kernel) {
+    final ReportsExecutionCore kernel => kernel.executionCore,
+    _ => null,
+  };
+
+  /// Human-readable label for the active execution core, when reported.
+  String? get executionCoreLabel => switch (_kernel) {
+    final ReportsExecutionCore kernel => kernel.executionCoreLabel,
+    _ => null,
+  };
+
+  bool get standaloneAcp => switch (_kernel) {
+    final ReportsStandaloneAcp kernel => kernel.standaloneAcp,
+    _ => false,
+  };
+
   /// The choice [kind] as it stands, e.g. for a new agent to start with.
   String? selected(KernelChoiceKind kind) => switch (kind) {
     KernelChoiceKind.model => models?.selected.id,
@@ -760,7 +777,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _ => false,
   };
 
-  bool get acceptsImages => _kernel is AcceptsImages;
+  bool get acceptsImages => !standaloneAcp && _kernel is AcceptsImages;
 
   /// What the agent suggests the user send next, at the end of its last
   /// turn (see [ReplySuggestions]): offered while it waits for them, if
@@ -1186,8 +1203,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// Stops what the tool call [id] runs, e.g. a subagent; null unless it
   /// runs as a task the kernel can stop.
   VoidCallback? stopOf(String? id) => switch (_runningTask(id)) {
-    final task?
-        when _kernel is RunsBackgroundTasks && canStopTask(task) =>
+    final task? when _kernel is RunsBackgroundTasks && canStopTask(task) =>
       () => stopTask(task),
     _ => null,
   };
@@ -1487,6 +1503,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     List<String> notes = const [],
   }) {
     if (message.isEmpty || !canSend) return null;
+    if (standaloneAcp &&
+        (from == UserPlace.phone ||
+            message.images.isNotEmpty ||
+            message.mentions.isNotEmpty ||
+            message.text.trimLeft().startsWith('<agent-message'))) {
+      return null;
+    }
     int? targetIndex;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
     if (!isAgentMessage && _editBeforeIds != null) {
@@ -1508,19 +1531,22 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       // Pastes too long to send, kept in files the agent reads; a remote
       // project's agent cannot, and is sent them.
       text: switch (kernelContext.cwd) {
+        _ when standaloneAcp => message.text.trim(),
         final cwd? when RemoteLocation.isRemote(cwd) => message.text.trim(),
         _ => PasteStore.offload(message.text.trim()),
       },
       mentions: message.mentions,
       images: acceptsImages ? message.images : const [],
       now: now,
-      notes: [
-        ...notes,
-        ?_imageFilesNote(message.images),
-        ..._placeNotes(from),
-        if (editor != null) ..._editorNotes(editor()),
-        if (from != null) ..._suggestionNotes(),
-      ],
+      notes: standaloneAcp
+          ? const []
+          : [
+              ...notes,
+              ?_imageFilesNote(message.images),
+              ..._placeNotes(from),
+              if (editor != null) ..._editorNotes(editor()),
+              if (from != null) ..._suggestionNotes(),
+            ],
     );
     _kernel.send(turn);
     if (targetIndex != null) {

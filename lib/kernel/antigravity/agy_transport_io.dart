@@ -101,11 +101,40 @@ class AgyTransport implements ClaudeCodeTransport {
     runtime: runtime ?? AgyRuntime.local,
   );
 
-  static Future<ClaudeCodeTransport> start(
+  /// Starts an `agy acp` session for [launch].
+  ///
+  /// [standalonePreview] is Abyss's independent Antigravity preview: it needs
+  /// [runtime], [primarySessionPolicy] and [ownership] (the core checks the
+  /// latter two), takes no [protectedMcpServer], and is only text in a fixed
+  /// conversation-only mode. Omitting it keeps BaoCode and the Abyss team
+  /// path exactly as they are.
+  static Future<AgyTransport> start(
     ClaudeLaunch launch, {
     acp.AgyRuntime? runtime,
     String? brainDir,
+    acp.AgyPrimarySessionPolicy? primarySessionPolicy,
+    acp.AgyPrimarySessionOwnership? ownership,
+    String? protectedMcpServer,
+    bool standalonePreview = false,
   }) async {
+    if (primarySessionPolicy != null && runtime == null) {
+      throw const acp.AgyUnavailable(
+        'A protected ACP session needs an isolated runtime',
+      );
+    }
+    // The independent preview is a distinct mode: it always needs the primary
+    // binding and ownership checked by the core, an isolated runtime, and
+    // never the team endpoint.
+    if (standalonePreview && runtime == null) {
+      throw const acp.AgyUnavailable(
+        'The independent preview needs an isolated runtime',
+      );
+    }
+    if (standalonePreview && protectedMcpServer != null) {
+      throw const acp.AgyUnavailable(
+        'The independent preview has no protected MCP server',
+      );
+    }
     final resolvedRuntime = runtime ?? AgyRuntime.local;
     final resolvedBrainDir =
         brainDir ??
@@ -129,13 +158,27 @@ class AgyTransport implements ClaudeCodeTransport {
         sdkServers: launch.sdkServers,
         flagSettings: launch.settings,
         brainDir: resolvedBrainDir,
+        primarySessionPolicy: primarySessionPolicy,
+        standalonePreview: standalonePreview,
         appendedSystemPrompt: ClaudeLaunch.appendedSystemPrompt,
       ),
       runtime: resolvedRuntime,
       brainDir: resolvedBrainDir,
+      ownership: ownership,
+      protectedMcpServer: protectedMcpServer,
     );
     return AgyTransport._(launch, core);
   }
+
+  /// The host conversation ID, not the ACP runtime's internal ID.
+  String get hostSessionId => _core.sessionId;
+
+  bool consumeProtectedMcpCall(
+    Object? conversationId,
+    String server,
+    Object? tool,
+    Object? arguments,
+  ) => _core.consumeProtectedMcpCall(conversationId, server, tool, arguments);
 
   @override
   Stream<Map<String, Object?>> get messages => _core.messages;

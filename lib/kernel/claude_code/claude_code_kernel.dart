@@ -31,6 +31,10 @@ import '../../usage/claude_usage_meter.dart';
 import '../../usage/usage_ledger.dart';
 import '../../workspace/editor_launcher.dart' show openExternal;
 import '../agent_kernel.dart';
+import '../antigravity/abyss_acp_desktop_host.dart';
+import '../antigravity/abyss_acp_preview_host.dart';
+import '../antigravity/abyss_acp_preview_settings.dart';
+import '../antigravity/abyss_acp_release_policy.dart';
 import '../antigravity/agy_runtime.dart' show agyLocalBrainDir;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
@@ -38,6 +42,7 @@ import '../kernel_event.dart';
 import '../kernel_types.dart';
 import '../transcript.dart';
 import '../queued_messages.dart';
+import 'abyss_team_dispatch.dart' show AbyssTeamApprove;
 import 'agent_task_ledger.dart';
 import 'claude_code_transport.dart';
 import 'claude_code_translator.dart';
@@ -112,6 +117,15 @@ typedef ProviderEnvironment = Future<Map<String, String>> Function(
   String model,
 );
 
+/// Provisions one guarded acceptance session using the desktop's real
+/// approval and task projections. Never configured by release factories.
+typedef GuardedAcpDesktopLaunch = Future<ClaudeCodeTransport> Function(
+  ClaudeLaunch launch,
+  AgentTaskLedger ledger,
+  AbyssTeamApprove approve,
+  void Function() tasksChanged,
+);
+
 /// Adapts Claude Code, run as `claude -p` over stream-json, to
 /// [AgentKernel].
 ///
@@ -150,7 +164,9 @@ class ClaudeCodeKernel
         WatchesEdits,
         LoadsHistory,
         ManagesAgentMembers,
-        ReportsAgentTasks {
+        ReportsAgentTasks,
+        ReportsExecutionCore,
+        ReportsStandaloneAcp {
   ClaudeCodeKernel(
     this.descriptor,
     this._context, {
@@ -168,6 +184,9 @@ class ClaudeCodeKernel
     ProviderEnvironment? providerEnvironment,
     Future<bool> Function(String url)? openLink,
     Future<AgentTaskLedger>? taskLedger,
+    this.guardedAcp,
+    this.abyssAcpHost,
+    this.abyssAcpPreview,
   }) : _openLink = openLink ?? openExternal,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
@@ -187,11 +206,30 @@ class ClaudeCodeKernel
           ..onForkedCommand = _followForked
           ..onForkedCommandEnded = _forkedEnded;
     _sessionId = _context.resume?.id;
-    _ledgerReady = _loadTaskLedger(taskLedger);
     _providers.addListener(_providersChanged);
+    ClaudeCore.changes.addListener(_coreChanged);
     ExtensionSwitches.changes?.addListener(_applySwitches);
     _live.add(this);
     final settings = _context.settings;
+    _lockedToAcpPreview =
+        AppEdition.isAbyss &&
+        _context.resume != null &&
+        settings[ClaudeCore.sessionKey] ==
+            AbyssAcpPreviewSettings.executionCore;
+    _ledgerReady = _lockedToAcpPreview
+        ? Future.value()
+        : _loadTaskLedger(taskLedger);
+    _lockedToAcp =
+        AppEdition.isAbyss &&
+        _context.resume != null &&
+        settings[ClaudeCore.sessionKey] == _acpCore;
+    _sessionCore =
+        ClaudeCore.tryParse(settings[ClaudeCore.sessionKey]) ??
+        (_context.resume != null &&
+                AppEdition.isAbyss &&
+                !RemoteLocation.isRemote(_cwd)
+            ? ClaudeCore.cli
+            : null);
     _work = _pick(settings[KernelChoiceKind.mode.name], _works, 'agent');
     _approval = _pick(
       settings[KernelChoiceKind.permission.name],
@@ -262,6 +300,29 @@ class ClaudeCodeKernel
   /// Opens a link an MCP server asks the user to visit.
   final Future<bool> Function(String url) _openLink;
   final ClaudeTransportFactory _start;
+
+  /// Explicit dependency for the isolated desktop acceptance harness only.
+  /// Normal product factories never supply it or expose the ACP picker.
+  final GuardedAcpDesktopLaunch? guardedAcp;
+  final AbyssAcpDesktopHost? abyssAcpHost;
+  final AbyssAcpPreviewHost? abyssAcpPreview;
+
+  static const _acpCore = 'agy';
+  bool _lockedToAcp = false;
+  bool _lockedToAcpPreview = false;
+  bool _usingAcpPreview = false;
+
+  @override
+  bool get standaloneAcp =>
+      _lockedToAcpPreview ||
+      _usingAcpPreview ||
+      (!_lockedToAcp &&
+          abyssAcpPreview != null &&
+          _isAbyssAcpRef(_pickedModel));
+
+  final Map<String, Completer<ApprovalAnswer>> _guardedAcpApprovals = {};
+  bool _usingGuardedAcp = false;
+
   final ClaudeGoalReader? _readGoal;
   final ClaudeSessionForker? _forkSession;
   final ClaudeUsageSwitch _usageOffBy;
@@ -500,6 +561,9 @@ class ClaudeCodeKernel
   /// there, else to the first offered upstream's.
   String? get _model {
     final picked = _pickedModel;
+    if (_lockedToAcp || _lockedToAcpPreview || _isAbyssAcpRef(picked)) {
+      return picked;
+    }
     if (_resolveCustom(picked) != null) return picked;
     if (_builtinAvailable &&
         (parseModelRef(picked) == null || _builtinOffered)) {
@@ -587,6 +651,51 @@ class ClaudeCodeKernel
 
   /// User-visible model ids mapped to the CLI's accepted Agent aliases.
   final Map<String, String> _cliAgentModels = {};
+
+  /// Normalized subagent model pool refs when launched on the built-in core.
+  final List<String> _builtinSubagentPool = [];
+
+  /// Persisted/locked local execution core for this session; null for a new
+  /// unstarted session that still follows [ClaudeCore.current].
+  ClaudeCore? _sessionCore;
+
+  /// Whether the currently launched transport is the built-in Dart core.
+  bool _launchedOnBuiltinCore = false;
+
+  ClaudeCore get _effectiveLocalCore => _sessionCore ?? ClaudeCore.current();
+
+  @override
+  String? get executionCore {
+    if (_lockedToAcpPreview) return AbyssAcpPreviewSettings.executionCore;
+    if (guardedAcp != null || _lockedToAcp) return _acpCore;
+    if (RemoteLocation.isRemote(_cwd)) {
+      return AppEdition.isAbyss ? ClaudeCore.cli.name : null;
+    }
+    return _effectiveLocalCore.name;
+  }
+
+  @override
+  String? get executionCoreLabel {
+    if (guardedAcp != null) return 'Antigravity ACP (acceptance)';
+    if (standaloneAcp) return 'Antigravity ACP (Preview · no Abyss team)';
+    if (_lockedToAcp || _isAbyssAcpRef(_pickedModel)) {
+      return 'Antigravity ACP';
+    }
+    if (RemoteLocation.isRemote(_cwd)) {
+      return AppEdition.isAbyss ? 'Claude Code CLI' : null;
+    }
+    return switch (_effectiveLocalCore) {
+      ClaudeCore.builtin => 'Built-in Core',
+      ClaudeCore.cli => 'Claude Code CLI',
+    };
+  }
+
+  void _coreChanged() {
+    if (_disposed || _sessionCore != null || RemoteLocation.isRemote(_cwd)) {
+      return;
+    }
+    emitInfoChanged();
+  }
 
   /// The [ExtensionSwitches] the process has: at start, then each change
   /// sent ([_applySwitches]).
@@ -732,7 +841,7 @@ class ClaudeCodeKernel
   /// the pool directly. Remote launches do not use this local routing.
   bool get _takesSubagentPool =>
       !RemoteLocation.isRemote(_cwd) &&
-      (AppEdition.isAbyss || ClaudeCore.current() == ClaudeCore.builtin);
+      (AppEdition.isAbyss || _effectiveLocalCore == ClaudeCore.builtin);
 
   Future<void> _launch() async {
     await _ledgerReady;
@@ -741,9 +850,43 @@ class ClaudeCodeKernel
     await _stopped;
     _setHealth(const KernelHealth(KernelHealthStatus.starting));
     try {
-      // Abyss runs the external Claude Code CLI alone: refuse a stale model
-      // ref or an unsupported host here, before any transport starts.
-      _abyssExternalOnly();
+      final preview = standaloneAcp ? abyssAcpPreview : null;
+      if (preview != null && _lockedToAcpPreview && _agyOffered) {
+        if (_providers.resolveAbyssAcp(_pickedModel) case (_, final model)) {
+          await preview.refreshSavedModel(model.id);
+        }
+      }
+      // Validate Abyss execution constraints before starting any transport.
+      _verifyAbyssExecution();
+      final productHost =
+          preview == null && AppEdition.isAbyss && _isAbyssAcpRef(_pickedModel)
+          ? abyssAcpHost
+          : null;
+      final guarded =
+          guardedAcp ?? (productHost == null ? null : _startProductAcp);
+      if (guarded != null &&
+          (!AppEdition.isAbyss ||
+              _context.chatOnly ||
+              RemoteLocation.isRemote(_cwd) ||
+              (_workspace?.approvesAll ?? false) ||
+              _taskLedger == null)) {
+        throw const ClaudeUnavailable(
+          'This conversation cannot use guarded ACP',
+        );
+      }
+      _usingGuardedAcp = guarded != null;
+      _usingAcpPreview = preview != null;
+      // Lock the local session core on first launch so changing Settings →
+      // General later never silently migrates an existing session.
+      final localCore = RemoteLocation.isRemote(_cwd)
+          ? null
+          : (_sessionCore ??= ClaudeCore.current());
+      if (guarded == null &&
+          preview == null &&
+          localCore != null &&
+          _context.settings[ClaudeCore.sessionKey] != localCore.name) {
+        emitInfoChanged();
+      }
       // On a provider of the user's: its model as it is asked for, the
       // environment that points Claude Code at it, and compaction within
       // the model's window.
@@ -760,12 +903,21 @@ class ClaudeCodeKernel
           : _takesSubagentPool
           ? providerSessionLaunchEnvironment
           : providerLaunchEnvironment;
-      // Antigravity's: on its CLI, which needs no environment of ours. Not
-      // in Abyss, which runs the external Claude Code CLI alone.
+      // Antigravity's: its own CLI never receives the provider or worker env.
       final agy =
-          !AppEdition.isAbyss &&
-          custom != null &&
-          custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy;
+          preview != null ||
+          guarded != null ||
+          (!AppEdition.isAbyss &&
+              custom != null &&
+              custom.$1.protocolOf(custom.$2) == ProviderProtocol.agy);
+      final usingBuiltinCore =
+          !RemoteLocation.isRemote(_cwd) &&
+          !agy &&
+          (localCore == ClaudeCore.builtin ||
+              (!AppEdition.isAbyss &&
+                  custom != null &&
+                  _providers.builtinCoreOnly(custom.$1)));
+      _launchedOnBuiltinCore = usingBuiltinCore;
       Map<String, String>? env;
       if ((custom, model) case ((final provider, _), final model?) when !agy) {
         try {
@@ -790,14 +942,29 @@ class ClaudeCodeKernel
       // Counted again by the CLI it starts: until then, the window it has.
       _contextReported = false;
       _appliedSwitches = ExtensionSwitches.current();
-      final sdkServers = _context.chatOnly
+      final sdkServers = _context.chatOnly || guarded != null || preview != null
           ? const <String>[]
           : ClaudeSdkTools.serversFor(_cwd);
-      final subagentPool = _context.chatOnly
+      final subagentPool =
+          _context.chatOnly || guarded != null || preview != null
           ? const <String>[]
           : _launchSubagentPool(custom?.$1);
       _cliAgentModels.clear();
-      if (AppEdition.isAbyss && env != null && !RemoteLocation.isRemote(_cwd)) {
+      _builtinSubagentPool.clear();
+      if (usingBuiltinCore) {
+        for (final poolModel in subagentPool) {
+          final normalized = parseModelRef(poolModel) == null && custom != null
+              ? modelRef(custom.$1.id, poolModel)
+              : poolModel;
+          _builtinSubagentPool.add(normalized);
+        }
+        if (AppEdition.isAbyss && env != null) {
+          env['BAOCODE_SUBAGENT_CONCURRENCY'] =
+              '${AbyssWorkbenchSettings.autoDispatchConcurrency()}';
+        }
+      } else if (AppEdition.isAbyss &&
+          env != null &&
+          !RemoteLocation.isRemote(_cwd)) {
         const roles = {
           'sonnet': ClaudeModelVariables.sonnet,
           'opus': ClaudeModelVariables.opus,
@@ -816,64 +983,85 @@ class ClaudeCodeKernel
         }
       }
       _launchEnv = env;
-      final transport = await _start(
-        _launched = ClaudeLaunch(
-          cwd: _cwd,
-          sdkServers: sdkServers,
-          resume: _sessionId,
-          model: model,
-          // Plan is entered once started.
-          permissionMode: _cliMode = _cliApproval,
-          autoModeDuringPlan: _planReviewed = _reviewsPlan,
-          effort:
-              agy ||
-                  (direct && (custom == null || _cliEfforts.contains(effort)))
-              ? effort
-              : null,
-          thinking: custom != null && direct && effort == 'none' ? false : null,
-          autocompact: _autocompact,
-          switches: _appliedSwitches,
-          attribution: CommitAttribution.current(),
-          env: env,
-          // Antigravity's models on BaoCode's own core alone: the session's,
-          // or those its roles pick (a subagent's). Abyss runs the external
-          // CLI only.
-          builtinCore:
-              !AppEdition.isAbyss &&
-              custom != null &&
-              _providers.builtinCoreOnly(custom.$1),
-          agy: agy,
-          directories: [...?workspace?.folders, ...?workspace?.reaches],
-          folderInstructions: workspace?.folders.isNotEmpty ?? false,
-          // Long pastes are kept on this machine: only its agent reads them.
-          // A remote one's reads the files of this machine's copied there.
-          readable: RemoteLocation.isRemote(_cwd)
-              ? RemoteDrops.folders
-              : [?PasteStore.directory],
-          instructions: workspace?.instructions,
-          ownPrompt: workspace?.ownPrompt ?? false,
-          approvesAll: workspace?.approvesAll ?? false,
-          tools: _context.chatOnly ? const [] : workspace?.tools,
-          userServers: _context.chatOnly
-              ? false
-              : workspace?.userServers ?? false,
-          allowed: workspace?.allowedTools ?? const [],
-          models: switch (custom) {
-            (final provider, _) => _requestedModels(provider),
-            null => const [],
-          },
-          subagentPool: subagentPool,
-          additionalModels: switch (custom) {
-            (final provider, _)
-                when isModelProxyUrl(
-                  env?[ClaudeModelVariables.baseUrl],
-                  provider.id,
-                ) =>
-              _providers.proxyModelRefs,
-            _ => const [],
-          },
-        ),
-      );
+      final launch = _launched = guarded != null || preview != null
+          ? ClaudeLaunch(
+              cwd: _cwd,
+              resume: _sessionId,
+              model: productHost == null && preview == null ? null : model,
+              effort: productHost == null && preview == null ? null : effort,
+              agy: true,
+              permissionMode: 'default',
+              folderInstructions: false,
+            )
+          : ClaudeLaunch(
+              cwd: _cwd,
+              sdkServers: sdkServers,
+              resume: _sessionId,
+              model: model,
+              // Plan is entered once started.
+              permissionMode: _cliMode = _cliApproval,
+              autoModeDuringPlan: _planReviewed = _reviewsPlan,
+              effort:
+                  agy ||
+                      (direct &&
+                          (custom == null || _cliEfforts.contains(effort)))
+                  ? effort
+                  : null,
+              thinking: custom != null && direct && effort == 'none'
+                  ? false
+                  : null,
+              autocompact: _autocompact,
+              switches: _appliedSwitches,
+              attribution: CommitAttribution.current(),
+              env: env,
+              core: localCore,
+              // Antigravity's models on BaoCode's own core alone: the session's,
+              // or those its roles pick (a subagent's).
+              builtinCore:
+                  !AppEdition.isAbyss &&
+                  custom != null &&
+                  _providers.builtinCoreOnly(custom.$1),
+              agy: agy,
+              directories: [...?workspace?.folders, ...?workspace?.reaches],
+              folderInstructions: workspace?.folders.isNotEmpty ?? false,
+              // Long pastes are kept on this machine: only its agent reads them.
+              // A remote one's reads the files of this machine's copied there.
+              readable: RemoteLocation.isRemote(_cwd)
+                  ? RemoteDrops.folders
+                  : [?PasteStore.directory],
+              instructions: workspace?.instructions,
+              ownPrompt: workspace?.ownPrompt ?? false,
+              approvesAll: workspace?.approvesAll ?? false,
+              tools: _context.chatOnly ? const [] : workspace?.tools,
+              userServers: _context.chatOnly
+                  ? false
+                  : workspace?.userServers ?? false,
+              allowed: workspace?.allowedTools ?? const [],
+              models: switch (custom) {
+                (final provider, _) => _requestedModels(provider),
+                null => const [],
+              },
+              subagentPool: subagentPool,
+              additionalModels: switch (custom) {
+                (final provider, _)
+                    when isModelProxyUrl(
+                      env?[ClaudeModelVariables.baseUrl],
+                      provider.id,
+                    ) =>
+                  _providers.proxyModelRefs,
+                _ => const [],
+              },
+            );
+      final transport = preview != null
+          ? await preview.start(launch)
+          : guarded == null
+          ? await _start(launch)
+          : await guarded(
+              launch,
+              _taskLedger!,
+              _askGuardedAcp,
+              _loadAgentTasks,
+            );
       if (_disposed) {
         transport.close();
         return;
@@ -914,7 +1102,7 @@ class ClaudeCodeKernel
         // of the CLI's, each a request of its own.
         'promptSuggestions': false,
         if (sdkServers.isNotEmpty) 'sdkMcpServers': sdkServers,
-        if (_editWatch != null || AppEdition.isAbyss)
+        if (preview == null && (_editWatch != null || AppEdition.isAbyss))
           'hooks': _context.chatOnly
               ? {
                   'PreToolUse': [
@@ -925,9 +1113,14 @@ class ClaudeCodeKernel
                     },
                   ],
                 }
+              : usingBuiltinCore
+              ? _builtinHooks
               : _hooks,
       });
-      if (AppEdition.isAbyss && initialized['hooks_applied'] != true) {
+      if (AppEdition.isAbyss &&
+          guarded == null &&
+          preview == null &&
+          initialized['hooks_applied'] != true) {
         throw const ClaudeUnavailable(
           'Claude Code did not enable subagent approval hooks',
           detail:
@@ -935,10 +1128,25 @@ class ClaudeCodeKernel
               'No task was started.',
         );
       }
+      final initCapabilities = {
+        for (final cap in initialized['capabilities'] as List? ?? const [])
+          if (cap is String) cap,
+      };
+      if (AppEdition.isAbyss &&
+          usingBuiltinCore &&
+          !_context.chatOnly &&
+          !initCapabilities.contains('agent_approval_v1')) {
+        throw const ClaudeUnavailable(
+          'Built-in core did not enable subagent approval',
+          detail: 'No task was started.',
+        );
+      }
       _translator.hostAgentApprovals =
           AppEdition.isAbyss &&
+          preview == null &&
           !_context.chatOnly &&
-          initialized['hooks_applied'] == true;
+          (initialized['hooks_applied'] == true ||
+              initCapabilities.contains('agent_approval_v1'));
       _applyInitialize(initialized);
       if (_mode != _cliMode) {
         _cliMode = _mode;
@@ -949,6 +1157,14 @@ class ClaudeCodeKernel
       if (_launchTarget != target) {
         _teardown();
         return await _launch();
+      }
+      if (preview != null && !_lockedToAcpPreview) {
+        _lockedToAcpPreview = true;
+        emitInfoChanged();
+      }
+      if (productHost != null && !_lockedToAcp) {
+        _lockedToAcp = true;
+        emitInfoChanged();
       }
       _setHealth(KernelHealth.ready);
       // Switched since it was started.
@@ -1031,6 +1247,8 @@ class ClaudeCodeKernel
   void _teardown({bool answering = true}) {
     _dispatchReservations.clear();
     _pendingMemberStarts.clear();
+    _usingGuardedAcp = false;
+    _usingAcpPreview = false;
     _translator.hostAgentApprovals = false;
     _usage?.close();
     _usage = null;
@@ -1058,6 +1276,7 @@ class ClaudeCodeKernel
     _writes = _writes
         .then((_) => _ensureStarted())
         .then((_) {
+          if (_lockedToAcp || _lockedToAcpPreview) _verifyAbyssExecution();
           if (_transport case final transport?) write(transport);
         })
         .catchError((Object error) {
@@ -1185,6 +1404,7 @@ class ClaudeCodeKernel
     _disposed = true;
     _goalRetry?.cancel();
     _providers.removeListener(_providersChanged);
+    ClaudeCore.changes.removeListener(_coreChanged);
     ExtensionSwitches.changes?.removeListener(_applySwitches);
     _live.remove(this);
     _cancelSdkCalls();
@@ -1200,6 +1420,7 @@ class ClaudeCodeKernel
 
   @override
   void startBuilding() {
+    if (standaloneAcp) return;
     _startsPlan = true;
     _work = 'agent';
     _applyMode();
@@ -1343,33 +1564,38 @@ class ClaudeCodeKernel
               },
         'message': {
           'role': 'user',
-          'content': [
-            for (final image in turn.images) ...[
-              // Its name, for the model to tell which the text means (and
-              // this client, reading it back).
-              if (image.number case final number?)
-                {'type': 'text', 'text': imageReference(number)},
-              {
-                'type': 'image',
-                'source': {
-                  'type': 'base64',
-                  'media_type': image.mediaType,
-                  'data': base64Encode(image.bytes),
-                },
-              },
-            ],
-            if (_context.chatOnly) {'type': 'text', 'text': _chatOnlyNote},
-            if (AppEdition.isAbyss && !_context.chatOnly)
-              {'type': 'text', 'text': _dispatchContext()},
-            for (final note in turn.notes) {'type': 'text', 'text': note},
-            if (ask)
-              {'type': 'text', 'text': _askNote}
-            else if (askEnded)
-              {'type': 'text', 'text': _askEndedNote},
-            // Last: the CLI takes a message for a command (`/compact`)
-            // only by its last block.
-            if (turn.text.isNotEmpty) {'type': 'text', 'text': turn.text},
-          ],
+          'content': standaloneAcp
+              ? [
+                  {'type': 'text', 'text': turn.text},
+                ]
+              : [
+                  for (final image in turn.images) ...[
+                    // Its name, for the model to tell which the text means (and
+                    // this client, reading it back).
+                    if (image.number case final number?)
+                      {'type': 'text', 'text': imageReference(number)},
+                    {
+                      'type': 'image',
+                      'source': {
+                        'type': 'base64',
+                        'media_type': image.mediaType,
+                        'data': base64Encode(image.bytes),
+                      },
+                    },
+                  ],
+                  if (_context.chatOnly)
+                    {'type': 'text', 'text': _chatOnlyNote},
+                  if (AppEdition.isAbyss && !_context.chatOnly)
+                    {'type': 'text', 'text': _dispatchContext()},
+                  for (final note in turn.notes) {'type': 'text', 'text': note},
+                  if (ask)
+                    {'type': 'text', 'text': _askNote}
+                  else if (askEnded)
+                    {'type': 'text', 'text': _askEndedNote},
+                  // Last: the CLI takes a message for a command (`/compact`)
+                  // only by its last block.
+                  if (turn.text.isNotEmpty) {'type': 'text', 'text': turn.text},
+                ],
         },
       });
       // Queued behind the turn running: stopped once it is sent, so it is
@@ -1457,12 +1683,20 @@ class ClaudeCodeKernel
   /// already-closed one is settled locally, with nothing sent to a dead pipe.
   /// In neither case may it be restored as if approval were still pending.
   void _settleInteractions({bool answer = true}) {
+    final guarded = _guardedAcpApprovals.entries.toList();
+    _guardedAcpApprovals.clear();
+    for (final entry in guarded) {
+      if (!entry.value.isCompleted) {
+        entry.value.complete(const ApprovalAnswer(ApprovalDecision.deny));
+      }
+      emit(InteractionResolved(nextSeq, entry.key));
+    }
     if (_permissions.isEmpty) return;
     final pending = [..._permissions.entries];
     _permissions.clear();
     for (final MapEntry(key: id, value: permission) in pending) {
       emit(InteractionResolved(nextSeq, id));
-      if (permission.agent && permission.hook) {
+      if (permission.agent && (permission.hook || AppEdition.isAbyss)) {
         if (permission.toolUseId case final toolUseId?) {
           _cancelAgentStart(
             toolUseId,
@@ -1673,6 +1907,7 @@ class ClaudeCodeKernel
     required int turns,
     String? lastSeen,
   }) {
+    if (standaloneAcp) return Future.value(false);
     final rewound = Completer<bool>();
     _writes = _writes
         .then(
@@ -1721,14 +1956,15 @@ class ClaudeCodeKernel
   }
 
   @override
-  bool get canFork => _forkSession != null && _sessionId != null;
+  bool get canFork =>
+      !standaloneAcp && _forkSession != null && _sessionId != null;
 
   /// Copied where the session is kept, as Claude Code wrote it so far: a
   /// turn running goes on here alone.
   @override
   Future<SessionRecord?> fork({String? before, required String title}) async {
     final (forkSession, id) = (_forkSession, _sessionId);
-    if (forkSession == null || id == null) return null;
+    if (standaloneAcp || forkSession == null || id == null) return null;
     final into = _newSessionId();
     try {
       final path = await forkSession(
@@ -1808,6 +2044,14 @@ class ClaudeCodeKernel
 
   @override
   void stopTask(String taskId) {
+    if (standaloneAcp) return;
+    if (_usingGuardedAcp) {
+      final transport = _transport;
+      if (transport is StopsHostedTeamWorkers) {
+        (transport as StopsHostedTeamWorkers).stopWorker(taskId);
+      }
+      return;
+    }
     if (AppEdition.isAbyss) {
       final call = _memberCalls[taskId] ?? _translator.stopAgentTask(taskId);
       if (call != null && _sessionId != null) {
@@ -2010,8 +2254,43 @@ class ClaudeCodeKernel
 
   // --- Questions ---------------------------------------------------------------------
 
+  Future<ApprovalAnswer> _askGuardedAcp(
+    String key,
+    AgentApprovalRequest request,
+    Future<void> cancelled,
+  ) {
+    const deny = ApprovalAnswer(ApprovalDecision.deny);
+    if (!_usingGuardedAcp ||
+        _disposed ||
+        _turn == null ||
+        request.id != key ||
+        !key.startsWith('abyss-dispatch:') ||
+        _guardedAcpApprovals.containsKey(key)) {
+      return Future.value(deny);
+    }
+    final pending = Completer<ApprovalAnswer>();
+    _guardedAcpApprovals[key] = pending;
+    unawaited(
+      cancelled.then<void>((_) {
+        if (identical(_guardedAcpApprovals[key], pending)) answer(key, deny);
+      }),
+    );
+    emit(InteractionRequested(nextSeq, request));
+    return pending.future;
+  }
+
   @override
   void answer(String requestId, InteractionAnswer answer) {
+    if (_guardedAcpApprovals.remove(requestId) case final pending?) {
+      final decision =
+          answer is ApprovalAnswer &&
+              answer.decision == ApprovalDecision.allowOnce
+          ? answer
+          : const ApprovalAnswer(ApprovalDecision.deny);
+      pending.complete(decision);
+      emit(InteractionResolved(nextSeq, requestId));
+      return;
+    }
     final permission = _permissions.remove(requestId);
     if (permission?.sdk case final sdk?) {
       emit(InteractionResolved(nextSeq, requestId));
@@ -2093,6 +2372,11 @@ class ClaudeCodeKernel
           'model': ?(allowed ? picked : null),
           if (!allowed) 'message': message,
         });
+        if (!allowed && AppEdition.isAbyss) {
+          if (permission.toolUseId case final toolUseId?) {
+            _cancelAgentStart(toolUseId);
+          }
+        }
       }
       return;
     }
@@ -2146,23 +2430,32 @@ class ClaudeCodeKernel
 
   String _dispatchContext() {
     final pool = [
-      for (final ref in _cliAgentModels.keys)
+      for (final ref
+          in _launchedOnBuiltinCore
+              ? _builtinSubagentPool
+              : _cliAgentModels.keys)
         if (_providers.hasSubagentModel(ref)) ref,
     ];
     final members = _sessionId == null
         ? <AgentMemberRecord>[]
         : _taskLedger?.membersFor(_sessionId!) ?? <AgentMemberRecord>[];
+    final modelGuidance = _launchedOnBuiltinCore
+        ? 'Allowed child models supported by this built-in core session: ${jsonEncode(pool)}. '
+              'For a new Agent call, select a pool entry based on task fit and put its '
+              'listed model ref into Agent.model. '
+        : 'Allowed child models supported by this CLI session: ${jsonEncode(pool)}. '
+              'CLI model aliases: ${jsonEncode({for (final ref in pool) ref: _cliAgentModels[ref]})}. '
+              'For a new Agent call, select a pool entry based on task fit and put its '
+              'listed alias into Agent.model (the CLI schema accepts aliases, not full refs). ';
     return '<system-reminder>Abyss dispatch mode: '
         '${AbyssWorkbenchSettings.automatic() ? 'automatic' : 'manual approval'}. '
         '${AbyssWorkbenchSettings.automatic() ? 'Automatic dispatch concurrency limit for this main session: ${AbyssWorkbenchSettings.autoDispatchConcurrency()}. Running tasks and pending starts occupy slots; standby members do not. When full, wait for a task to finish; do not retry rejected calls or create replacements. ' : ''}'
-        'Allowed child models supported by this CLI session: ${jsonEncode(pool)}. '
-        'CLI model aliases: ${jsonEncode({for (final ref in pool) ref: _cliAgentModels[ref]})}. '
+        '$modelGuidance'
         'User-configured capability tags (preferences, not guarantees): ${jsonEncode({for (final ref in pool) ref: _providers.subagentCapabilities(ref)})}. '
         'Prefer related standby members; match task requirements to explicit tags. '
         'Use independent context for review, and spread independent tasks across '
         'providers when task fit is comparable. Never invent capability scores. '
-        'For a new Agent call, select a pool entry based on task fit and put its '
-        'listed alias into Agent.model (the CLI schema accepts aliases, not full refs). Do not choose outside '
+        'Do not choose outside '
         'this list or invent model capabilities from names. If no model is available, '
         'work yourself or report the limitation; do not repeatedly retry rejected calls. '
         'Prefer an existing related idle member via SendMessage; keep its bound model. '
@@ -2173,14 +2466,26 @@ class ClaudeCodeKernel
         'Tool permissions remain unchanged.</system-reminder>';
   }
 
-  void _denyDispatch(String requestId, String reason) {
-    _control?.respond(requestId, {
-      'hookSpecificOutput': {
-        'hookEventName': 'PreToolUse',
-        'permissionDecision': 'deny',
-        'permissionDecisionReason': reason,
-      },
-    });
+  void _denyDispatch(
+    String requestId,
+    String reason, {
+    bool hook = true,
+    String? toolUseId,
+  }) {
+    if (hook) {
+      _control?.respond(requestId, {
+        'hookSpecificOutput': {
+          'hookEventName': 'PreToolUse',
+          'permissionDecision': 'deny',
+          'permissionDecisionReason': reason,
+        },
+      });
+    } else {
+      _control?.respond(requestId, {'behavior': 'deny', 'message': reason});
+    }
+    if (toolUseId != null && AppEdition.isAbyss) {
+      _cancelAgentStart(toolUseId);
+    }
     emit(
       ItemUpserted(
         nextSeq,
@@ -2188,6 +2493,14 @@ class ClaudeCodeKernel
         NoticeItem(NoticeKind.warning, reason),
       ),
     );
+  }
+
+  /// Normalizes a built-in core subagent model choice against the current
+  /// custom provider so bare model ids match pool refs (`@provider/model`).
+  String _normalizeBuiltinSubagentModel(String raw) {
+    if (raw.isEmpty || parseModelRef(raw) != null) return raw;
+    if (_custom case (final provider, _)) return modelRef(provider.id, raw);
+    return raw;
   }
 
   /// A child agent (Agent/Task) about to start: put to the user with what
@@ -2213,10 +2526,17 @@ class ClaudeCodeKernel
     final input =
         (request['tool_input'] as Map?)?.cast<String, Object?>() ?? request;
     final continuation = hook && request['tool_name'] == 'SendMessage';
-    if (hook && _taskLedger == null) {
+    final toolUseId =
+        (input['tool_use_id'] ?? request['tool_use_id']) as String?;
+    final abyssAuto =
+        AppEdition.isAbyss && !retry && AbyssWorkbenchSettings.automatic();
+    if ((hook || (abyssAuto && !(_workspace?.approvesAll ?? false))) &&
+        _taskLedger == null) {
       _denyDispatch(
         requestId,
         'Task state is unavailable; no child was started.',
+        hook: hook,
+        toolUseId: toolUseId,
       );
       return;
     }
@@ -2326,11 +2646,18 @@ class ClaudeCodeKernel
       );
       return;
     }
-    if (hook && AbyssWorkbenchSettings.automatic()) {
+    if ((hook || abyssAuto) && AbyssWorkbenchSettings.automatic()) {
       // Never choose the first alias merely because the model omitted its
       // choice. The parent receives the pool inventory in its turn context.
-      final picked = continuation ? model : (assigned.isEmpty ? '' : assigned);
-      final ref = _cliAgentModels.containsKey(picked) ? picked : null;
+      final picked = continuation
+          ? model
+          : hook
+          ? (assigned.isEmpty ? '' : assigned)
+          : _normalizeBuiltinSubagentModel(model);
+      final inPool = _launchedOnBuiltinCore
+          ? _builtinSubagentPool.contains(picked)
+          : _cliAgentModels.containsKey(picked);
+      final ref = inPool ? picked : null;
       final entry = ref == null ? null : _providers.resolveSubagentModel(ref);
       if (ref == null ||
           !_providers.hasSubagentModel(ref) ||
@@ -2341,6 +2668,8 @@ class ClaudeCodeKernel
         _denyDispatch(
           requestId,
           'Automatic dispatch requires a model explicitly selected from the available pool. No task was started.',
+          hook: hook,
+          toolUseId: toolUseId,
         );
         return;
       }
@@ -2357,27 +2686,39 @@ class ClaudeCodeKernel
         _denyDispatch(
           requestId,
           'No dispatch slot is available (limit: $limit). Wait for a running task to finish; do not create a replacement.',
+          hook: hook,
+          toolUseId: toolUseId,
         );
         return;
       }
-      final call = request['tool_use_id'] as String?;
+      final call = toolUseId;
       if (call == null) {
         _denyDispatch(
           requestId,
-          'CLI did not identify this dispatch; no task was started.',
+          'Runtime did not identify this dispatch; no task was started.',
+          hook: hook,
         );
         return;
       }
       _dispatchReservations.add(call);
       if (continuation) _pendingMemberStarts[recipient] = call;
-      final alias = _cliAgentModels[ref]!;
-      control.respond(requestId, {
-        'hookSpecificOutput': {
-          'hookEventName': 'PreToolUse',
-          'permissionDecision': 'allow',
-          if (!continuation) 'updatedInput': {...input, 'model': alias},
-        },
-      });
+      if (hook) {
+        final alias = _launchedOnBuiltinCore ? null : _cliAgentModels[ref];
+        control.respond(requestId, {
+          'hookSpecificOutput': {
+            'hookEventName': 'PreToolUse',
+            'permissionDecision': 'allow',
+            if (!continuation && alias != null)
+              'updatedInput': {...input, 'model': alias},
+          },
+        });
+      } else {
+        control.respond(requestId, {
+          'behavior': 'allow',
+          'model': model,
+          'approval_status': 'automatic',
+        });
+      }
       emit(
         ItemUpserted(
           nextSeq,
@@ -2669,7 +3010,12 @@ class ClaudeCodeKernel
   @override
   List<KernelAgentMember> get agentMembers {
     final id = _sessionId;
-    if (id == null || _taskLedger == null || _context.chatOnly) return const [];
+    if (standaloneAcp ||
+        id == null ||
+        _taskLedger == null ||
+        _context.chatOnly) {
+      return const [];
+    }
     final tasks = _taskLedger!.tasksFor(id);
     return [
       for (final state in _taskLedger!.memberStatesFor(id))
@@ -2698,7 +3044,12 @@ class ClaudeCodeKernel
     bool? enabled,
     bool? archived,
   }) {
-    if (_context.chatOnly || _sessionId == null || _taskLedger == null) return;
+    if (standaloneAcp ||
+        _context.chatOnly ||
+        _sessionId == null ||
+        _taskLedger == null) {
+      return;
+    }
     _taskLedger!.updateMember(
       _sessionId!,
       id,
@@ -2716,6 +3067,7 @@ class ClaudeCodeKernel
     await _ledgerReady;
     final ledger = _taskLedger;
     if (_disposed ||
+        standaloneAcp ||
         _context.chatOnly ||
         session == null ||
         session != _sessionId ||
@@ -2876,6 +3228,7 @@ class ClaudeCodeKernel
   }
 
   void _agentChanged(String call, AgentItem item) {
+    if (standaloneAcp) return;
     final ledger = _taskLedger;
     final session = _sessionId;
     if (ledger == null || session == null) return;
@@ -2921,6 +3274,7 @@ class ClaudeCodeKernel
   }
 
   void _recordAgentTask(Map<String, Object?> message) {
+    if (standaloneAcp) return;
     final ledger = _taskLedger;
     final session = _sessionId;
     if (ledger == null || session == null) return;
@@ -3180,6 +3534,10 @@ class ClaudeCodeKernel
     final request = (message['request'] as Map?)?.cast<String, Object?>();
     final control = _control;
     if (id == null || request == null || control == null) return;
+    if (_usingGuardedAcp || _usingAcpPreview) {
+      control.refuse(id, 'This ACP session does not expose host control tools');
+      return;
+    }
     switch (request['subtype']) {
       case 'can_use_tool':
         unawaited(_permission(id, request));
@@ -3209,7 +3567,16 @@ class ClaudeCodeKernel
   static const _approveAgent = 'baocode-approve-agent';
   static const _editTools = 'Edit|Write|MultiEdit|NotebookEdit';
 
-  Map<String, Object?> get _hooks => {
+  Map<String, Object?> get _hooks =>
+      _hooksFor(agentMatcher: 'Agent|Task|SendMessage');
+
+  /// Built-in core hooks: `Agent`/`Task` already route through `can_use_agent`
+  /// (`agent_approval_v1`), so only `SendMessage` continuations need a
+  /// `PreToolUse` callback — avoiding double approval prompts.
+  Map<String, Object?> get _builtinHooks =>
+      _hooksFor(agentMatcher: 'SendMessage');
+
+  Map<String, Object?> _hooksFor({required String agentMatcher}) => {
     'PreToolUse': [
       if (_editWatch != null)
         {
@@ -3221,7 +3588,7 @@ class ClaudeCodeKernel
           // Agent is the wire tool name, even when the CLI reports Task in
           // its init list. This is before the child is made, unlike
           // SubagentStart. Do not let an unanswered callback start it.
-          'matcher': 'Agent|Task|SendMessage',
+          'matcher': agentMatcher,
           'hookCallbackIds': [_approveAgent],
           'onFailure': 'block',
           'timeout': 3600,
@@ -3742,8 +4109,8 @@ class ClaudeCodeKernel
 
   @override
   Future<void> refreshUsage() {
-    // Antigravity ACP has no official quota API.
-    if (_onAgy) {
+    // Antigravity ACP has no official quota API and must not start a CLI probe.
+    if (_onAgy || guardedAcp != null) {
       _reportStats();
       return Future.value();
     }
@@ -4744,7 +5111,7 @@ class ClaudeCodeKernel
     if (RemoteLocation.hostOf(_cwd) case final host?) {
       return remoteCoreOf(host) != SshCore.builtin;
     }
-    return _providers.builtinAvailable;
+    return _effectiveLocalCore == ClaudeCore.cli;
   }
 
   /// Whether Claude Code as set up where this session runs is in the picker.
@@ -4753,6 +5120,15 @@ class ClaudeCodeKernel
   /// The provider and model [ref] picks if offered in this session
   /// (see [_agyOffered]).
   (ModelProvider, ProviderModel)? _resolveCustom(String? ref) {
+    if (_isAbyssAcpRef(ref)) {
+      final model = _providers.resolveAbyssAcp(ref);
+      if (model == null || !_allowsAcpChoice(ref)) return null;
+      final (provider, info) = model;
+      final offered = _lockedToAcp || abyssAcpPreview == null
+          ? abyssAcpHost?.offers(provider, info, _abyssAcpContext) == true
+          : abyssAcpPreview!.offers(info.id);
+      return offered ? model : null;
+    }
     final resolved = _providers.resolve(ref);
     if (resolved == null) return null;
     final (provider, info) = resolved;
@@ -4767,7 +5143,8 @@ class ClaudeCodeKernel
     for (final provider in _providers.enabled) {
       if (provider.protocol == ProviderProtocol.agy && !_agyOffered) continue;
       for (final info in provider.enabledModels) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy && !_agyOffered) {
+        if (provider.protocolOf(info) == ProviderProtocol.agy &&
+            (AppEdition.isAbyss || !_agyOffered)) {
           continue;
         }
         return modelRef(provider.id, info.id);
@@ -4794,37 +5171,93 @@ class ClaudeCodeKernel
     _ => ClaudeTranslator.claudeCodeKernelId,
   };
 
-  String get _activeKernelId => _kernelIdOf(_model);
+  String get _activeKernelId =>
+      guardedAcp != null || _lockedToAcp || _lockedToAcpPreview
+      ? ClaudeTranslator.antigravityKernelId
+      : _kernelIdOf(_model);
 
-  /// Whether Antigravity's models are offered here: on local projects, SSH
-  /// projects, and bots alike — but never in Abyss, which runs the external
-  /// Claude Code CLI alone.
-  bool get _agyOffered => !AppEdition.isAbyss;
+  AbyssAcpReleaseContext get _abyssAcpContext => AbyssAcpReleaseContext(
+    local:
+        (_context.cwd != null || _context.resume != null) &&
+        !RemoteLocation.isRemote(_cwd),
+    chatOnly: _context.chatOnly,
+    approvesAll: _workspace?.approvesAll ?? false,
+  );
 
-  /// Abyss runs the external Claude Code CLI, nothing else: a model ref it
-  /// can no longer reach (an Antigravity one, now that ACP is not offered,
-  /// or one of an upstream gone) and an SSH host set to BaoCode's own core
-  /// fail here, before a transport is started.
-  void _abyssExternalOnly() {
+  bool _isAbyssAcpRef(String? ref) =>
+      AppEdition.isAbyss && _providers.isAgyRef(ref);
+
+  bool get _agyOffered {
+    if (!AppEdition.isAbyss) return true;
+    if (_abyssAcpContext.refusedReason != null) return false;
+    if (_lockedToAcp || abyssAcpPreview == null) {
+      return !_lockedToAcpPreview &&
+          abyssAcpHost?.canSetUp == true &&
+          (_lockedToAcp || _context.resume == null);
+    }
+    return _context.desktopInteractive &&
+        abyssAcpPreview!.enabled &&
+        (_lockedToAcpPreview || _context.resume == null);
+  }
+
+  bool _allowsAcpChoice(String? ref) =>
+      _agyOffered &&
+      ((!_conversationStarted && !_lockedToAcp && !_lockedToAcpPreview) ||
+          ref == _pickedModel);
+
+  Future<ClaudeCodeTransport> _startProductAcp(
+    ClaudeLaunch launch,
+    AgentTaskLedger ledger,
+    AbyssTeamApprove approve,
+    void Function() tasksChanged,
+  ) async {
+    // Re-evaluate after earlier asynchronous initialization. A stale model,
+    // revoked sign-in or widened workspace must never make it to the host.
+    _verifyAbyssExecution();
+    final chosen = _providers.resolveAbyssAcp(_pickedModel);
+    if (chosen == null || chosen.$2.id != launch.model) {
+      throw const ClaudeUnavailable('The selected Antigravity model changed');
+    }
+    return abyssAcpHost!.acquire((
+      providerId: chosen.$1.id,
+      launch: launch,
+      ledger: ledger,
+      approve: approve,
+      tasksChanged: tasksChanged,
+    ), _abyssAcpContext);
+  }
+
+  /// Reject stale or unavailable selected models before any transport starts.
+  void _verifyAbyssExecution() {
     if (!AppEdition.isAbyss) return;
-    final ref = _model;
+    final ref = _pickedModel;
+    if (_lockedToAcp || _lockedToAcpPreview || _isAbyssAcpRef(ref)) {
+      if (_isAbyssAcpRef(ref) && _resolveCustom(ref) != null) return;
+      throw const ClaudeUnavailable(
+        'Antigravity ACP is unavailable for this Abyss conversation',
+        detail:
+            'A verified official runtime, signed-in model and eligible '
+            'local session are required. No alternate session was started.',
+      );
+    }
     if (ref != null && parseModelRef(ref) != null) {
       final resolved = _providers.resolve(ref);
       if (resolved == null) {
         throw ClaudeUnavailable(
           'The model this conversation was on is no longer available',
           detail:
-              'Pick another model. Abyss runs the external Claude Code CLI '
-              'only.',
+              'Pick another enabled model in Settings → Models before '
+              'continuing.',
         );
       }
       final (provider, info) = resolved;
-      if (provider.protocolOf(info) == ProviderProtocol.agy) {
+      if (provider.protocolOf(info) == ProviderProtocol.agy ||
+          provider.protocolOf(info) == ProviderProtocol.antigravity) {
         throw const ClaudeUnavailable(
           'Antigravity models cannot run in Abyss',
           detail:
-              'Abyss runs the external Claude Code CLI only. Pick another '
-              'model.',
+              'Antigravity ACP does not support Abyss unified pre-execution '
+              'subagent approval. Pick another model.',
         );
       }
     }
@@ -4832,9 +5265,8 @@ class ClaudeCodeKernel
       if (remoteCoreOf(host) == SshCore.builtin) {
         throw const ClaudeUnavailable(
           'This SSH host is set to BaoCode\'s built-in core, which Abyss '
-          'does not run',
-          detail:
-              'Set the host to its own Claude Code CLI in Settings → SSH.',
+          'does not run over SSH',
+          detail: 'Set the host to its own Claude Code CLI in Settings → SSH.',
         );
       }
     }
@@ -4859,16 +5291,15 @@ class ClaudeCodeKernel
       for (final entry in _providers.subagentPoolEntries)
         if (entry.provider case final upstream?)
           // Abyss's subagents run on the external CLI too: never ACP's.
-          if (!AppEdition.isAbyss ||
-              upstream.protocol != ProviderProtocol.agy)
-          if (entry.model case final model?)
-            if (upstream.enabled &&
-                upstream.connected &&
-                model.enabled &&
-                !model.missing)
-              upstream.id == provider.id
-                  ? model.id
-                  : modelRef(upstream.id, model.id),
+          if (!AppEdition.isAbyss || upstream.protocol != ProviderProtocol.agy)
+            if (entry.model case final model?)
+              if (upstream.enabled &&
+                  upstream.connected &&
+                  model.enabled &&
+                  !model.missing)
+                upstream.id == provider.id
+                    ? model.id
+                    : modelRef(upstream.id, model.id),
     ];
   }
 
@@ -4947,6 +5378,8 @@ class ClaudeCodeKernel
   /// the conversation has not begun; else as the next message is sent,
   /// which resumes it there).
   void _selectModel(String id, {bool keep = true}) {
+    if ((_lockedToAcp || _lockedToAcpPreview) && id != _pickedModel) return;
+    if (_isAbyssAcpRef(id) && _resolveCustom(id) == null) return;
     if (keep) _keepModelSettings();
     // Picked again over the one answering in its place: switched back to.
     final again = _fallback != null;
@@ -5110,15 +5543,22 @@ class ClaudeCodeKernel
   @override
   late final KernelChoiceSource model = _Choice(
     options: () {
-      final providers = [
-        for (final provider in _providers.enabled)
-          if (provider.protocol != ProviderProtocol.agy || _agyOffered)
-            provider,
-      ];
+      final providers = AppEdition.isAbyss
+          ? [
+              for (final provider in _providers.providers)
+                if (provider.enabled &&
+                    (provider.protocol == ProviderProtocol.agy
+                        ? _agyOffered
+                        : !_lockedToAcp &&
+                              !_lockedToAcpPreview &&
+                              provider.protocol.supportedInEdition))
+                  provider,
+            ]
+          : _providers.enabled;
       return [
         // Shown unless turned off in Settings → Models; never on BaoCode's
         // own core, which runs on the upstreams alone.
-        if (_builtinOffered)
+        if (_builtinOffered && !_lockedToAcp && !_lockedToAcpPreview)
           if (_models.isEmpty)
             // Its models not known (it is not logged in, or no session has
             // started on it yet): picking this starts one, which lists them.
@@ -5147,26 +5587,35 @@ class ClaudeCodeKernel
               ),
         for (final provider in providers)
           for (final info in provider.enabledModels)
-            KernelOption(
-              modelRef(provider.id, info.id),
-              provider.labelOf(info),
-              Icons.hub_outlined,
-              [
-                info.id,
-                if (info.contextWindow case final tokens?) formatTokens(tokens),
-              ].join(' · '),
-              group: KernelOptionGroup(
-                provider.id,
-                provider.name,
-                warning: _providers.error(provider.id),
-                iconBuilder: _providerIcon(provider.id),
+            if (!AppEdition.isAbyss ||
+                provider.protocolOf(info) != ProviderProtocol.agy ||
+                _resolveCustom(modelRef(provider.id, info.id)) != null)
+              KernelOption(
+                modelRef(provider.id, info.id),
+                provider.labelOf(info),
+                Icons.hub_outlined,
+                [
+                  info.id,
+                  if (info.contextWindow case final tokens?)
+                    formatTokens(tokens),
+                ].join(' · '),
+                group: KernelOptionGroup(
+                  provider.id,
+                  provider.name,
+                  warning: _providers.error(provider.id),
+                  iconBuilder: _providerIcon(provider.id),
+                ),
+                iconBuilder: _modelIcon(provider.id, info.id),
               ),
-              iconBuilder: _modelIcon(provider.id, info.id),
-            ),
       ];
     },
     selected: () {
-      if (_custom != null) return _model;
+      if (_custom != null ||
+          _lockedToAcp ||
+          _lockedToAcpPreview ||
+          _isAbyssAcpRef(_pickedModel)) {
+        return _model;
+      }
       // BaoCode's own core with no upstream: none to run on.
       if (!_builtinAvailable) return null;
       return switch (_currentModel?.value) {
@@ -5364,14 +5813,20 @@ class ClaudeCodeKernel
 
   /// The CLI's permission mode for what is picked: the approvals, but in
   /// Plan.
-  String get _mode => _work == 'plan' ? 'plan' : _cliApproval;
+  String get _mode => !standaloneAcp && _work == 'plan' ? 'plan' : _cliApproval;
 
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
   /// about otherwise is approved in [_permission].
-  String get _cliApproval =>
-      _approval == 'bypassPermissions' ? 'acceptEdits' : _approval;
+  bool get _onlyManualAcpApproval =>
+      _lockedToAcp || _usingGuardedAcp || _isAbyssAcpRef(_pickedModel);
+
+  String get _cliApproval => _onlyManualAcpApproval
+      ? 'default'
+      : _approval == 'bypassPermissions'
+      ? 'acceptEdits'
+      : _approval;
 
   /// What is still asked in full access: the user's own ask rules, tools
   /// that require user interaction, and what a host is told to act on
@@ -5447,9 +5902,15 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource mode = _Choice(
-    options: () => _works,
-    selected: () => _work,
+    options: () => standaloneAcp
+        ? [
+            for (final work in _works)
+              if (work.id == 'ask') work,
+          ]
+        : _works,
+    selected: () => standaloneAcp ? 'ask' : _work,
     select: (id) {
+      if (standaloneAcp) return;
       _work = id;
       _applyMode();
     },
@@ -5459,10 +5920,14 @@ class ClaudeCodeKernel
   late final KernelChoiceSource permission = _Choice(
     options: () => [
       for (final option in _approvals)
-        if (option.id != 'auto' || _classifies) option,
+        if (_onlyManualAcpApproval
+            ? option.id == 'default'
+            : option.id != 'auto' || _classifies)
+          option,
     ],
-    selected: () => _approval,
+    selected: () => _onlyManualAcpApproval ? 'default' : _approval,
     select: (id) {
+      if (_onlyManualAcpApproval) return;
       _approval = id;
       _applyMode();
     },

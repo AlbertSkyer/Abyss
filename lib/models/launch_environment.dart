@@ -6,6 +6,9 @@ import 'upstream.dart';
 /// asks for.
 typedef ProxyEndpoint = ({String baseUrl, String token});
 
+/// A worker's revocable, single-model access to the local proxy.
+typedef WorkerProxyGrant = ({ProxyEndpoint endpoint, void Function() revoke});
+
 /// The base URL on which BaoCode routes provider-qualified model names.
 Uri modelProxyUrl(int port, String providerId) => Uri(
   scheme: 'http',

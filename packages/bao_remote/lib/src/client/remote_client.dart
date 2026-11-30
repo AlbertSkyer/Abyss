@@ -10,6 +10,7 @@ import '../claude/claude_release.dart';
 import '../claude/claude_sessions.dart';
 import '../claude/claude_unavailable.dart';
 import '../claude/staged_skills.dart';
+import '../edition.dart';
 import '../files/browse.dart';
 import '../files/ide_file.dart';
 import '../files/recursive_watch.dart';
@@ -206,7 +207,7 @@ extension on RpcPeer {
 /// The app's side of a connection to a remote host's server: its methods
 /// typed, its streams and processes fed by their notifications.
 class RemoteClient {
-  RemoteClient(this.peer) {
+  RemoteClient(this.peer, {this.expectedEdition = RemoteEdition.name}) {
     final handlers = peer.notificationHandlers;
     handlers[RemoteProtocol.streamData] = (params) {
       final args = _map(params);
@@ -307,7 +308,7 @@ class RemoteClient {
       final args = _map(params);
       final open = onCode;
       final error = open == null
-          ? 'BaoCode cannot open files from here.'
+          ? '$expectedEdition cannot open files from here.'
           : await open(args['cwd'] as String? ?? '', [
               for (final arg in args['args'] as List? ?? const [])
                 if (arg is String) arg,
@@ -318,6 +319,9 @@ class RemoteClient {
   }
 
   final RpcPeer peer;
+
+  /// The edition this client expects the server to report in [RemoteHello].
+  final String expectedEdition;
 
   /// Opens what the `code` command was given in a terminal there: its
   /// folder and its arguments; says what went wrong, for the command to
@@ -385,12 +389,14 @@ class RemoteClient {
   ]) async => await peer.request(method, params, cancel) as T;
 
   /// Asks the server what it is; fails with a [RemoteException] for one
-  /// that speaks another version of the protocol.
-  Future<RemoteHello> initialize() async {
+  /// that speaks another version of the protocol or belongs to another edition.
+  Future<RemoteHello> initialize({String? expectedEdition}) async {
+    final expected = expectedEdition ?? this.expectedEdition;
     final hello = RemoteHello.fromJson(
       _map(
         await peer.request(RemoteProtocol.initialize, {
           'protocol': RemoteProtocol.version,
+          'edition': expected,
         }),
       ),
     );
@@ -399,6 +405,19 @@ class RemoteClient {
         'The remote server speaks protocol ${hello.protocol}, not '
         '${RemoteProtocol.version}',
         type: 'version',
+      );
+    }
+    if (hello.edition != expected) {
+      throw RemoteException(
+        'The remote server is ${hello.edition}, not $expected',
+        type: 'edition',
+      );
+    }
+    if (expected == 'Abyss' && hello.claudeConfigDir.isEmpty) {
+      throw const RemoteException(
+        'The Abyss remote server did not report an isolated Claude config '
+        'directory',
+        type: 'edition',
       );
     }
     return this.hello = hello;
@@ -842,15 +861,21 @@ class RemoteClient {
   }
 
   /// What the session [id] kept of its goal (see [ClaudeSessions.goal]).
-  Future<List<Map<String, Object?>>> claudeGoal(String id) async => [
+  Future<List<Map<String, Object?>>> claudeGoal(
+    String id, {
+    String? projectPath,
+  }) async => [
     for (final entry in await _call<List>(RemoteProtocol.claudeGoal, {
       'id': id,
+      'projectPath': ?projectPath,
     }))
       _map(entry),
   ];
 
-  Future<void> claudeDelete(String id) =>
-      _call(RemoteProtocol.claudeDelete, {'id': id});
+  Future<void> claudeDelete(String id, {String? projectPath}) => _call(
+    RemoteProtocol.claudeDelete,
+    {'id': id, 'projectPath': ?projectPath},
+  );
 
   /// Copies the session [id] into [into] (see [ClaudeSessions.fork]): the
   /// new session's file.
@@ -859,11 +884,13 @@ class RemoteClient {
     String into, {
     String? before,
     String? title,
+    String? projectPath,
   }) => _call(RemoteProtocol.claudeFork, {
     'id': id,
     'into': into,
     'before': ?before,
     'title': ?title,
+    'projectPath': ?projectPath,
   });
 
   Future<String?> claudeUsageOffBy() => _call(RemoteProtocol.claudeUsageOffBy);

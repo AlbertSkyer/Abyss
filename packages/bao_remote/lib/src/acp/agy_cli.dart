@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import '../edition.dart';
 import '../platform/app_paths.dart';
 import '../platform/machine_platform.dart';
 import '../server/server_agy.dart' show ServerAgyRuntime;
@@ -252,7 +253,7 @@ Future<int> runAgyCommandLine(
     line.agyRoot ??
         p.join(
           AppPaths.home(environment),
-          '.baocode-server',
+          RemoteEdition.serverRoot,
           'data',
           'antigravity',
         ),

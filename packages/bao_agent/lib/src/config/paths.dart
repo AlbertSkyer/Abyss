@@ -13,8 +13,14 @@ class AgentPaths {
   }) : tempDir =
            tempDir ?? (Platform.isWindows ? Directory.systemTemp.path : '/tmp');
 
-  /// From [environment]: `CLAUDE_CONFIG_DIR` (or BaoCode's own variable for
-  /// it), else `~/.claude`.
+  static const _isAbyss =
+      String.fromEnvironment('APP_EDITION', defaultValue: 'BaoCode') == 'Abyss';
+  static const _claudeDataPathVariable = _isAbyss
+      ? 'ABYSS_CLAUDE_DATA_PATH'
+      : 'BAOCODE_CLAUDE_DATA_PATH';
+
+  /// From [environment]: `CLAUDE_CONFIG_DIR` (or this edition's own variable
+  /// for it), else `~/.claude`.
   factory AgentPaths.from(
     Map<String, String> environment, {
     String? configDir,
@@ -24,7 +30,7 @@ class AgentPaths {
     final config =
         configDir ??
         [
-          environment['BAOCODE_CLAUDE_DATA_PATH'],
+          environment[_claudeDataPathVariable],
           environment['CLAUDE_CONFIG_DIR'],
         ].whereType<String>().where((dir) => dir.isNotEmpty).firstOrNull ??
         p.join(home, '.claude');

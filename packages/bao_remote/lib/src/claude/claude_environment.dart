@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:meta/meta.dart';
 import 'package:path/path.dart' as p;
 
+import '../edition.dart';
 import '../platform/app_paths.dart';
 
 /// The environment Claude Code runs in, as the user's shell has it: what
@@ -18,7 +19,7 @@ abstract final class ClaudeEnvironment {
   /// Names the directory Claude Code keeps its state in (`projects`,
   /// `file-history`, …), e.g. a build's own; the installed `~/.claude`
   /// when unset.
-  static const dataPathVariable = 'BAOCODE_CLAUDE_DATA_PATH';
+  static const dataPathVariable = RemoteEdition.claudeDataPathVariable;
 
   /// Keeps Claude Code to essential traffic: no request for the plan
   /// usage either.

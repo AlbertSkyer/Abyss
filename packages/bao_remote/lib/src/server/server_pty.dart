@@ -6,6 +6,7 @@ import 'package:bao_conpty/bao_conpty.dart';
 import 'package:path/path.dart' as p;
 
 import '../claude/claude_environment.dart';
+import '../edition.dart';
 import '../files/browse.dart' show windowsAppExecutionAliasExists;
 import '../platform/process_tree.dart';
 import '../protocol.dart';
@@ -30,6 +31,7 @@ class ServerPty {
     void Function(String message)? log,
     Future<String?> Function()? claudeDirectory,
     this._cli,
+    this.edition = RemoteEdition.name,
   }) : _log = log ?? ((_) {}),
        _claudeDirectory = claudeDirectory ?? (() async => null) {
     final handlers = _peer.handlers;
@@ -90,6 +92,7 @@ class ServerPty {
 
   /// The `code` command of the terminals, where there is one.
   final ServerCli? _cli;
+  final String edition;
   final Map<int, _Terminal> _ptys = {};
   int _nextId = 0;
 
@@ -137,6 +140,7 @@ class ServerPty {
       os: os,
       locale: args['locale'] as String?,
       version: args['version'] as String?,
+      program: RemoteEdition.terminalProgramFor(edition),
     );
     // The app's for the host's terminals (where adb's server is, say).
     if (args['environment'] case final Map<Object?, Object?> extra) {

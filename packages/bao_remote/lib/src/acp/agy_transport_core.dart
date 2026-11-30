@@ -18,6 +18,7 @@ import 'control_channel.dart';
 import 'handoff.dart';
 import 'mcp_endpoint.dart';
 import 'mcp_http_server.dart';
+import 'primary_session.dart';
 import 'swarm_model.dart';
 import 'swarm_watcher.dart';
 
@@ -42,6 +43,8 @@ class AgyLaunchOptions {
     this.baseEnvironment,
     this.brainDir,
     this.appendedSystemPrompt,
+    this.primarySessionPolicy,
+    this.standalonePreview = false,
   });
 
   factory AgyLaunchOptions.fromJson(Map<String, Object?> json) =>
@@ -75,6 +78,12 @@ class AgyLaunchOptions {
         },
         brainDir: json['brainDir'] as String?,
         appendedSystemPrompt: json['appendedSystemPrompt'] as String?,
+        primarySessionPolicy: switch (json['primarySessionPolicy']) {
+          final Map<Object?, Object?> policy =>
+            AgyPrimarySessionPolicy.fromJson(policy.cast<String, Object?>()),
+          _ => null,
+        },
+        standalonePreview: json['standalonePreview'] as bool? ?? false,
       );
 
   final String cwd;
@@ -95,6 +104,23 @@ class AgyLaunchOptions {
   final String? brainDir;
   final String? appendedSystemPrompt;
 
+  /// Opt-in host ownership policy for Abyss-controlled primary sessions.
+  ///
+  /// Null keeps BaoCode's existing behaviour: [cwd] is both the conversation's
+  /// project and the ACP working directory, and resume follows the sync marker
+  /// as before. When set, see [AgyPrimarySessionPolicy].
+  final AgyPrimarySessionPolicy? primarySessionPolicy;
+
+  /// Whether this is Abyss's independent Antigravity preview.
+  ///
+  /// The preview is a distinct mode from the Abyss-hosted team session: it
+  /// requires a [primarySessionPolicy] and its host ownership store, appends a
+  /// fixed conversation-only prompt, sends no app or team MCP servers, grants
+  /// no tool permission automatically, forwards no native slash command,
+  /// carries no handoff or attachment, and must confirm the exact model. The
+  /// default (false) is BaoCode's unchanged behaviour.
+  final bool standalonePreview;
+
   Map<String, Object?> toJson() => {
     'cwd': cwd,
     if (resume != null) 'resume': resume,
@@ -114,6 +140,9 @@ class AgyLaunchOptions {
     if (brainDir != null) 'brainDir': brainDir,
     if (appendedSystemPrompt != null)
       'appendedSystemPrompt': appendedSystemPrompt,
+    if (primarySessionPolicy != null)
+      'primarySessionPolicy': primarySessionPolicy!.toJson(),
+    if (standalonePreview) 'standalonePreview': true,
   };
 
   /// Default BaoCode chat formatting/citation prompt appended when
@@ -164,6 +193,35 @@ Writing style:
 </formatting>''';
 }
 
+/// What the independent preview tells `agy` of itself at `initialize`.
+///
+/// It is Abyss's own client identity, not BaoCode's, and it offers no host
+/// side capability: no file or terminal access, and no `elicitation` forms
+/// (the preview answers no host method on the model's behalf).
+const _agyPreviewHello = {
+  'protocolVersion': 1,
+  'clientCapabilities': {
+    'fs': {'readTextFile': false, 'writeTextFile': false},
+    'terminal': false,
+  },
+  'clientInfo': {'name': 'abyss', 'title': 'Abyss', 'version': '1'},
+};
+
+/// The fixed system prompt of the independent preview.
+///
+/// It is behaviour guidance, not an execution gate: the preview's host side
+/// also sends no team MCP, grants no permission automatically, and forwards
+/// no native command. Nothing here should be treated as a sandbox.
+const _agyPreviewSystemPrompt =
+    'You are the Abyss Antigravity chat in an independent preview. Answer '
+    'only as a conversation. Do not call file, command, network, browser, or '
+    'any other native tool. Do not start, resume, wake, or delegate to native '
+    'subagents, Swarm teams, or background tasks, and do not use native slash '
+    'commands. If the user asks for work that needs those abilities, explain '
+    'that this preview session is conversation-only and cannot execute it, '
+    'and do not promise any approval. Never claim that anything outside this '
+    'conversation was read, run, or changed.';
+
 /// Pure-Dart Antigravity ACP session transport: translates between Claude
 /// Code's stream-json protocol and `agy acp` (JSON-RPC 2.0 over stdio),
 /// persisting conversations in Claude Code's jsonl layout, serving SDK MCP
@@ -176,6 +234,9 @@ class AgyTransportCore {
     this._store,
     this._environment, {
     String? brainDir,
+    this._resumedStore = false,
+    this._ownership,
+    this._protectedMcpServer,
   }) : _brainDir = brainDir ?? options.brainDir {
     _mode = options.permissionMode ?? 'default';
     if (_mode != 'plan') _modeBeforePlan = _mode;
@@ -247,30 +308,211 @@ class AgyTransportCore {
   final SessionStore _store;
   final Map<String, String> _environment;
   final String? _brainDir;
+
+  /// Whether [options].resume named a conversation file that existed when this
+  /// transport started, i.e. the user reopened a kept conversation.
+  final bool _resumedStore;
+
+  /// The host's authoritative ownership store, required by a protected
+  /// session and kept outside this conversation's file.
+  final AgyPrimarySessionOwnership? _ownership;
+  final String? _protectedMcpServer;
+  static const _protectedMcpTools = {
+    'request_dispatch',
+    'task_status',
+    'list_members',
+  };
   SwarmWatcher? _swarmWatcher;
   SwarmSnapshot? _swarm;
 
   String get sessionId => _store.sessionId;
 
+  /// Authenticated predeclared MCP requests must belong to the live primary
+  /// conversation and its current prompt, not merely know the endpoint URL.
+  bool acceptsProtectedMcpCall(Object? conversationId, String? server) =>
+      options.primarySessionPolicy != null &&
+      !options.standalonePreview &&
+      !_closed &&
+      _open &&
+      _protectedMcpServer != null &&
+      server == _protectedMcpServer &&
+      conversationId is String &&
+      conversationId == _agySession &&
+      _turn?.cancelled == false &&
+      _turn?.prompt != null;
+
+  /// Consumes the runtime permission paired with this exact MCP call. This
+  /// does not approve a task: the desktop still has to approve any dispatch.
+  bool consumeProtectedMcpCall(
+    Object? conversationId,
+    String? server,
+    Object? tool,
+    Object? arguments,
+  ) {
+    if (!acceptsProtectedMcpCall(conversationId, server) ||
+        !_protectedMcpTools.contains(tool) ||
+        arguments is! Map) {
+      return false;
+    }
+    final key = _protectedMcpKey(tool, arguments);
+    final turn = _turn!;
+    if (key == null || !turn.protectedMcpPermits.remove(key)) return false;
+    turn.spentProtectedMcpPermits.add(key);
+    return true;
+  }
+
+  static String? _protectedMcpKey(Object? tool, Map arguments) {
+    // All three team tools accept only flat string arguments.
+    if (arguments.length > 3 ||
+        arguments.entries.any(
+          (entry) =>
+              entry.key is! String ||
+              entry.value is! String ||
+              (entry.key as String).length > 64 ||
+              (entry.value as String).length > 16000,
+        )) {
+      return null;
+    }
+    return jsonEncode([
+      tool,
+      {
+        for (final key in arguments.keys.cast<String>().toList()..sort())
+          key: arguments[key],
+      },
+    ]);
+  }
+
   static Future<AgyTransportCore> start(
     AgyLaunchOptions options, {
     required AgyRuntime runtime,
     String? brainDir,
+    AgyPrimarySessionOwnership? ownership,
+    String? protectedMcpServer,
   }) async {
     if (!Directory(options.cwd).existsSync()) {
       throw ClaudeFolderGone(options.cwd);
     }
-    if (await runtime.version() == null) {
+    final version = await runtime.version();
+    if (version == null) {
       throw const ClaudeUnavailable(
         'Antigravity is not installed',
         detail: 'Install it in Settings → Models → Antigravity.',
       );
     }
+    final policy = options.primarySessionPolicy;
+    if (policy != null) {
+      // Fail before any process is started or RPC forwarded.
+      if (ownership == null) {
+        throw const ClaudeUnavailable(
+          'A protected Antigravity session needs a host ownership store',
+          detail: 'The session cannot be recorded or verified without one.',
+        );
+      }
+      if (!options.persist) {
+        throw const ClaudeUnavailable(
+          'A protected Antigravity session cannot be kept',
+          detail:
+              'Its provenance must be written durably before the first '
+              'prompt.',
+        );
+      }
+      if (version != policy.runtime) {
+        throw ClaudeUnavailable(
+          'Antigravity ${policy.runtime} is required for this protected '
+          'session',
+          detail: 'This machine runs $version.',
+        );
+      }
+      if (!samePrimaryProject(policy.project, options.cwd)) {
+        throw const ClaudeUnavailable(
+          'The protected Antigravity session belongs to another project',
+          detail:
+              'The Abyss session project and the conversation folder differ.',
+        );
+      }
+      // Only the isolated workspace is reachable; widening it is refused.
+      if (options.directories.isNotEmpty) {
+        throw const ClaudeUnavailable(
+          'A protected Antigravity session cannot reach extra directories',
+          detail: 'Its ACP process works in the isolated workspace alone.',
+        );
+      }
+      if (options.approvesAll) {
+        throw const ClaudeUnavailable(
+          'A protected Antigravity session cannot approve every tool',
+          detail: 'Its main session does not grant broad write or run tools.',
+        );
+      }
+      if (options.permissionMode case final mode?
+          when mode != 'default' && mode != 'plan') {
+        throw ClaudeUnavailable(
+          'A protected Antigravity session cannot run in "$mode" mode',
+          detail: 'Only "default" and "plan" are allowed.',
+        );
+      }
+      final workspace = policy.workspaceDir;
+      if (workspace.trim().isEmpty || !Directory(workspace).existsSync()) {
+        throw ClaudeFolderGone(workspace);
+      }
+    }
+    if (options.standalonePreview) {
+      // The independent preview is an explicit mode, never a fallback: it
+      // needs the primary binding and ownership checked above, an exact
+      // model, and none of the team's host-side additions.
+      if (policy == null) {
+        throw const ClaudeUnavailable(
+          'The independent Antigravity preview needs a primary session binding',
+          detail: 'It runs only as a host-owned, verified primary session.',
+        );
+      }
+      if (options.model == null || options.model!.trim().isEmpty) {
+        throw const ClaudeUnavailable(
+          'The independent Antigravity preview needs an exact model',
+          detail: 'Choose the model the official account reported first.',
+        );
+      }
+      if (options.sdkServers.isNotEmpty) {
+        throw const ClaudeUnavailable(
+          'The independent Antigravity preview cannot attach app servers',
+          detail: 'It has no Abyss team MCP or other host-provided tools.',
+        );
+      }
+      if (policy.dynamicMcpServers) {
+        throw const ClaudeUnavailable(
+          'The independent Antigravity preview cannot inject MCP servers',
+          detail: 'It has no Abyss team MCP or other host-provided tools.',
+        );
+      }
+      if (protectedMcpServer != null) {
+        throw const ClaudeUnavailable(
+          'The independent Antigravity preview has no protected MCP server',
+          detail: 'It does not expose a team dispatch endpoint.',
+        );
+      }
+      // The preview is never pointed at the conversation's project folder.
+      final projectDir = p.normalize(p.absolute(options.cwd));
+      final previewDir = p.normalize(p.absolute(policy.workspaceDir));
+      if (p.equals(projectDir, previewDir) ||
+          p.isWithin(projectDir, previewDir) ||
+          p.isWithin(previewDir, projectDir)) {
+        throw const ClaudeUnavailable(
+          'The independent Antigravity preview needs a separate workspace',
+          detail: 'It is not given the conversation\'s project folder.',
+        );
+      }
+    }
     final base = options.baseEnvironment ?? await ClaudeEnvironment.of();
     final environment = {...base, ...ClaudeEnvironment.stateDirectory(base)};
     final id = options.resume ?? newUuid();
+    if (policy != null &&
+        !RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+        ).hasMatch(id)) {
+      throw const ClaudeUnavailable('The protected conversation ID is invalid');
+    }
     final file = AgentPaths.from(environment).sessionFile(options.cwd, id);
-    final store = options.resume != null && File(file).existsSync()
+    final resumedStore = options.resume != null && File(file).existsSync();
+    final store = resumedStore
         ? await SessionStore.resumeAsync(
             sessionId: id,
             cwd: options.cwd,
@@ -290,6 +532,11 @@ class AgyTransportCore {
       store,
       environment,
       brainDir: brainDir,
+      resumedStore: resumedStore,
+      ownership: ownership,
+      protectedMcpServer: policy == null || options.standalonePreview
+          ? null
+          : protectedMcpServer,
     );
   }
 
@@ -355,7 +602,23 @@ class AgyTransportCore {
   });
 
   Future<void> _control(String id, Map<String, Object?> request) async {
-    switch (request['subtype']) {
+    final kind = request['subtype'];
+    if (options.standalonePreview &&
+        (!const {
+              'initialize',
+              'get_settings',
+              'set_permission_mode',
+              'interrupt',
+              'rename_session',
+              'get_context_usage',
+              'mcp_status',
+              'cancel_async_message',
+            }.contains(kind) ||
+            (kind == 'set_permission_mode' && request['mode'] != 'default'))) {
+      _refuse(id, 'Unavailable in the standalone ACP preview');
+      return;
+    }
+    switch (kind) {
       case 'initialize':
         _hooks = (request['hooks'] as Map? ?? const {}).cast<String, Object?>();
         if (request['sdkMcpServers'] case final List<Object?> servers) {
@@ -515,6 +778,8 @@ class AgyTransportCore {
   /// folds in via [_drainSteerableQueued]; `priority: now` steers at once.
   /// Not while a question or an approval waits on the user.
   bool _steer(Map<String, Object?> message) {
+    // A guarded proposal must never inherit another prompt's permission.
+    if (options.primarySessionPolicy != null) return false;
     final turn = _turn;
     final connection = _connection;
     final session = _agySession;
@@ -574,10 +839,17 @@ class AgyTransportCore {
     final isCompact = slash?.name == 'compact';
     final isPlanSlash = slash?.name == 'plan';
     final hasImages = content.any((block) => block['type'] == 'image');
-    final isBarePlan = isPlanSlash && slash!.args.isEmpty && !hasImages;
-    turn.compacting = isCompact;
+    // The preview forwards no native command: a slash message takes the
+    // ordinary path into the refusal below, not a local mode switch.
+    final isBarePlan =
+        isPlanSlash &&
+        slash!.args.isEmpty &&
+        !hasImages &&
+        !options.standalonePreview;
+    turn.compacting = isCompact && !options.standalonePreview;
     turn.startedWithPlanSlash = isPlanSlash;
-    final enteredPlanBySlash = isPlanSlash && _mode != 'plan';
+    final enteredPlanBySlash =
+        isPlanSlash && _mode != 'plan' && !options.standalonePreview;
     if (enteredPlanBySlash) {
       _setLocalMode('plan');
     }
@@ -638,7 +910,7 @@ class AgyTransportCore {
       _next();
       return;
     }
-    if (isCompact) {
+    if (isCompact && !options.standalonePreview) {
       _emit({'type': 'system', 'subtype': 'status', 'status': 'compacting'});
     }
     String? error;
@@ -660,27 +932,57 @@ class AgyTransportCore {
       _dropConnection();
     });
     try {
+      if (_protectedCommand(content)) {
+        throw AcpError(
+          agyPrimarySessionRejectedCode,
+          options.standalonePreview
+              ? 'Native slash commands are not available in the independent '
+                    'Antigravity preview'
+              : 'This native command is not available in a protected ACP '
+                    'session',
+        );
+      }
+      // The preview carries text only: no images, file blocks, editor
+      // context, or host-added reminders.
+      final previewPrompt = options.standalonePreview
+          ? _acpPrompt(content, textOnly: true)
+          : null;
+      if (previewPrompt != null && previewPrompt.isEmpty) {
+        throw const AcpError(
+          agyPrimarySessionRejectedCode,
+          'The independent Antigravity preview supports text messages only',
+        );
+      }
       final session = await _session();
       await _applyAcpMode();
       preCheckpoints = (await _readMainCheckpointsAsync()).length;
       if (_closed || _connection == null) {
         throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
       }
-      final transcriptFile = _writeHandoffTranscript(session, before);
-      final sessionFile = switch (_store.file) {
-        final path? when File(path).existsSync() => path,
-        _ => null,
-      };
-      final handoff = handoffReminder(
-        before,
-        syncedUuid: _synced,
-        transcriptFile: transcriptFile,
-        sessionFile: sessionFile,
-      );
+      final protected = options.primarySessionPolicy != null;
+      final transcriptFile = protected
+          ? null
+          : _writeHandoffTranscript(session, before);
+      final sessionFile = protected
+          ? null
+          : switch (_store.file) {
+              final path? when File(path).existsSync() => path,
+              _ => null,
+            };
+      // Use the registered native primary's history on the protected path.
+      // Do not send paths to the host's transcript or ownership data.
+      final handoff = protected
+          ? null
+          : handoffReminder(
+              before,
+              syncedUuid: _synced,
+              transcriptFile: transcriptFile,
+              sessionFile: sessionFile,
+            );
       if (handoff != null) _handedOff += agyTokens(handoff);
       turn.prompt = _connection!.request('session/prompt', {
         'sessionId': session,
-        'prompt': _acpPrompt(content, handoff: handoff),
+        'prompt': previewPrompt ?? _acpPrompt(content, handoff: handoff),
       });
       // Ended by one the user folded in ([_steer]): on in that one.
       while (true) {
@@ -695,6 +997,8 @@ class AgyTransportCore {
       error = unavailable.signIn
           ? 'Sign in to Antigravity in Settings → Models → Antigravity.'
           : '$unavailable';
+    } on AgyPrimarySessionRejection catch (rejection) {
+      error = rejection.message;
     } on AcpError catch (failure) {
       error = turn.stalled
           ? 'Antigravity stopped answering, and was restarted.'
@@ -704,7 +1008,7 @@ class AgyTransportCore {
       if (failure.closed) _dropConnection();
     } finally {
       watchdog.cancel();
-      if (isCompact) {
+      if (isCompact && !options.standalonePreview) {
         _emit({'type': 'system', 'subtype': 'status', 'status': null});
       }
     }
@@ -833,6 +1137,26 @@ class AgyTransportCore {
     return null;
   }
 
+  // Protected sessions recognize only the two conversation-local commands.
+  // Check each text block: ACP concatenates text, including blocks outside
+  // the one the adapter would use to render the command menu.
+  static const _protectedSlashCommands = {'plan', 'compact'};
+
+  bool _protectedCommand(List<Map<String, Object?>> content) =>
+      options.primarySessionPolicy != null &&
+      content.any((block) {
+        if (block['type'] != 'text' || block['text'] is! String) return false;
+        final text = (block['text']! as String).trimLeft();
+        // The preview forwards no native command at all, but a message that
+        // merely starts with "/" (a path) is still ordinary text.
+        if (options.standalonePreview) return _parseSlashCommand(text) != null;
+        if (!text.startsWith('/')) return false;
+        // A packaged session keeps only the two conversation-local commands.
+        return !_protectedSlashCommands.contains(
+          _parseSlashCommand(text)?.name,
+        );
+      });
+
   static Map<String, Object?>? _acpBlock(Map<String, Object?> block) =>
       switch (block) {
         {'type': 'text', 'text': final String text} => {
@@ -864,7 +1188,21 @@ class AgyTransportCore {
   static List<Map<String, Object?>> _acpPrompt(
     List<Map<String, Object?>> content, {
     String? handoff,
+    bool textOnly = false,
   }) {
+    if (textOnly) {
+      final out = <Map<String, Object?>>[];
+      for (final block in content) {
+        final text = block['text'];
+        if (block['type'] != 'text' || text is! String || text.isEmpty) {
+          continue;
+        }
+        // Host-added editor context, attachments and dispatch notes stay out.
+        if (_isSystemReminderText(text)) continue;
+        out.add({'type': 'text', 'text': text});
+      }
+      return out;
+    }
     final slash = _slashCommandIn(content);
     if (slash == null) {
       return [
@@ -2121,12 +2459,205 @@ class AgyTransportCore {
     }
   }
 
+  /// The runtime working directory: the host-managed workspace when a
+  /// protected policy is set, else the conversation's own project folder.
+  String get _acpCwd =>
+      options.primarySessionPolicy?.workspaceDir ?? options.cwd;
+
+  /// The isolated directory the ACP process and its primary session work in.
+  ///
+  /// A protected session's [AgyPrimarySessionPolicy.workspaceDir] (never the
+  /// user's project folder); the conversation's own folder otherwise. Callers
+  /// attaching a scoped MCP handler to this session bind it here, not to the
+  /// conversation's project.
+  String get workingDirectory => _acpCwd;
+
+  /// The protected resume id, verified against durable provenance and the
+  /// host's independent ownership store before any process starts or RPC is
+  /// forwarded. Throws when it may not be resumed.
+  ///
+  /// The conversation's sync marker and provenance note are hints only: the
+  /// id must be the one the host's [AgyPrimarySessionOwnership] recorded, so a
+  /// forged note (or a plain-UUID child id) is refused even when both the sync
+  /// line and the note name it.
+  Future<String> _verifiedPrimaryResume(AgyPrimarySessionPolicy policy) async {
+    final ownership = _ownership;
+    if (ownership == null) {
+      throw const AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.unowned,
+        'This host has no ownership store to confirm the Antigravity session.',
+      );
+    }
+    final provenance = AgyPrimarySessionProvenance.latest(
+      _store.extras,
+      localSessionId: _store.sessionId,
+    );
+    if (provenance == null) {
+      throw const AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.unowned,
+        'This conversation has no Abyss-registered Antigravity session to '
+        'resume.',
+      );
+    }
+    final binding = provenance.bindingRejection(policy);
+    if (binding != null) throw binding;
+    final sync = _syncLine;
+    if (sync != null) {
+      if (sync.session != provenance.agySessionId) {
+        throw const AgyPrimarySessionRejection(
+          AgyPrimarySessionRejectionKind.crossBound,
+          'The Antigravity session in this conversation does not match its '
+          'registered id.',
+        );
+      }
+      if (policy.requireBranch) {
+        final synced = sync.synced;
+        if (synced == null || !_onChain(synced)) {
+          throw const AgyPrimarySessionRejection(
+            AgyPrimarySessionRejectionKind.branch,
+            'This conversation has moved off the branch its Antigravity '
+            'session was kept on.',
+          );
+        }
+      }
+    }
+    final branch = provenance.branch;
+    if (policy.requireBranch && branch != null && !_onChain(branch)) {
+      throw const AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.branch,
+        'This conversation has moved off the branch its Antigravity session '
+        'was registered on.',
+      );
+    }
+    // The independent authority: the id must be exactly the one the host
+    // recorded for this conversation under this policy.
+    final claim = AgyPrimarySessionClaim.of(
+      policy,
+      localSessionId: _store.sessionId,
+      agySessionId: provenance.agySessionId,
+      branch: branch,
+    );
+    final owns = await ownership.owns(claim);
+    if (!owns) {
+      throw const AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.unowned,
+        'This host never recorded this conversation as owning the Antigravity '
+        'session.',
+      );
+    }
+    return provenance.agySessionId;
+  }
+
+  /// Records, and proves durably, that [acpSessionId] was issued by the
+  /// runtime's `session/new` for this conversation: the host's ownership store
+  /// first, then the conversation's own provenance note. Called before the
+  /// first prompt; a failure aborts the turn.
+  Future<void> _recordPrimaryProvenance(
+    AgyPrimarySessionPolicy policy,
+    String acpSessionId,
+  ) async {
+    final file = _store.file;
+    if (file == null) {
+      throw const AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.unrecorded,
+        'The protected Antigravity session cannot be kept: this conversation '
+        'is not persisted.',
+      );
+    }
+    if (AgyPrimarySessionProvenance.isChildSessionId(acpSessionId)) {
+      throw const AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.child,
+        'Antigravity issued a child conversation id for a primary session.',
+      );
+    }
+    final claim = AgyPrimarySessionClaim.of(
+      policy,
+      localSessionId: _store.sessionId,
+      agySessionId: acpSessionId,
+      branch: _store.leaf,
+    );
+    // The independent authority: claim the id for this conversation, and
+    // refuse one the runtime re-used from another conversation.
+    final ownership = _ownership;
+    final claimed = ownership != null && await ownership.claim(claim);
+    if (!claimed) {
+      throw const AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.ownedElsewhere,
+        'The Antigravity session id is already owned by another conversation.',
+      );
+    }
+    if (!await ownership.owns(claim)) {
+      throw const AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.unrecorded,
+        'The host did not keep the Antigravity session binding.',
+      );
+    }
+    final entry = <String, Object?>{
+      'type': AgyPrimarySessionProvenance.type,
+      'agySessionId': acpSessionId,
+      'host': policy.host,
+      'project': policy.project,
+      'runtime': policy.runtime,
+      'policyVersion': policy.policyVersion,
+      'branch': ?_store.leaf,
+      'recordedAt': DateTime.now().toUtc().toIso8601String(),
+    };
+    try {
+      _store.note(entry);
+    } on Object catch (error) {
+      throw AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.unrecorded,
+        'The protected Antigravity session could not be recorded: $error',
+      );
+    }
+    // Read it back: the line must be on disk before any prompt is forwarded.
+    try {
+      final last = File(file)
+          .readAsLinesSync()
+          .lastWhere((line) => line.trim().isNotEmpty);
+      final decoded = jsonDecode(last);
+      if (decoded is! Map ||
+          decoded['type'] != AgyPrimarySessionProvenance.type ||
+          decoded['agySessionId'] != acpSessionId ||
+          decoded['host'] != policy.host ||
+          decoded['project'] != policy.project ||
+          decoded['runtime'] != policy.runtime ||
+          decoded['policyVersion'] != policy.policyVersion) {
+        throw const AgyPrimarySessionRejection(
+          AgyPrimarySessionRejectionKind.unrecorded,
+          'The protected Antigravity session record was not written.',
+        );
+      }
+    } on AgyPrimarySessionRejection {
+      rethrow;
+    } on Object catch (error) {
+      throw AgyPrimarySessionRejection(
+        AgyPrimarySessionRejectionKind.unrecorded,
+        'The protected Antigravity session record could not be read back: '
+        '$error',
+      );
+    }
+  }
+
   Future<String> _startSession() async {
     _dropConnection();
     _lastUsed = DateTime.now();
     _evictIfNeeded();
     _processBornAt = DateTime.now();
-    final transport = await _runtime.start(options.cwd);
+    final policy = options.primarySessionPolicy;
+    // Decide and verify any resume before the process is started: a refused
+    // protected session is never forwarded, and never silently replaced.
+    String? resumeId;
+    if (policy != null) {
+      if (_agySession != null || _resumedStore || options.resume != null) {
+        resumeId = await _verifiedPrimaryResume(policy);
+      }
+    } else if ((_agySession, _synced) case (final id?, final synced?)
+        when _onChain(synced)) {
+      resumeId = id;
+    }
+    final cwd = _acpCwd;
+    final transport = await _runtime.start(cwd);
     late final AcpConnection connection;
     connection = _connection = AcpConnection(
       transport,
@@ -2139,28 +2670,68 @@ class AgyTransportCore {
         if (identical(_connection, connection)) _dropConnection();
       }),
     );
-    await connection.request('initialize', agyHello);
+    // The preview presents Abyss's own client identity and host capability,
+    // never BaoCode's. Both guarded paths use the same empty MCP list.
+    await connection.request(
+      'initialize',
+      options.standalonePreview ? _agyPreviewHello : agyHello,
+    );
+    // A protected session's endpoint is predeclared by the caller (the plugin's
+    // own config), so core sends an empty list rather than injecting dynamic
+    // servers, unless that policy explicitly opts in. The isolated cwd is the
+    // only directory; guarded sessions refuse extra ones before starting. The
+    // preview never injects servers at all.
+    final dynamicMcp =
+        policy == null ||
+        (!options.standalonePreview && policy.dynamicMcpServers);
     final base = <String, Object?>{
-      'cwd': options.cwd,
-      'mcpServers': await _mcpServers(),
-      if (options.directories.isNotEmpty)
+      'cwd': cwd,
+      'mcpServers': dynamicMcp ? await _mcpServers() : const <Object?>[],
+      if (policy == null && options.directories.isNotEmpty)
         'additionalDirectories': options.directories,
     };
     var resumed = false;
     Map<String, Object?>? sessionInfo;
-    if ((_agySession, _synced) case (final id?, final synced?)
-        when _onChain(synced)) {
+    if (resumeId != null) {
       try {
         final resumedInfo = await connection.request('session/resume', {
           ...base,
-          'sessionId': id,
+          'sessionId': resumeId,
+          // Keep the fixed preview prompt in play across a restart where the
+          // runtime accepts the append. It is never a summary of history.
+          if (options.standalonePreview)
+            '_meta': {
+              'antigravity': {
+                'systemPrompt': {'append': _appendedPrompt()},
+              },
+            },
         });
+        if (policy != null) {
+          final returned = resumedInfo['sessionId'];
+          if (returned is String && returned != resumeId) {
+            throw const AgyPrimarySessionRejection(
+              AgyPrimarySessionRejectionKind.crossBound,
+              'Antigravity resumed a different session than the one '
+              'registered.',
+            );
+          }
+        }
         sessionInfo = resumedInfo;
         _updateCommands(resumedInfo);
+        _agySession = resumeId;
         resumed = true;
       } on AcpError catch (error) {
         if (error.closed) rethrow;
-        // Gone (deleted, another account's): a new one, told all of it.
+        if (policy != null) {
+          // No silent fallback: a protected primary session is never replaced.
+          throw AcpError(
+            agyPrimarySessionRejectedCode,
+            'The protected Antigravity session could not be resumed',
+            data: '${error.message} (no new session was started)',
+          );
+        }
+        // Default BaoCode path: gone (deleted, another account's): a new one,
+        // told all of it.
       }
     }
     if (!resumed) {
@@ -2173,20 +2744,35 @@ class AgyTransportCore {
         },
       });
       sessionInfo = started;
-      _agySession = started['sessionId'] as String?;
+      final startedId = started['sessionId'] as String?;
+      if (startedId == null) {
+        throw const AcpError(-32603, 'Antigravity started no session');
+      }
+      _agySession = startedId;
       _synced = null;
       _handedOff = 0;
       _used = null;
       _updateCommands(started);
-      if (_agySession == null) {
-        throw const AcpError(-32603, 'Antigravity started no session');
+      if (policy != null) {
+        // Only the id the runtime just issued, recorded before any prompt.
+        try {
+          await _recordPrimaryProvenance(policy, startedId);
+        } on Object {
+          _dropConnection();
+          rethrow;
+        }
       }
     }
     _currentAcpMode =
         _acpModeFromSession(sessionInfo) ?? _currentAcpMode ?? 'default';
     _open = true;
     _watchSwarm();
-    await _applyOption('model', _model);
+    try {
+      await _applyOption('model', _model, required: policy != null);
+    } on Object {
+      _dropConnection();
+      rethrow;
+    }
     await _applyOption('thought_level', _effort);
     await _applyAcpMode();
     return _agySession!;
@@ -2196,6 +2782,8 @@ class AgyTransportCore {
   /// live snapshots to the kernel whenever the swarm roster, board, plan, or
   /// worker transcripts change.
   void _watchSwarm({bool asyncInit = false}) {
+    // The preview does not treat native Swarm work as an Abyss team.
+    if (options.standalonePreview) return;
     final brainDir = _brainDir;
     final session = _agySession;
     if (_closed || brainDir == null || session == null) return;
@@ -2315,7 +2903,10 @@ class AgyTransportCore {
   Future<ForeignBrief> _ensureBriefAsync({
     bool prepareAutoMemory = true,
   }) async {
-    if (options.ownPrompt) return _toldBrief = const ForeignBrief();
+    // The preview reads no project brief, and never fills the shared cache.
+    if (options.ownPrompt || options.standalonePreview) {
+      return _toldBrief = const ForeignBrief();
+    }
     if (!prepareAutoMemory && _toldBrief != null) return _toldBrief!;
     final key = _briefCacheKey();
     if (!prepareAutoMemory) {
@@ -2363,6 +2954,16 @@ class AgyTransportCore {
   /// `systemPrompt.append` mechanism but omits coding-agent formatting rules
   /// and project CLAUDE.md/skills briefs so the bot's own instructions lead.
   String _appendedPrompt() {
+    if (options.standalonePreview) {
+      // The fixed preview prompt replaces every host, project and team note.
+      _toldBrief = const ForeignBrief();
+      return _agyPreviewSystemPrompt;
+    }
+    if (options.primarySessionPolicy != null) {
+      return 'You are the main chat in Abyss. Only ask the Abyss team MCP '
+          'to propose or continue a background task. Report its result to '
+          'the user. Do not create or wake native Antigravity workers.';
+    }
     if (options.ownPrompt) {
       _toldBrief = const ForeignBrief();
       return [
@@ -2390,7 +2991,9 @@ class AgyTransportCore {
   }
 
   ForeignBrief _brief({bool prepareAutoMemory = true}) {
-    if (options.ownPrompt) return const ForeignBrief();
+    if (options.ownPrompt || options.primarySessionPolicy != null) {
+      return const ForeignBrief();
+    }
     final key = _briefCacheKey();
     if (!prepareAutoMemory) {
       if (_cachedBrief(key) case final cached?) return cached;
@@ -2471,19 +3074,39 @@ class AgyTransportCore {
     }
   }
 
-  Future<void> _applyOption(String id, String? value) async {
+  Future<void> _applyOption(
+    String id,
+    String? value, {
+    bool required = false,
+  }) async {
     final connection = _connection;
     final session = _agySession;
     if (value == null || connection == null || session == null || !_open) {
       return;
     }
     try {
-      await connection.request('session/set_config_option', {
+      final response = await connection.request('session/set_config_option', {
         'sessionId': session,
         'configId': id,
         'value': value,
       });
+      if (required) {
+        final configured = response['configOptions'];
+        if (configured is! List ||
+            !configured.any(
+              (option) =>
+                  option is Map &&
+                  option['id'] == id &&
+                  option['currentValue'] == value,
+            )) {
+          throw const AcpError(
+            agyPrimarySessionRejectedCode,
+            'Antigravity did not confirm the selected model',
+          );
+        }
+      }
     } on AcpError {
+      if (required) rethrow;
       // Not one agy has (a level the model lacks): its own stays.
     }
   }
@@ -2626,7 +3249,10 @@ class AgyTransportCore {
     String method,
     Map<String, Object?> params,
   ) async {
-    if (method == 'elicitation/create') return _elicit(params);
+    if (method == 'elicitation/create' &&
+        this.options.primarySessionPolicy == null) {
+      return _elicit(params);
+    }
     if (method != 'session/request_permission') {
       throw AcpError(-32601, 'Method not found: $method');
     }
@@ -2647,6 +3273,41 @@ class AgyTransportCore {
         : {
             'outcome': {'outcome': 'selected', 'optionId': id},
           };
+    if (this.options.standalonePreview) {
+      // No native tool, question, or host method is granted on the user's
+      // behalf. The preview is conversation-only; a denied tool is reported
+      // to the model, never silently approved.
+      return selected(reject);
+    }
+    if (this.options.primarySessionPolicy != null) {
+      final update = params['toolCall'];
+      final raw = update is Map ? update['rawInput'] : null;
+      final allowed =
+          acceptsProtectedMcpCall(params['sessionId'], _protectedMcpServer) &&
+          raw is Map &&
+          raw['ServerName'] == _protectedMcpServer &&
+          _protectedMcpTools.contains(raw['ToolName']) &&
+          raw['Arguments'] is Map;
+      // Authorizes only entry to the locally authenticated tool, once and
+      // for these arguments. The desktop still decides whether to dispatch.
+      final once = allowed ? optionOf('allow_once') : null;
+      if (once != null && raw is Map && raw['Arguments'] is Map) {
+        final permit = _protectedMcpKey(
+          raw['ToolName'],
+          raw['Arguments'] as Map,
+        );
+        final turn = _turn!;
+        final pending = turn.protectedMcpPermits;
+        final spent = turn.spentProtectedMcpPermits;
+        if (permit != null &&
+            pending.length + spent.length < 16 &&
+            !spent.contains(permit) &&
+            pending.add(permit)) {
+          return selected(once);
+        }
+      }
+      return selected(reject);
+    }
     await _drainNotifications();
     final update = (params['toolCall'] as Map?)?.cast<String, Object?>();
     // Not a tool to approve: a question (a subagent's), its options the
@@ -3241,6 +3902,8 @@ class AgyTransportCore {
   List<Map<String, Object?>> _commands = const [];
 
   List<Map<String, Object?>> get _commandList {
+    // The preview offers no native command, so none can be forwarded.
+    if (options.standalonePreview) return const [];
     final base = _commands.isNotEmpty
         ? _commands
         : (_cachedCommands.isNotEmpty
@@ -3251,7 +3914,12 @@ class AgyTransportCore {
     for (final command in base) {
       final rawName = '${command['name'] ?? ''}'.trim();
       final name = rawName.startsWith('/') ? rawName.substring(1) : rawName;
-      if (name.isEmpty || !seen.add(name)) continue;
+      if ((options.primarySessionPolicy != null &&
+              !_protectedSlashCommands.contains(name)) ||
+          name.isEmpty ||
+          !seen.add(name)) {
+        continue;
+      }
       out.add({
         'name': name,
         'description': '${command['description'] ?? ''}',
@@ -3262,6 +3930,7 @@ class AgyTransportCore {
         },
       });
     }
+    if (options.primarySessionPolicy != null) return out;
     final brief = _toldBrief ??= _brief(prepareAutoMemory: false);
     for (final skill in brief.skills) {
       final name = skill.name.trim();
@@ -3291,6 +3960,9 @@ class AgyTransportCore {
   }
 
   void _updateCommands(Map<String, Object?> said) {
+    // The preview offers no commands and keeps none in the static cache: the
+    // menu must not carry entries across sessions or runtimes.
+    if (options.standalonePreview) return;
     final raw = said['availableCommands'];
     if (raw is! List<Object?>) return;
     final parsed = [
@@ -3940,6 +4612,8 @@ class _Turn {
   _Turn(this.uuid);
 
   final String uuid;
+  final Set<String> protectedMcpPermits = {};
+  final Set<String> spentProtectedMcpPermits = {};
 
   /// When its last message was taken up (one folded in, see
   /// AgyTransportCore._steer): the kernel's turn from there.

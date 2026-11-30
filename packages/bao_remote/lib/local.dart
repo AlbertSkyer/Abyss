@@ -3,6 +3,7 @@
 library;
 
 export 'claude.dart';
+export 'src/edition.dart';
 export 'files.dart';
 export 'git.dart';
 export 'review.dart';

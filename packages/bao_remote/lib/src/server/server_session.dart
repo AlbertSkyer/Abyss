@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
 
+import '../edition.dart';
 import '../rpc/resumable_channel.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_server.dart';
@@ -27,13 +28,20 @@ class ServerSession {
     this.grace = defaultGrace,
     this.heartbeat = defaultHeartbeat,
     bool? tcp,
+    this.serverRoot = RemoteEdition.serverRoot,
+    this.serverBinary = RemoteEdition.serverBinary,
   }) : tcp = tcp ?? Platform.isWindows;
 
   /// From the command line: `--session <id>` or `--daemon <id>`, with
   /// `--grace <seconds>`, `--heartbeat <ms>` and `--run <dir>`; null
   /// without an id, or with
   /// one that could not be a session's.
-  static ServerSession? fromArguments(List<String> arguments, String home) {
+  static ServerSession? fromArguments(
+    List<String> arguments,
+    String home, {
+    String serverRoot = RemoteEdition.serverRoot,
+    String serverBinary = RemoteEdition.serverBinary,
+  }) {
     String? option(String name) {
       final at = arguments.indexOf(name);
       return at >= 0 && at + 1 < arguments.length ? arguments[at + 1] : null;
@@ -45,11 +53,15 @@ class ServerSession {
     final millis = int.tryParse(option('--heartbeat') ?? '');
     return ServerSession(
       id: id,
-      runDirectory: option('--run') ?? defaultRunDirectory(home),
+      runDirectory:
+          option('--run') ??
+          defaultRunDirectory(home, serverRoot: serverRoot),
       grace: seconds == null ? defaultGrace : Duration(seconds: seconds),
       heartbeat: millis == null || millis < 100
           ? defaultHeartbeat
           : Duration(milliseconds: millis),
+      serverRoot: serverRoot,
+      serverBinary: serverBinary,
     );
   }
 
@@ -73,6 +85,8 @@ class ServerSession {
   /// Whether the daemon listens on a port of the loopback with a token
   /// (Windows'), not on a socket of its folder.
   final bool tcp;
+  final String serverRoot;
+  final String serverBinary;
 
   /// Where, with [tcp], the daemon says its port and token:
   /// `<port> <token>`.
@@ -86,7 +100,10 @@ class ServerSession {
   /// Hex, as the app makes them: nothing that would name another path.
   static bool isValidId(String id) => RegExp(r'^[0-9a-f]{8,64}$').hasMatch(id);
 
-  static String defaultRunDirectory(String home) => '$home/.baocode-server/run';
+  static String defaultRunDirectory(
+    String home, {
+    String serverRoot = RemoteEdition.serverRoot,
+  }) => '$home/$serverRoot/run';
 
   /// Where the session's socket may be, in order: in [runDirectory], then
   /// in a folder of /tmp, for a path too long for a socket (which takes
@@ -94,7 +111,7 @@ class ServerSession {
   /// system with no sockets, or no modes to keep it the user's alone).
   List<String> get socketPaths => [
     if ('$runDirectory/$id'.length < 100) '$runDirectory/$id',
-    '${Directory.systemTemp.path}/baocode-server-${_uid()}/$id',
+    '${Directory.systemTemp.path}/$serverBinary-${_uid()}/$id',
   ];
 
   /// The socket the daemon listens on, once it does.
@@ -159,7 +176,7 @@ class ServerSession {
         // A daemon's socket left behind (it was killed): no one's.
         await _deleteSockets();
         final cause = readGoneCause();
-        stderr.writeln('baocode-server: session gone (cause=$cause)');
+        stderr.writeln('$serverBinary: session gone (cause=$cause)');
         await stderr.flush().catchError((Object _) {});
         stdout.writeln(ResumableChannel.goneLine);
         await stdout.flush();
@@ -169,7 +186,7 @@ class ServerSession {
       try {
         pid = await daemon();
       } on Object catch (error) {
-        stderr.writeln('baocode-server: the session did not start: $error');
+        stderr.writeln('$serverBinary: the session did not start: $error');
       }
       if (pid != null) {
         final deadline = DateTime.now().add(const Duration(seconds: 20));
@@ -185,7 +202,7 @@ class ServerSession {
       }
       if (socket == null) {
         stderr.writeln(
-          'baocode-server: the session did not start (see $logPath); '
+          '$serverBinary: the session did not start (see $logPath); '
           'serving this connection alone',
         );
         return _serveAlone(serve);

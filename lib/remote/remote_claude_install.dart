@@ -13,6 +13,7 @@ import 'package:bao_remote/client.dart';
 import 'package:bao_remote/claude.dart';
 import 'package:path/path.dart' as p;
 
+import '../platform/app_edition.dart';
 import 'ssh_host.dart';
 
 final Map<SshHost, Future<void>> _installing = {};
@@ -46,7 +47,8 @@ Future<void> _install(SshHost host, Directory? downloads) async {
   final build = await release.current(ClaudeRelease.platformOf(platform));
   final file = File(
     p.join(
-      (downloads ?? Directory(p.join(Directory.systemTemp.path, 'baocode')))
+      (downloads ??
+              Directory(p.join(Directory.systemTemp.path, AppEdition.dataFolder)))
           .path,
       'claude-${build.version}-${build.platform}',
     ),
