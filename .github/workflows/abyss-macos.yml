@@ -1,6 +1,9 @@
 name: Abyss macOS
 
 on:
+  push:
+    tags:
+      - 'abyss-macos-*'
   workflow_dispatch:
     inputs:
       release_tag:
@@ -123,11 +126,16 @@ jobs:
           retention-days: 90
           path: build/symbols/App.macos.symbols
       - name: Upload to GitHub Release
-        if: inputs.release_tag != ''
+        if: inputs.release_tag != '' || startsWith(github.ref, 'refs/tags/abyss-macos-')
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ inputs.release_tag }}
+          INPUT_TAG: ${{ inputs.release_tag }}
         run: |
+          if [ -n "$INPUT_TAG" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="${GITHUB_REF_NAME#abyss-macos-}"
+          fi
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --prerelease --title "Abyss ${TAG#v} (macOS)" --notes "macOS Abyss pre-release build."
           fi
