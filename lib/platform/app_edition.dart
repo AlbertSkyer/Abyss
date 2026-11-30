@@ -28,7 +28,8 @@ abstract final class AppEdition {
 
   /// Abyss never consumes BaoCode's signed update feed.
   static const hasUpdateFeed = !isAbyss;
-  static bool get hasBrowserExtension => !isAbyss || Platform.isWindows;
+  static bool get hasBrowserExtension =>
+      !isAbyss || Platform.isWindows || Platform.isMacOS;
   static const browserHost = isAbyss
       ? 'dev.abyss.browser'
       : 'dev.baocode.browser';

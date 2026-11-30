@@ -49,11 +49,18 @@ abstract final class ExtensionStore {
     'github.com',
     '/AlbertSkyer/Abyss/blob/edition/abyss/docs/abyss-browser-extension.md',
   );
-  static String get unpackedPath => p.join(
-    p.dirname(Platform.resolvedExecutable),
-    'browser_extension',
-    'unpacked',
-  );
+  static String get unpackedPath => Platform.isMacOS
+      ? p.join(
+          p.dirname(p.dirname(Platform.resolvedExecutable)),
+          'Resources',
+          'browser_extension',
+          'unpacked',
+        )
+      : p.join(
+          p.dirname(Platform.resolvedExecutable),
+          'browser_extension',
+          'unpacked',
+        );
   static bool get unpackedAvailable =>
       File(p.join(unpackedPath, 'manifest.json')).existsSync();
 

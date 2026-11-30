@@ -87,10 +87,11 @@ function makeIcons(out) {
     'framed.alpha_composite(icon, (16, 16))',
     'framed.save(out / "icon-128.png", optimize=True)',
   ].join('\n');
-  command('py', [
-    '-3',
-    '-I',
-    '-c',
+  const [python, prefix] = process.platform === 'win32'
+    ? ['py', ['-3', '-I', '-c']]
+    : ['python3', ['-I', '-c']];
+  command(python, [
+    ...prefix,
     script,
     join(root, 'assets', 'branding', 'app_icon.png'),
     join(out, 'icons'),
@@ -102,6 +103,28 @@ function makeZip(unpacked, zip) {
   // makes the final rename atomic and leaves no partial file under the final
   // name if compression fails.
   const temporary = `${zip}.tmp.zip`;
+  if (process.platform !== 'win32') {
+    const script = [
+      'import os, sys, zipfile',
+      'src, dst = sys.argv[1], sys.argv[2]',
+      'with zipfile.ZipFile(dst, "w", zipfile.ZIP_DEFLATED) as zf:',
+      '    for root_dir, _, files in sorted(os.walk(src)):',
+      '        for name in sorted(files):',
+      '            full = os.path.join(root_dir, name)',
+      '            rel = os.path.relpath(full, src).replace(os.sep, "/")',
+      '            info = zipfile.ZipInfo(rel, date_time=(2020, 1, 1, 0, 0, 0))',
+      '            info.compress_type = zipfile.ZIP_DEFLATED',
+      '            with open(full, "rb") as f:',
+      '                zf.writestr(info, f.read())',
+    ].join('\n');
+    try {
+      command('python3', ['-I', '-c', script, resolve(unpacked), resolve(temporary)]);
+      renameSync(temporary, zip);
+    } finally {
+      rmSync(temporary, { force: true });
+    }
+    return;
+  }
   const script = [
     '$ErrorActionPreference = "Stop"',
     'Add-Type -AssemblyName System.IO.Compression',

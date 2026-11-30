@@ -24,11 +24,15 @@ ContextMenuInstaller? platformContextMenu() {
 /// should the system not have yet.
 class MacContextMenu implements ContextMenuInstaller {
   MacContextMenu({
-    this.extensionId = 'dev.baocode.desktop.FinderExtension',
+    this.extensionId = _defaultExtensionId,
     String? extensionPath,
     ShellCommandRunner? run,
   }) : extensionPath = extensionPath ?? _bundledExtension(),
        _run = run ?? runShellProcess;
+
+  static const _defaultExtensionId = AppEdition.isAbyss
+      ? 'dev.abyss.desktop.FinderExtension'
+      : 'dev.baocode.desktop.FinderExtension';
 
   /// The extension's bundle identifier.
   final String extensionId;

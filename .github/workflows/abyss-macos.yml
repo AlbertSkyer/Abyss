@@ -1,0 +1,143 @@
+name: Abyss macOS
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional GitHub Release tag to upload macOS Abyss artifacts to (e.g. v2.0.2)
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+  actions: read
+
+env:
+  FLUTTER_VERSION: 3.47.5
+
+jobs:
+  macos:
+    name: Build Abyss for macOS
+    runs-on: macos-15
+    env:
+      MACOS_CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE }}
+      MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+      NOTARY_KEY: ${{ secrets.NOTARY_KEY }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Ensure Python Pillow is installed
+        run: python3 -c "import PIL" 2>/dev/null || python3 -m pip install --user --break-system-packages pillow
+      - name: Get the x64 Dart SDK of Flutter's version
+        run: |
+          softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true
+          version=$(dart --version 2>&1 | sed -n 's/^Dart SDK version: \([^ ]*\) (\([a-z]*\)).*/\1 \2/p')
+          read -r dart channel <<< "$version"
+          echo "Dart $dart ($channel)"
+          curl -fsSL -o "$RUNNER_TEMP/dart-x64.zip" \
+            "https://storage.googleapis.com/dart-archive/channels/$channel/release/$dart/sdk/dartsdk-macos-x64-release.zip"
+          unzip -q "$RUNNER_TEMP/dart-x64.zip" -d "$RUNNER_TEMP/dart-x64"
+          "$RUNNER_TEMP/dart-x64/dart-sdk/bin/dart" --version
+      - name: Put the Developer ID certificate in a keychain
+        if: env.MACOS_CERTIFICATE != ''
+        run: |
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 24)
+          echo "$MACOS_CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -k "$password" "$keychain" > /dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          rm "$RUNNER_TEMP/certificate.p12"
+      - name: Put the notary key in a file
+        if: env.NOTARY_KEY != ''
+        run: |
+          echo "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          echo "BAOCODE_NOTARY_KEY=$RUNNER_TEMP/notary.p8" >> "$GITHUB_ENV"
+      - name: Install create-dmg
+        run: brew install create-dmg
+      - id: iroh
+        uses: ./.github/actions/bao-iroh-prebuilt
+      - if: steps.iroh.outputs.hit != 'true'
+        uses: ./.github/actions/setup-rust
+      - name: Build Abyss remote server
+        run: |
+          dart run tool/build_remote_server.dart --abyss \
+            --out build/remote-abyss \
+            --macos-x64-dart "$RUNNER_TEMP/dart-x64/dart-sdk/bin/dart"
+      - name: Build, sign and package Abyss for macOS
+        env:
+          BAOCODE_MACOS_SIGN_IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          BAOCODE_NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          BAOCODE_NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: dart run tool/build_macos.dart --abyss --remote-built
+      - name: Build standalone Abyss browser extension ZIP
+        run: |
+          node tool/build_abyss_extension.mjs --out build/abyss-extension-release
+          cp build/abyss-extension-release/Abyss-browser-*.zip build/installers/
+      - name: Launch each Abyss app (arm64 and x64 under Rosetta)
+        run: |
+          for arch in arm64 x64; do
+            dir="$RUNNER_TEMP/launch-$arch"
+            mkdir "$dir"
+            ditto -x -k build/installers/Abyss-*-mac-$arch.zip "$dir"
+            ABYSS_DATA_DIR="$dir-data" \
+              "$dir/Abyss.app/Contents/MacOS/Abyss" > "$dir.log" 2>&1 &
+            pid=$!
+            sleep 15
+            if ! kill -0 $pid 2>/dev/null; then
+              cat "$dir.log"
+              echo "::error::Abyss ($arch) exited within 15 seconds of launch"
+              exit 1
+            fi
+            echo "Abyss ($arch) is running after 15 seconds"
+            kill $pid
+          done
+      - name: Generate SHA256SUMS-macos.txt
+        run: |
+          cd build/installers
+          shasum -a 256 Abyss-*.dmg Abyss-*-mac-*.zip Abyss-browser-*.zip > SHA256SUMS-macos.txt
+          cat SHA256SUMS-macos.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: macos-abyss
+          if-no-files-found: error
+          path: |
+            build/installers/Abyss-*.dmg
+            build/installers/Abyss-*-mac-*.zip
+            build/installers/Abyss-browser-*.zip
+            build/installers/SHA256SUMS-macos.txt
+      - uses: actions/upload-artifact@v6
+        with:
+          name: symbols-macos-abyss
+          if-no-files-found: error
+          retention-days: 90
+          path: build/symbols/App.macos.symbols
+      - name: Upload to GitHub Release
+        if: inputs.release_tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.release_tag }}
+        run: |
+          if ! gh release view "$TAG" >/dev/null 2>&1; then
+            gh release create "$TAG" --prerelease --title "Abyss ${TAG#v} (macOS)" --notes "macOS Abyss pre-release build."
+          fi
+          gh release upload "$TAG" \
+            build/installers/Abyss-*.dmg \
+            build/installers/Abyss-*-mac-*.zip \
+            build/installers/Abyss-browser-*.zip \
+            build/installers/SHA256SUMS-macos.txt \
+            --clobber
+      - name: Forget the certificate and the key
+        if: always()
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" 2>/dev/null || true

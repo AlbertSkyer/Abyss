@@ -1072,8 +1072,13 @@ final class FileDropView: NSView {
       return true
     }
     // Files an app writes once they are let go: into a folder of their own.
+    #if ABYSS
+    let dropsDir = "abyss-drops"
+    #else
+    let dropsDir = "baocode-drops"
+    #endif
     let folder = FileManager.default.temporaryDirectory
-      .appendingPathComponent("baocode-drops", isDirectory: true)
+      .appendingPathComponent(dropsDir, isDirectory: true)
       .appendingPathComponent(UUID().uuidString, isDirectory: true)
     try? FileManager.default.createDirectory(
       at: folder, withIntermediateDirectories: true)

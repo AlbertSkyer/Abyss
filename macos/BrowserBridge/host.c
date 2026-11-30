@@ -126,6 +126,10 @@ static void escape_json(const char* text, char* out, size_t size) {
   out[j] = '\0';
 }
 
+#ifndef BROWSER_SOCKET_NAME
+#define BROWSER_SOCKET_NAME "baocode-browser.sock"
+#endif
+
 // As BrowserBridge.socketPath finds it.
 static int socket_path(char* path, size_t size) {
   const char* dir = NULL;
@@ -146,7 +150,7 @@ static int socket_path(char* path, size_t size) {
   if (!dir || !*dir) dir = "/tmp";
   const size_t n = strlen(dir);
   const char* slash = n > 0 && dir[n - 1] == '/' ? "" : "/";
-  return snprintf(path, size, "%s%sbaocode-browser.sock", dir, slash) <
+  return snprintf(path, size, "%s%s%s", dir, slash, BROWSER_SOCKET_NAME) <
                  (int)size
              ? 0
              : -1;

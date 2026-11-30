@@ -1,3 +1,7 @@
-// The Finder extension's settings: the machine's own, if it has them (see
-// Runner/Configs/AppInfo.xcconfig), signed as the app is.
+// The Finder extension's settings: edition defaults first, then the
+// machine's own, if it has them (see Runner/Configs/AppInfo.xcconfig).
+APP_PRODUCT_NAME = BaoCode
+APP_BUNDLE_IDENTIFIER = dev.baocode.desktop
+PRODUCT_COPYRIGHT = Copyright © 2026 BaoCode. All rights reserved.
+#include? "../Runner/Configs/Edition.xcconfig"
 #include? "../Runner/Configs/Local.xcconfig"

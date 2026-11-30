@@ -5,13 +5,23 @@
 // 'flutter create' template.
 
 // The application's name. By default this is also the title of the Flutter window.
-PRODUCT_NAME = BaoCode
+APP_PRODUCT_NAME = BaoCode
+PRODUCT_NAME = $(APP_PRODUCT_NAME)
 
 // The application's bundle identifier
-PRODUCT_BUNDLE_IDENTIFIER = dev.baocode.desktop
+APP_BUNDLE_IDENTIFIER = dev.baocode.desktop
+PRODUCT_BUNDLE_IDENTIFIER = $(APP_BUNDLE_IDENTIFIER)
 
 // The copyright displayed in application information
 PRODUCT_COPYRIGHT = Copyright © 2026 BaoCode. All rights reserved.
+
+// Edition-specific native identities (overridden by Edition.xcconfig).
+APP_URL_SCHEME = baocode
+APP_ICON_NAME = AppIcon
+APP_BROWSER_HOST = baocode-browser-host
+APP_BROWSER_SOCKET = baocode-browser.sock
+
+#include? "Edition.xcconfig"
 
 // This machine's own settings, if it has them (not checked in): a debug
 // build signed with a developer's certificate, say, for macOS to keep the

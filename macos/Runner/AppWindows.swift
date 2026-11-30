@@ -101,8 +101,13 @@ final class AppWindows: NSObject {
       result(nil)
     case "create":
       let arguments = call.arguments as? [String: Any] ?? [:]
+      #if ABYSS
+      let defaultTitle = "Abyss"
+      #else
+      let defaultTitle = "BaoCode"
+      #endif
       result(create(
-        title: arguments["title"] as? String ?? "BaoCode",
+        title: arguments["title"] as? String ?? defaultTitle,
         frame: arguments["frame"] as? [String: Any],
         width: arguments["width"] as? Double))
     case "close":

@@ -243,8 +243,16 @@ final class OpenRequests {
   /// or a tool's, as VS Code's `vscode://file/…`: `file`, a file to open in
   /// the IDE at a line, the link after the same marker (FileLink in
   /// code_args.dart). Nil for any other URL, or one without absolute paths.
+  private static var urlScheme: String {
+    #if ABYSS
+    return "abyss"
+    #else
+    return "baocode"
+    #endif
+  }
+
   static func request(from url: URL) -> [String]? {
-    guard url.scheme == "baocode",
+    guard url.scheme == urlScheme,
       let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
     else { return nil }
     if components.host?.lowercased() == "file" {

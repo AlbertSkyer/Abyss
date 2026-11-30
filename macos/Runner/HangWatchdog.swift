@@ -97,7 +97,11 @@ final class HangWatchdog {
     if started { return }
     started = true
     let thread = Thread { [weak self] in self?.watch() }
+    #if ABYSS
+    thread.name = "dev.abyss.hang-watchdog"
+    #else
     thread.name = "dev.baocode.hang-watchdog"
+    #endif
     thread.qualityOfService = .utility
     thread.start()
     #endif
