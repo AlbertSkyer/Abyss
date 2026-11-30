@@ -36,7 +36,9 @@ jobs:
         with:
           node-version: '22'
       - name: Ensure Python Pillow is installed
-        run: python3 -c "import PIL" 2>/dev/null || python3 -m pip install --user --break-system-packages pillow
+        run: |
+          python3 -c "from PIL import Image" 2>/dev/null || python3 -m pip install --user --break-system-packages pillow
+          python3 -c "from PIL import Image; print('Pillow OK:', Image.__file__)"
       - name: Get the x64 Dart SDK of Flutter's version
         run: |
           softwareupdate --install-rosetta --agree-to-license > /dev/null 2>&1 || true

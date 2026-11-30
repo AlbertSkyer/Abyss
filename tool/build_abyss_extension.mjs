@@ -89,7 +89,7 @@ function makeIcons(out) {
   ].join('\n');
   const [python, prefix] = process.platform === 'win32'
     ? ['py', ['-3', '-I', '-c']]
-    : ['python3', ['-I', '-c']];
+    : ['python3', ['-c']];
   command(python, [
     ...prefix,
     script,
@@ -118,7 +118,7 @@ function makeZip(unpacked, zip) {
       '                zf.writestr(info, f.read())',
     ].join('\n');
     try {
-      command('python3', ['-I', '-c', script, resolve(unpacked), resolve(temporary)]);
+      command('python3', ['-c', script, resolve(unpacked), resolve(temporary)]);
       renameSync(temporary, zip);
     } finally {
       rmSync(temporary, { force: true });
