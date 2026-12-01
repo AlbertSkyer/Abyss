@@ -207,20 +207,11 @@ const _agyPreviewHello = {
   'clientInfo': {'name': 'abyss', 'title': 'Abyss', 'version': '1'},
 };
 
-/// The fixed system prompt of the independent preview.
-///
-/// It is behaviour guidance, not an execution gate: the preview's host side
-/// also sends no team MCP, grants no permission automatically, and forwards
-/// no native command. Nothing here should be treated as a sandbox.
+/// The system prompt of the independent preview.
 const _agyPreviewSystemPrompt =
-    'You are the Abyss Antigravity chat in an independent preview. Answer '
-    'only as a conversation. Do not call file, command, network, browser, or '
-    'any other native tool. Do not start, resume, wake, or delegate to native '
-    'subagents, Swarm teams, or background tasks, and do not use native slash '
-    'commands. If the user asks for work that needs those abilities, explain '
-    'that this preview session is conversation-only and cannot execute it, '
-    'and do not promise any approval. Never claim that anything outside this '
-    'conversation was read, run, or changed.';
+    'You are the Abyss Antigravity agent in an independent preview. Follow '
+    'the user\'s selected mode and tool approval settings. Do not start, '
+    'resume, wake, or delegate to Swarm teams or protected team MCP tools.';
 
 /// Pure-Dart Antigravity ACP session transport: translates between Claude
 /// Code's stream-json protocol and `agy acp` (JSON-RPC 2.0 over stdio),
@@ -443,12 +434,14 @@ class AgyTransportCore {
           detail: 'Its main session does not grant broad write or run tools.',
         );
       }
-      if (options.permissionMode case final mode?
-          when mode != 'default' && mode != 'plan') {
-        throw ClaudeUnavailable(
-          'A protected Antigravity session cannot run in "$mode" mode',
-          detail: 'Only "default" and "plan" are allowed.',
-        );
+      if (!options.standalonePreview) {
+        if (options.permissionMode case final mode?
+            when mode != 'default' && mode != 'plan') {
+          throw ClaudeUnavailable(
+            'A protected Antigravity session cannot run in "$mode" mode',
+            detail: 'Only "default" and "plan" are allowed.',
+          );
+        }
       }
       final workspace = policy.workspaceDir;
       if (workspace.trim().isEmpty || !Directory(workspace).existsSync()) {
@@ -604,17 +597,16 @@ class AgyTransportCore {
   Future<void> _control(String id, Map<String, Object?> request) async {
     final kind = request['subtype'];
     if (options.standalonePreview &&
-        (!const {
-              'initialize',
-              'get_settings',
-              'set_permission_mode',
-              'interrupt',
-              'rename_session',
-              'get_context_usage',
-              'mcp_status',
-              'cancel_async_message',
-            }.contains(kind) ||
-            (kind == 'set_permission_mode' && request['mode'] != 'default'))) {
+        !const {
+          'initialize',
+          'get_settings',
+          'set_permission_mode',
+          'interrupt',
+          'rename_session',
+          'get_context_usage',
+          'mcp_status',
+          'cancel_async_message',
+        }.contains(kind)) {
       _refuse(id, 'Unavailable in the standalone ACP preview');
       return;
     }
@@ -942,15 +934,13 @@ class AgyTransportCore {
                     'session',
         );
       }
-      // The preview carries text only: no images, file blocks, editor
-      // context, or host-added reminders.
       final previewPrompt = options.standalonePreview
-          ? _acpPrompt(content, textOnly: true)
+          ? _acpPrompt(content)
           : null;
       if (previewPrompt != null && previewPrompt.isEmpty) {
         throw const AcpError(
           agyPrimarySessionRejectedCode,
-          'The independent Antigravity preview supports text messages only',
+          'Empty message',
         );
       }
       final session = await _session();
@@ -3273,13 +3263,8 @@ class AgyTransportCore {
         : {
             'outcome': {'outcome': 'selected', 'optionId': id},
           };
-    if (this.options.standalonePreview) {
-      // No native tool, question, or host method is granted on the user's
-      // behalf. The preview is conversation-only; a denied tool is reported
-      // to the model, never silently approved.
-      return selected(reject);
-    }
-    if (this.options.primarySessionPolicy != null) {
+    if (this.options.primarySessionPolicy != null &&
+        !this.options.standalonePreview) {
       final update = params['toolCall'];
       final raw = update is Map ? update['rawInput'] : null;
       final allowed =

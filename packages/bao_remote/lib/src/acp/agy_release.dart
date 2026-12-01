@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:crypto/crypto.dart';
 import 'package:meta/meta.dart';
@@ -252,9 +253,14 @@ class AgyRelease {
   /// Returns whether [file] exists and matches [expectedSha512] (hex,
   /// case-insensitive).
   static Future<bool> verifySha512(File file, String expectedSha512) async {
-    if (!file.existsSync()) return false;
-    final digest = await sha512.bind(file.openRead()).first;
-    return '$digest'.toLowerCase() == expectedSha512.trim().toLowerCase();
+    final path = file.path;
+    final expected = expectedSha512.trim().toLowerCase();
+    return Isolate.run(() async {
+      final target = File(path);
+      if (!target.existsSync()) return false;
+      final digest = await sha512.bind(target.openRead()).first;
+      return '$digest'.toLowerCase() == expected;
+    });
   }
 
   Future<T> _withClient<T>(

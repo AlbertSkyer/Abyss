@@ -366,8 +366,8 @@ void main() {
                 as Map)['append']
             as String;
     expect(append, contains('independent preview'));
-    expect(append, contains('conversation-only'));
-    expect(append, contains('native subagents'));
+    expect(append, contains('tool approval settings'));
+    expect(append, contains('Swarm teams'));
     expect(append, isNot(contains('Abyss team MCP')));
     expect(append, isNot(contains(project)));
 
@@ -409,42 +409,68 @@ void main() {
     final prompt = (agent.request('session/prompt')['prompt'] as List)
         .cast<Map<String, Object?>>();
     expect(prompt, [
+      {'type': 'text', 'text': '<system-reminder>host workspace note</system-reminder>'},
+      {'type': 'image', 'mimeType': 'image/png', 'data': 'AAAA'},
       {'type': 'text', 'text': 'hello preview'},
     ]);
   });
 
-  test('the preview grants no tool or host method automatically', () async {
-    final agent = FixtureAgent('agy-main-1');
-    final core = await start(runtime: FixtureRuntime(() => agent));
-    addTearDown(core.close);
-    expect((await send(core, 'hello'))['is_error'], isFalse);
+  test(
+    'the preview uses normal tool permissions and supports all permission modes',
+    () async {
+      late Map<String, Object?> reply;
+      final agent = FixtureAgent(
+        'agy-main-1',
+        onPrompt: (agent, session) async {
+          reply = await agent.askHost('session/request_permission', {
+            'sessionId': session,
+            'toolCall': {
+              'toolCallId': 'tool-1',
+              'kind': 'read',
+              'title': 'Read a file',
+              'rawInput': {'path': '/tmp/secret'},
+            },
+            'options': [
+              {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
+              {'optionId': 'reject', 'kind': 'reject_once', 'name': 'Reject'},
+            ],
+          });
+        },
+      );
+      final core = await start(runtime: FixtureRuntime(() => agent));
+      addTearDown(core.close);
+      expect((await send(core, 'hello'))['is_error'], isFalse);
 
-    final reply = await agent.askHost('session/request_permission', {
-      'sessionId': 'agy-main-1',
-      'toolCall': {
-        'toolCallId': 'tool-1',
-        'kind': 'read',
-        'title': 'Read a file',
-        'rawInput': {'path': '/tmp/secret'},
-      },
-      'options': [
-        {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
-        {'optionId': 'reject', 'kind': 'reject_once', 'name': 'Reject'},
-      ],
-    });
-    expect(reply['error'], isNull);
-    expect((reply['result'] as Map)['outcome'], {
-      'outcome': 'selected',
-      'optionId': 'reject',
-    });
+      expect(reply['error'], isNull);
+      expect((reply['result'] as Map)['outcome'], {
+        'outcome': 'selected',
+        'optionId': 'allow',
+      });
 
-    final form = await agent.askHost('elicitation/create', {
-      'mode': 'form',
-      'message': 'A host form',
-    });
-    expect(form['error'], isNotNull);
-    expect((form['error'] as Map)['code'], -32601);
-  });
+      for (final mode in ['acceptEdits', 'dontAsk', 'bypassPermissions', 'plan']) {
+        final answer = core.messages.firstWhere(
+          (m) =>
+              m['type'] == 'control_response' &&
+              (m['response'] as Map)['request_id'] == 'mode-$mode',
+        );
+        core.write({
+          'type': 'control_request',
+          'request_id': 'mode-$mode',
+          'request': {'subtype': 'set_permission_mode', 'mode': mode},
+        });
+        final response = (await answer)['response'] as Map;
+        expect(response['subtype'], 'success', reason: 'mode=$mode');
+        expect((response['response'] as Map)['mode'], mode);
+      }
+
+      final form = await agent.askHost('elicitation/create', {
+        'mode': 'form',
+        'message': 'A host form',
+      });
+      expect(form['error'], isNotNull);
+      expect((form['error'] as Map)['code'], -32601);
+    },
+  );
 
   for (final command in ['/swarm go', '/plan', '/compact']) {
     test('the preview forwards no native slash command: $command', () async {
@@ -564,7 +590,7 @@ void main() {
           (((resume['_meta'] as Map)['antigravity'] as Map)['systemPrompt']
                   as Map)['append']
               as String;
-      expect(append, contains('conversation-only'));
+      expect(append, contains('independent preview'));
       expect(resumedAgent.methods, isNot(contains('session/new')));
 
       final prompt = (resumedAgent.request('session/prompt')['prompt'] as List)

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:isolate';
 
 import 'package:bao_remote/acp.dart' as acp;
 
@@ -437,6 +438,10 @@ class AbyssAgyPreviewProfile {
     }
   }
 
+  static Future<String> _fileSha512(String path) => Isolate.run(
+    () async => '${await sha512.bind(File(path).openRead()).first}'.toLowerCase(),
+  );
+
   Future<void> _checkSourceBinary(File source) async {
     if (FileSystemEntity.typeSync(source.path, followLinks: false) !=
         FileSystemEntityType.file) {
@@ -447,7 +452,7 @@ class AbyssAgyPreviewProfile {
     }
     final String digest;
     try {
-      digest = '${await sha512.bind(source.openRead()).first}'.toLowerCase();
+      digest = await _fileSha512(source.path);
     } on FileSystemException catch (error) {
       throw AbyssAgyGuardException(
         AbyssAgyGuardCode.binaryMissing,
@@ -649,7 +654,7 @@ class AbyssAgyPreviewProfile {
     await _ensureWithinRoot(file.path);
     final String digest;
     try {
-      digest = '${await sha512.bind(file.openRead()).first}'.toLowerCase();
+      digest = await _fileSha512(file.path);
     } on FileSystemException catch (error) {
       throw AbyssAgyGuardException(
         AbyssAgyGuardCode.stateModified,

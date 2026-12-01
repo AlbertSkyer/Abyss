@@ -28,8 +28,8 @@ typedef AgyInstaller = Future<void> Function({
 String _previewText(BuildContext context, String zh, String en) =>
     Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
 
-/// The official preview's signed-in catalog as upstream models: text-only,
-/// its thinking levels as efforts. The group merges these when it lists the
+/// The official preview's signed-in catalog as upstream models, with their
+/// thinking levels as efforts. The group merges these when it lists the
 /// account; the app may merge the same on startup to prime the provider.
 List<RemoteModel> abyssPreviewModels(List<acp.AgyModel> models) => [
   for (final model in models)
@@ -37,8 +37,6 @@ List<RemoteModel> abyssPreviewModels(List<acp.AgyModel> models) => [
       model.id,
       label: model.label,
       efforts: model.efforts.isEmpty ? null : model.efforts,
-      // Text-only: the models never take images, whatever their name says.
-      images: false,
       kind: ModelKind.chat,
     ),
 ];

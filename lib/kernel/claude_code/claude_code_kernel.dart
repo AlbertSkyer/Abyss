@@ -1158,11 +1158,11 @@ class ClaudeCodeKernel
         _teardown();
         return await _launch();
       }
-      if (preview != null && !_lockedToAcpPreview) {
+      if (preview != null && _conversationStarted && !_lockedToAcpPreview) {
         _lockedToAcpPreview = true;
         emitInfoChanged();
       }
-      if (productHost != null && !_lockedToAcp) {
+      if (productHost != null && _conversationStarted && !_lockedToAcp) {
         _lockedToAcp = true;
         emitInfoChanged();
       }
@@ -1539,6 +1539,12 @@ class ClaudeCodeKernel
     // The message may wait for the CLI to start.
     final askEnded = _inAsk && !ask;
     _inAsk = ask;
+    if (abyssAcpPreview != null &&
+        _isAbyssAcpRef(_pickedModel) &&
+        !_lockedToAcpPreview) {
+      _lockedToAcpPreview = true;
+      emitInfoChanged();
+    }
     _whenReady((transport) {
       // Queued to go now, with tasks in the background: the CLI's interrupt
       // ends those too, so the CLI stops the turn for it itself, once the
@@ -1566,7 +1572,23 @@ class ClaudeCodeKernel
           'role': 'user',
           'content': standaloneAcp
               ? [
-                  {'type': 'text', 'text': turn.text},
+                  for (final image in turn.images) ...[
+                    if (image.number case final number?)
+                      {'type': 'text', 'text': imageReference(number)},
+                    {
+                      'type': 'image',
+                      'source': {
+                        'type': 'base64',
+                        'media_type': image.mediaType,
+                        'data': base64Encode(image.bytes),
+                      },
+                    },
+                  ],
+                  if (ask)
+                    {'type': 'text', 'text': _askNote}
+                  else if (askEnded)
+                    {'type': 'text', 'text': _askEndedNote},
+                  if (turn.text.isNotEmpty) {'type': 'text', 'text': turn.text},
                 ]
               : [
                   for (final image in turn.images) ...[
@@ -5813,20 +5835,14 @@ class ClaudeCodeKernel
 
   /// The CLI's permission mode for what is picked: the approvals, but in
   /// Plan.
-  String get _mode => !standaloneAcp && _work == 'plan' ? 'plan' : _cliApproval;
+  String get _mode => _work == 'plan' ? 'plan' : _cliApproval;
 
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
   /// about otherwise is approved in [_permission].
-  bool get _onlyManualAcpApproval =>
-      _lockedToAcp || _usingGuardedAcp || _isAbyssAcpRef(_pickedModel);
-
-  String get _cliApproval => _onlyManualAcpApproval
-      ? 'default'
-      : _approval == 'bypassPermissions'
-      ? 'acceptEdits'
-      : _approval;
+  String get _cliApproval =>
+      _approval == 'bypassPermissions' && !_onAgy ? 'acceptEdits' : _approval;
 
   /// What is still asked in full access: the user's own ask rules, tools
   /// that require user interaction, and what a host is told to act on
@@ -5902,15 +5918,9 @@ class ClaudeCodeKernel
 
   @override
   late final KernelChoiceSource mode = _Choice(
-    options: () => standaloneAcp
-        ? [
-            for (final work in _works)
-              if (work.id == 'ask') work,
-          ]
-        : _works,
-    selected: () => standaloneAcp ? 'ask' : _work,
+    options: () => _works,
+    selected: () => _work,
     select: (id) {
-      if (standaloneAcp) return;
       _work = id;
       _applyMode();
     },
@@ -5920,14 +5930,10 @@ class ClaudeCodeKernel
   late final KernelChoiceSource permission = _Choice(
     options: () => [
       for (final option in _approvals)
-        if (_onlyManualAcpApproval
-            ? option.id == 'default'
-            : option.id != 'auto' || _classifies)
-          option,
+        if (option.id != 'auto' || _classifies) option,
     ],
-    selected: () => _onlyManualAcpApproval ? 'default' : _approval,
+    selected: () => _approval,
     select: (id) {
-      if (_onlyManualAcpApproval) return;
       _approval = id;
       _applyMode();
     },

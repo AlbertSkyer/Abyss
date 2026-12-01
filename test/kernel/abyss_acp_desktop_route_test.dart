@@ -169,9 +169,19 @@ void main() {
     expect(transport.users, hasLength(1));
     expect(kernel.executionCore, 'agy');
     expect(kernel.model.options.map((entry) => entry.id), [ref]);
-    expect(kernel.permission.options.map((entry) => entry.id), ['default']);
+    expect(kernel.mode.options.map((entry) => entry.id), [
+      'agent',
+      'ask',
+      'plan',
+    ]);
+    expect(kernel.permission.options.map((entry) => entry.id), [
+      'default',
+      'acceptEdits',
+      'dontAsk',
+      'bypassPermissions',
+    ]);
     kernel.permission.select('bypassPermissions');
-    expect(kernel.permission.selected, 'default');
+    expect(kernel.permission.selected, 'bypassPermissions');
     kernel.model.select('default');
     expect(kernel.model.selected, ref);
   }, skip: !AppEdition.isAbyss);
