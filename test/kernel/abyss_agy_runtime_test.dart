@@ -351,7 +351,7 @@ void main() {
         );
         expect(spec.environment['TEMP'], p.join(rootPath, 'tmp'));
         expect(spec.environment['TMP'], p.join(rootPath, 'tmp'));
-        expect(spec.environment['AGY_CLI_DISABLE_AUTO_UPDATE'], '1');
+        expect(spec.environment['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true');
         expect(spec.environment['PATH'], isNot(contains('real-bin')));
         expect(spec.environment.containsKey('OPENAI_API_KEY'), isFalse);
         expect(

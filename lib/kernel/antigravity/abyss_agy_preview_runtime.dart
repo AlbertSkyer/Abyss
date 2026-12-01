@@ -420,24 +420,44 @@ class AbyssAgyPreviewProfile {
     await _checkSourceBinary(source);
     final target = File(executablePath);
     try {
-      await _verifyBinary(target, missing: AbyssAgyGuardCode.stateMissing);
-      return;
-    } on AbyssAgyGuardException catch (error) {
-      if (error.code != AbyssAgyGuardCode.stateMissing &&
-          error.code != AbyssAgyGuardCode.binaryModified) {
-        rethrow;
-      }
-    }
-    try {
       await target.parent.create(recursive: true);
       await _verifyDirectory(target.parent.path);
+      await _retireUpdaterBackup(target.parent);
+      // Replace even a valid target if there is interrupted-copy debris.
+      // This removes the debris through the same verified staging path.
       await _copyVerifiedSource(source, replace: true);
+    } on AbyssAgyGuardException {
+      rethrow;
     } on FileSystemException catch (error) {
       throw AbyssAgyGuardException(
         AbyssAgyGuardCode.stateModified,
         'The pinned Antigravity binary could not be replaced',
         detail: error.message,
       );
+    }
+  }
+
+  /// agy 1.5.20's updater renames the running executable to
+  /// `antigravity.exe.<process start time>.old`. Move that name aside only
+  /// if its bytes match the pinned build, so a repaired profile can pass
+  /// the directory shape check. Keep it beside the profile, not in bin.
+  static final _updaterBackup = RegExp(r'^antigravity\.exe\.\d+\.old$');
+
+  Future<void> _retireUpdaterBackup(Directory directory) async {
+    final old = <File>[];
+    await for (final entity in directory.list(followLinks: false)) {
+      if (entity is File && _updaterBackup.hasMatch(p.basename(entity.path))) {
+        old.add(entity);
+      }
+    }
+    if (old.isEmpty) return;
+    for (final file in old) {
+      await _verifyBinary(file, missing: AbyssAgyGuardCode.binaryModified);
+    }
+    final retired = await Directory(root).parent
+        .createTemp('${p.basename(root)}-updater-backup-');
+    for (final file in old) {
+      await file.rename(p.join(retired.path, p.basename(file.path)));
     }
   }
 
@@ -543,6 +563,7 @@ class AbyssAgyPreviewProfile {
         optional: repairingBinary
             ? const {'antigravity.exe', 'antigravity.exe.part'}
             : const {},
+        allowUpdaterBackup: repairingBinary,
       );
     }
     for (final directory in [
@@ -607,6 +628,7 @@ class AbyssAgyPreviewProfile {
     Set<String> expected, {
     required AbyssAgyGuardCode missing,
     Set<String> optional = const {},
+    bool allowUpdaterBackup = false,
   }) async {
     final type = FileSystemEntity.typeSync(directory.path, followLinks: false);
     if (type == FileSystemEntityType.notFound) {
@@ -634,7 +656,13 @@ class AbyssAgyPreviewProfile {
           detail: entity.path,
         );
       }
-      names.add(p.basename(entity.path));
+      final name = p.basename(entity.path);
+      if (allowUpdaterBackup &&
+          entity is File &&
+          _updaterBackup.hasMatch(name)) {
+        continue;
+      }
+      names.add(name);
     }
     if (!expected.containsAll(names)) {
       throw AbyssAgyGuardException(
@@ -878,13 +906,12 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
 
   @override
   Future<String?> version() async {
-    final file = File(profile.executablePath);
-    if (!file.existsSync()) return null;
     try {
-      return await acp.AgyRelease.verifySha512(file, profile.pinnedBuild.sha512)
-          ? profile.pinnedBuild.version
-          : null;
-    } on Object {
+      await profile.prepare();
+      return profile.pinnedBuild.version;
+    } on AbyssAgyGuardException {
+      return null;
+    } on FileSystemException {
       return null;
     }
   }

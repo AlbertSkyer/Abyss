@@ -375,7 +375,7 @@ void main() {
         );
         expect(spec.environment['TEMP'], p.join(rootPath, 'tmp'));
         expect(spec.environment['TMP'], p.join(rootPath, 'tmp'));
-        expect(spec.environment['AGY_CLI_DISABLE_AUTO_UPDATE'], '1');
+        expect(spec.environment['AGY_CLI_DISABLE_AUTO_UPDATE'], 'true');
         expect(spec.environment['PATH'], isNot(contains('real-bin')));
         expect(spec.environment.containsKey('OPENAI_API_KEY'), isFalse);
         expect(
@@ -812,6 +812,57 @@ void main() {
         await expectLater(runtime.install(), throwsUnavailable());
         expect(exe.existsSync(), isFalse);
         expect(manifest.readAsStringSync(), '{}');
+      },
+    );
+
+    test('repairs the directory left by agy self-update', () async {
+      final profile = makeProfile();
+      final runtime = AbyssAgyPreviewRuntime(
+        profile,
+        downloader: sourceDownloader(),
+      );
+      await runtime.install();
+      final binary = File(profile.executablePath);
+      final oldName = '${p.basename(binary.path)}.1796117741109940600.old';
+      final old = File(p.join(binary.parent.path, oldName));
+      binary.renameSync(old.path);
+      binary.writeAsStringSync('replacement binary');
+      final state = File(p.join(profile.geminiDirectory, 'saved.txt'))
+        ..writeAsStringSync('original state');
+      expect(await runtime.version(), isNull);
+      await runtime.install();
+      expect(await runtime.version(), build.version);
+      expect(state.readAsStringSync(), 'original state');
+      expect(old.existsSync(), isFalse);
+      final retired = Directory(profile.root).parent
+          .listSync()
+          .whereType<Directory>()
+          .singleWhere(
+            (dir) => p
+                .basename(dir.path)
+                .startsWith('${p.basename(profile.root)}-updater-backup-'),
+          );
+      expect(
+        File(p.join(retired.path, oldName)).readAsBytesSync(),
+        source.readAsBytesSync(),
+      );
+    });
+
+    test(
+      'does not retire an unverified file disguised as an updater backup',
+      () async {
+        final profile = makeProfile();
+        final runtime = AbyssAgyPreviewRuntime(
+          profile,
+          downloader: sourceDownloader(),
+        );
+        await runtime.install();
+        final exe = File(profile.executablePath);
+        final old = File('${exe.path}.123.old')
+          ..writeAsStringSync('unknown file');
+        await expectLater(runtime.install(), throwsUnavailable());
+        expect(old.readAsStringSync(), 'unknown file');
+        expect(exe.readAsBytesSync(), source.readAsBytesSync());
       },
     );
 

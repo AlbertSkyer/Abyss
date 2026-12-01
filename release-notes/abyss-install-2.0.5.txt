@@ -1,0 +1,10 @@
+Abyss 2.0.5 · Windows x64
+
+1. 从系统托盘完全退出 Abyss，再运行 Abyss-2.0.5-setup.exe。可选择原有 Abyss 安装目录，不要选择 BaoCode 的目录。
+2. 打开「设置 → 模型 → Antigravity ACP」。如果运行时不可用或显示未安装，点击「安装」。不要先删除旧预览目录。
+3. 补装后确认显示运行时 1.5.20，并检查模型列表。升级不会重置已有预览登录或会话；登录过期时才需重新登录。
+4. 如果仍提示配置校验失败，请保留预览目录并记录错误，不要手动覆盖运行时文件。
+
+Windows 安装器未签名，请从 AlbertSkyer/Abyss 的 GitHub Release 下载，并用 Get-FileHash -Algorithm SHA256 核对 SHA256SUMS.txt。
+Abyss-browser-0.1.0.zip 是独立浏览器扩展，可解压后从 Chrome/Edge 扩展管理页加载。
+macOS 请继续使用 https://github.com/AlbertSkyer/Abyss/releases/tag/v2.0.3 。

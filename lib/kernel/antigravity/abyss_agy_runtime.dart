@@ -118,7 +118,9 @@ abstract final class AbyssAgyIsolation {
       'TEMP': tempPath,
       'TMP': tempPath,
       'TMPDIR': tempPath,
-      'AGY_CLI_DISABLE_AUTO_UPDATE': '1',
+      // agy 1.5.20 recognizes "true", not "1". It must not replace the
+      // pinned executable behind the host's integrity checks.
+      'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
     };
   }
 }
