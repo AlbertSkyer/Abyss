@@ -24,6 +24,8 @@ final class AgentMemberRecord {
     this.description,
     this.name,
     this.role,
+    this.worktreePath,
+    this.worktreeBranch,
     this.enabled = true,
     this.archived = false,
   });
@@ -38,12 +40,23 @@ final class AgentMemberRecord {
   final String? description;
   final String? name;
   final String? role;
+
+  /// The member's own git worktree, when it was dispatched with worktree
+  /// isolation. Absent for members working in the shared project directory.
+  final String? worktreePath;
+  final String? worktreeBranch;
   final bool enabled;
   final bool archived;
 
+  /// `worktree` for an isolated member, otherwise `inherit`.
+  String get workspaceMode => worktreePath == null ? 'inherit' : 'worktree';
+
   AgentMemberRecord _copyWith({
+    String? model,
     String? name,
     String? role,
+    String? worktreePath,
+    String? worktreeBranch,
     bool? enabled,
     bool? archived,
   }) => AgentMemberRecord(
@@ -51,10 +64,12 @@ final class AgentMemberRecord {
     memberId: memberId,
     cliAgentId: cliAgentId,
     cliSessionId: cliSessionId,
-    model: model,
+    model: model ?? this.model,
     description: description,
     name: name ?? this.name,
     role: role ?? this.role,
+    worktreePath: worktreePath ?? this.worktreePath,
+    worktreeBranch: worktreeBranch ?? this.worktreeBranch,
     enabled: enabled ?? this.enabled,
     archived: archived ?? this.archived,
   );
@@ -68,6 +83,8 @@ final class AgentMemberRecord {
     if (description != null) 'description': description,
     if (name != null) 'name': name,
     if (role != null) 'role': role,
+    if (worktreePath != null) 'worktreePath': worktreePath,
+    if (worktreeBranch != null) 'worktreeBranch': worktreeBranch,
     'enabled': enabled,
     'archived': archived,
   };
@@ -82,6 +99,8 @@ final class AgentMemberRecord {
         description: _optionalString(json, 'description'),
         name: _optionalString(json, 'name'),
         role: _optionalString(json, 'role'),
+        worktreePath: _optionalString(json, 'worktreePath'),
+        worktreeBranch: _optionalString(json, 'worktreeBranch'),
         enabled: _optionalBool(json, 'enabled') ?? true,
         archived: _optionalBool(json, 'archived') ?? false,
       );
@@ -603,6 +622,10 @@ final class AgentTaskLedger {
     required String cliSessionId,
     required String model,
     required String description,
+    String? name,
+    String? role,
+    String? worktreePath,
+    String? worktreeBranch,
   }) {
     _requireId(sessionId, 'sessionId');
     _requireId(memberId, 'memberId');
@@ -631,10 +654,57 @@ final class AgentTaskLedger {
       cliSessionId: cliSessionId,
       model: model,
       description: description,
+      name: _blankToNull(name),
+      role: _blankToNull(role),
+      worktreePath: _blankToNull(worktreePath),
+      worktreeBranch: _blankToNull(worktreeBranch),
     );
     _members[key] = record;
     _persist();
     return record;
+  }
+
+  /// Rebinds a bound standalone worker's model or records its worktree,
+  /// keeping its CLI session id so `--resume` continues the same history.
+  /// An existing worktree is never replaced by another path.
+  AgentMemberRecord updateWorker(
+    String sessionId,
+    String memberId, {
+    String? model,
+    String? name,
+    String? role,
+    String? worktreePath,
+    String? worktreeBranch,
+  }) {
+    _requireId(sessionId, 'sessionId');
+    _requireId(memberId, 'memberId');
+    final key = _key(sessionId, memberId);
+    final previous = _members[key];
+    if (previous == null || previous.cliSessionId == null) {
+      throw StateError('Unknown worker $memberId in session $sessionId');
+    }
+    if (model != null) _requireId(model, 'model');
+    if (worktreePath != null &&
+        previous.worktreePath != null &&
+        previous.worktreePath != worktreePath) {
+      throw StateError('The worker already has another worktree');
+    }
+    final next = previous._copyWith(
+      model: model,
+      name: _blankToNull(name),
+      role: _blankToNull(role),
+      worktreePath: _blankToNull(worktreePath),
+      worktreeBranch: _blankToNull(worktreeBranch),
+    );
+    if (!_memberDiffers(previous, next)) return previous;
+    _members[key] = next;
+    _persist();
+    return next;
+  }
+
+  static String? _blankToNull(String? value) {
+    final trimmed = value?.trim();
+    return trimmed == null || trimmed.isEmpty ? null : trimmed;
   }
 
   /// Associates a stable member with a CLI agent, without changing a task's
@@ -668,6 +738,8 @@ final class AgentTaskLedger {
       description: description ?? previous?.description,
       name: name ?? previous?.name,
       role: role ?? previous?.role,
+      worktreePath: previous?.worktreePath,
+      worktreeBranch: previous?.worktreeBranch,
       // Late metadata does not re-enable a member disabled by the host.
       enabled: enabled ?? previous?.enabled ?? true,
       archived: archived ?? previous?.archived ?? false,

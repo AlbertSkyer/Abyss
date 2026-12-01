@@ -16,7 +16,8 @@ import 'process_transport_io.dart';
 /// Practical-mode team worker for Abyss ACP standalone preview.
 ///
 /// Unlike the strict text-only [AbyssTeamWorker] scaffold, this worker keeps
-/// standard Claude Code workspace tools enabled in [AbyssTeamWork.project] so
+/// standard Claude Code workspace tools enabled in [AbyssTeamWork.cwd] (the
+/// project, or the member's own git worktree when it is isolated) so
 /// persistent team members can inspect files, search code, and perform work in
 /// the actual project directory while still routing models through a scoped
 /// per-run host proxy grant (never exposing upstream API keys).
@@ -89,7 +90,7 @@ final class AbyssPreviewTeamWorker {
       ).create(recursive: true);
 
       final launch = ClaudeLaunch(
-        cwd: work.project,
+        cwd: work.cwd,
         resume: work.resume ? work.session : null,
         newSessionId: work.resume ? null : work.session,
         persist: true,
@@ -142,7 +143,7 @@ final class AbyssPreviewTeamWorker {
           '--mcp-config',
           '{"mcpServers":{}}',
         ],
-        workingDirectory: work.project,
+        workingDirectory: work.cwd,
         includeParentEnvironment: false,
         environment: env,
       );

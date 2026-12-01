@@ -46,6 +46,7 @@ import '../kernel_types.dart';
 import '../transcript.dart';
 import '../queued_messages.dart';
 import 'abyss_team_dispatch.dart' show AbyssTeamApprove;
+import 'abyss_team_worktree.dart';
 import 'agent_task_ledger.dart';
 import 'claude_code_transport.dart';
 import 'claude_code_translator.dart';
@@ -3179,6 +3180,7 @@ class ClaudeCodeKernel
     }
     final member = ledger.member(session, id);
     final cliId = member?.cliAgentId;
+    final worktreePath = member?.worktreePath;
     if (cliId != null &&
         (_pendingMemberStarts.containsKey(cliId) ||
             _permissions.values.any(
@@ -3208,6 +3210,9 @@ class ClaudeCodeKernel
         _dispatchReservations.removeAll(deleted);
         _loadAgentTasks();
         emitInfoChanged();
+        if (worktreePath != null) {
+          unawaited(removeAbyssTeamWorktree(worktreePath));
+        }
       }
     }
   }

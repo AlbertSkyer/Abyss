@@ -51,7 +51,20 @@ class _NeverStartedRuntime implements acp.AgyRuntime {
   }
 
   @override
-  Future<List<acp.AgyModel>> models() async => const [];
+  Future<List<acp.AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<acp.AgyModel>? get cachedModels => null;
+
+  @override
+  String? get signedInAccount => null;
+
+  @override
+  acp.AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<acp.AgyQuota> quota({bool refresh = false}) async =>
+      acp.AgyQuota(groups: const [], fetchedAt: DateTime.utc(2024));
 
   @override
   Future<void> signIn({Future<void>? cancel}) async {}

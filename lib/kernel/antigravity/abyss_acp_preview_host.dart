@@ -11,6 +11,7 @@ import '../../remote/remote_location.dart';
 import '../../settings/abyss_workbench_settings.dart';
 import '../claude_code/abyss_preview_team_worker.dart';
 import '../claude_code/abyss_team_dispatch.dart';
+import '../claude_code/abyss_team_worktree.dart';
 import '../claude_code/agent_task_ledger.dart';
 import '../claude_code/claude_code_transport.dart';
 import '../claude_code/local_claude_io.dart';
@@ -130,7 +131,9 @@ final class AbyssAcpPreviewHost {
         team.ledger.reconcileInterrupted(session);
         await team.ledger.flush();
         final workersDir = Directory(
-          p.join(runtime.profile.root, '..', 'team-workers'),
+          p.normalize(
+            p.join(runtime.profile.root, '..', abyssTeamWorkersDirName),
+          ),
         );
         final execute =
             team.execute ??
@@ -152,6 +155,14 @@ final class AbyssAcpPreviewHost {
             execute: execute,
             changed: team.tasksChanged,
             limit: AbyssWorkbenchSettings.autoDispatchConcurrency,
+            // Practical mode: a standby member may continue on another
+            // permitted model, and may work in its own git worktree.
+            allowModelSwitch: true,
+            prepareWorktree: (memberId) => prepareAbyssTeamWorktree(
+              workersRoot: workersDir.path,
+              project: launch.cwd,
+              memberId: memberId,
+            ),
           ),
         );
       }

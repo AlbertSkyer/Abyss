@@ -218,7 +218,11 @@ const _agyPreviewSystemPrompt =
     '`task_status`). NEVER call native Antigravity `invoke_subagent`, '
     '`define_subagent`, `manage_subagents`, or `swarm` tools. Abyss team '
     'members dispatched via `request_dispatch` automatically run in the '
-    'user\'s actual project directory with workspace tools.';
+    'user\'s actual project directory with workspace tools. On '
+    '`request_dispatch` you may pass a concise `name` and `role` for a '
+    'persistent member, an immutable `boundary` for this task, a permitted '
+    '`model`, and `workspace` set to `inherit` (the project directory, '
+    'default) or `worktree` (an isolated git worktree on its own branch).';
 
 /// Pure-Dart Antigravity ACP session transport: translates between Claude
 /// Code's stream-json protocol and `agy acp` (JSON-RPC 2.0 over stdio),
