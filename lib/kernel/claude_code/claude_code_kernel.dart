@@ -666,7 +666,7 @@ class ClaudeCodeKernel
 
   @override
   String? get executionCore {
-    if (_lockedToAcpPreview) return AbyssAcpPreviewSettings.executionCore;
+    if (standaloneAcp) return AbyssAcpPreviewSettings.executionCore;
     if (guardedAcp != null || _lockedToAcp) return _acpCore;
     if (RemoteLocation.isRemote(_cwd)) {
       return AppEdition.isAbyss ? ClaudeCore.cli.name : null;
@@ -677,7 +677,7 @@ class ClaudeCodeKernel
   @override
   String? get executionCoreLabel {
     if (guardedAcp != null) return 'Antigravity ACP (acceptance)';
-    if (standaloneAcp) return 'Antigravity ACP (Preview · no Abyss team)';
+    if (standaloneAcp) return 'Antigravity ACP (Standalone Preview)';
     if (_lockedToAcp || _isAbyssAcpRef(_pickedModel)) {
       return 'Antigravity ACP';
     }
@@ -986,11 +986,15 @@ class ClaudeCodeKernel
       final launch = _launched = guarded != null || preview != null
           ? ClaudeLaunch(
               cwd: _cwd,
-              resume: _sessionId,
+              // A fresh ACP chat may have prewarmed the ordinary CLI, but
+              // that CLI's ID cannot be resumed as a verified ACP session.
+              resume: preview != null && !_lockedToAcpPreview
+                  ? null
+                  : _sessionId,
               model: productHost == null && preview == null ? null : model,
               effort: productHost == null && preview == null ? null : effort,
               agy: true,
-              permissionMode: 'default',
+              permissionMode: _cliMode = preview != null ? _mode : 'default',
               folderInstructions: false,
             )
           : ClaudeLaunch(
@@ -1156,17 +1160,26 @@ class ClaudeCodeKernel
       // was not told: nothing was said to it yet, so it starts again on it.
       if (_launchTarget != target) {
         _teardown();
+        if (standaloneAcp && _turn == null) {
+          _setHealth(KernelHealth.idle);
+          return;
+        }
         return await _launch();
-      }
-      if (preview != null && _conversationStarted && !_lockedToAcpPreview) {
-        _lockedToAcpPreview = true;
-        emitInfoChanged();
       }
       if (productHost != null && _conversationStarted && !_lockedToAcp) {
         _lockedToAcp = true;
         emitInfoChanged();
       }
       _setHealth(KernelHealth.ready);
+      if (preview != null) {
+        // Settings apply to the next prompt; no eager CLI-only work here.
+        if (_pendingTitle case final title?) {
+          _pendingTitle = null;
+          _sentTitles.add(title);
+          _tell('rename_session', {'title': title, 'source': 'host'});
+        }
+        return;
+      }
       // Switched since it was started.
       _applySwitches();
       _syncGoal();
@@ -1285,6 +1298,18 @@ class ClaudeCodeKernel
                 _turnKernels.isNotEmpty &&
                 _turnKernels.last.promptId == turn) {
               _turnKernels.removeLast();
+              if (standaloneAcp && !_lockedToAcpPreview) {
+                // A launch refused before the first prompt never bound this
+                // chat to ACP. It can still switch to a different provider.
+                for (final id in _queued) {
+                  _sent.remove(id);
+                  emit(ItemRemoved(nextSeq, id));
+                }
+                _queued.clear();
+                _held.clear();
+                _sent.remove(turn);
+                emitInfoChanged();
+              }
             }
             emit(
               ItemUpserted(
@@ -1303,6 +1328,9 @@ class ClaudeCodeKernel
     Map<String, Object?> fields = const {},
     Duration timeout = const Duration(seconds: 60),
   ]) async {
+    if (standaloneAcp && _turn == null && !_running) {
+      throw StateError('The ACP preview starts when a message is sent');
+    }
     await _ensureStarted();
     return _control!.request(subtype, fields, timeout);
   }
@@ -1321,6 +1349,9 @@ class ClaudeCodeKernel
   void prepare() {
     _releaseWanted = false;
     if (_health.status == KernelHealthStatus.failed) return;
+    // Looking at an ACP chat must not claim the single preview runtime.
+    // Start it only when there is a turn to run.
+    if (standaloneAcp && _turn == null) return;
     unawaited(_ensureStarted().catchError((_) {}));
   }
 
@@ -1373,7 +1404,12 @@ class ClaudeCodeKernel
   /// the message is for the one picked.
   void _applyWindow() {
     if (!_running) return;
-    final otherModel = _providerKey != _launchedProvider || _modelRefused;
+    final otherModel =
+        _providerKey != _launchedProvider ||
+        _modelRefused ||
+        (_usingAcpPreview &&
+            (_launchTarget.model != _launched?.model ||
+                _launchTarget.effort != _launched?.effort));
     if (!otherModel && _autocompact == _launchedWindow) return;
     _teardown();
     _translator.endTasks();
@@ -1539,13 +1575,8 @@ class ClaudeCodeKernel
     // The message may wait for the CLI to start.
     final askEnded = _inAsk && !ask;
     _inAsk = ask;
-    if (abyssAcpPreview != null &&
-        _isAbyssAcpRef(_pickedModel) &&
-        !_lockedToAcpPreview) {
-      _lockedToAcpPreview = true;
-      emitInfoChanged();
-    }
     _whenReady((transport) {
+      if (!_sent.containsKey(turn.id)) return;
       // Queued to go now, with tasks in the background: the CLI's interrupt
       // ends those too, so the CLI stops the turn for it itself, once the
       // call under way is done.
@@ -3419,6 +3450,7 @@ class ClaudeCodeKernel
         }
       case 'system' when message['subtype'] == 'init':
         _sessionId = message['session_id'] as String? ?? _sessionId;
+        if (_usingAcpPreview && _sessionId != null) _lockedToAcpPreview = true;
         _loadAgentTasks();
         _reportedModel = message['model'] as String?;
         _capabilities = {
@@ -3480,8 +3512,16 @@ class ClaudeCodeKernel
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
         // A turn's checks of the goal are all kept by now.
-        if (!_cliWorking) _syncGoal();
-        if (!_cliWorking && _releaseWanted) release();
+        if (!_cliWorking) {
+          if (_usingAcpPreview) {
+            // Keep the saved conversation, not the single runtime lease.
+            // Pending turns and approvals still defer release as usual.
+            release();
+          } else {
+            _syncGoal();
+            if (_releaseWanted) release();
+          }
+        }
       // Its name as it stands, at start and on each change. The host's own
       // come back too, in the order sent: not told. Nor the old name, told
       // at start while the host's waits to be sent.
@@ -5222,9 +5262,13 @@ class ClaudeCodeKernel
         (_lockedToAcpPreview || _context.resume == null);
   }
 
+  bool get _previewKeepsEngine =>
+      _lockedToAcpPreview || (standaloneAcp && _turn != null);
+
   bool _allowsAcpChoice(String? ref) =>
       _agyOffered &&
-      ((!_conversationStarted && !_lockedToAcp && !_lockedToAcpPreview) ||
+      (_previewKeepsEngine ||
+          (!_conversationStarted && !_lockedToAcp) ||
           ref == _pickedModel);
 
   Future<ClaudeCodeTransport> _startProductAcp(
@@ -5400,7 +5444,8 @@ class ClaudeCodeKernel
   /// the conversation has not begun; else as the next message is sent,
   /// which resumes it there).
   void _selectModel(String id, {bool keep = true}) {
-    if ((_lockedToAcp || _lockedToAcpPreview) && id != _pickedModel) return;
+    if (_lockedToAcp && id != _pickedModel) return;
+    if (_previewKeepsEngine && !_isAbyssAcpRef(id)) return;
     if (_isAbyssAcpRef(id) && _resolveCustom(id) == null) return;
     if (keep) _keepModelSettings();
     // Picked again over the one answering in its place: switched back to.
@@ -5419,6 +5464,19 @@ class ClaudeCodeKernel
     }
     final recalled = _pickedEfforts[id];
     if (recalled != null) _effort = recalled;
+    if (abyssAcpPreview != null && !_lockedToAcp && targetIsAgy) {
+      // The selected model is confirmed on the next turn, not changed on
+      // the live ACP connection in the middle of a response.
+      _model = id;
+      if (!_busy && !_lockedToAcpPreview) release();
+      if (_health.status == KernelHealthStatus.failed) {
+        _setHealth(KernelHealth.idle);
+      } else {
+        emitInfoChanged();
+      }
+      _syncContextWindow();
+      return;
+    }
     final variant = target != null
         ? null
         : _pickedWindows[id] == null
@@ -5471,8 +5529,12 @@ class ClaudeCodeKernel
       restart();
       return;
     }
-    // Taken up with the next message (see _applyWindow).
-    emitInfoChanged();
+    if (_health.status == KernelHealthStatus.failed) {
+      _setHealth(KernelHealth.idle);
+    } else {
+      // Taken up with the next message (see _applyWindow).
+      emitInfoChanged();
+    }
     _syncContextWindow();
   }
 
@@ -5572,7 +5634,7 @@ class ClaudeCodeKernel
                     (provider.protocol == ProviderProtocol.agy
                         ? _agyOffered
                         : !_lockedToAcp &&
-                              !_lockedToAcpPreview &&
+                              !_previewKeepsEngine &&
                               provider.protocol.supportedInEdition))
                   provider,
             ]
@@ -5580,7 +5642,7 @@ class ClaudeCodeKernel
       return [
         // Shown unless turned off in Settings → Models; never on BaoCode's
         // own core, which runs on the upstreams alone.
-        if (_builtinOffered && !_lockedToAcp && !_lockedToAcpPreview)
+        if (_builtinOffered && !_lockedToAcp && !_previewKeepsEngine)
           if (_models.isEmpty)
             // Its models not known (it is not logged in, or no session has
             // started on it yet): picking this starts one, which lists them.

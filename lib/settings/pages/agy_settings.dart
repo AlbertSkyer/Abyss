@@ -46,7 +46,7 @@ List<RemoteModel> abyssPreviewModels(List<acp.AgyModel> models) => [
 /// Its models are listed once signed in ([onModels]).
 ///
 /// [preview] is Abyss's standalone official preview: its own runtime, its
-/// own folder, and text-only models. It is never BaoCode's or the terminal's
+/// own folder and model catalog. It is never BaoCode's or the terminal's
 /// agy.
 class AgySettingsGroup extends StatefulWidget {
   const AgySettingsGroup({
@@ -239,10 +239,10 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
       description: widget.preview
           ? _previewText(
               context,
-              "Google 官方的 Antigravity CLI，安装在预览自己的目录，只用官方浏览器登录。只提供文本对话。",
+              'Google 官方的 Antigravity CLI，安装在预览自己的目录，只用官方浏览器登录。支持文字和图片。',
               "Google's own Antigravity CLI, installed in the preview's own "
                   'folder and signed in only through Google\'s browser. '
-                  'Text conversations only.',
+                  'Supports text and images.',
             )
           : l10n.agyCliDescription,
       children: [
@@ -401,20 +401,20 @@ class _AbyssAcpPreviewGroupState extends State<AbyssAcpPreviewGroup> {
       'Google 官方 Antigravity CLI 的独立预览：由 Abyss 安装到预览自己的目录，'
       '只用官方浏览器登录。提示词只是行为引导，不是沙箱、执行前拦截或审批；'
       'Antigravity 的原生工具和派工可能不经过 Abyss 批准，也不使用 Abyss 团队、'
-      '任务账本、成员凭据或模型池。仅支持文本对话。';
+      '任务账本、成员凭据或模型池。支持文字和图片。';
   static const _boundaryEn =
       "A standalone preview of Google's own Antigravity CLI: Abyss installs "
       "it into the preview's own folder and signs in only through Google's "
       'browser. The prompt is guidance, not a sandbox, a pre-execution gate '
       'or an approval; Antigravity\'s native tools and delegation may run '
       'without Abyss approval, and never use Abyss teams, task ledgers, '
-      'member credentials or the model pool. Text conversations only.';
+      'member credentials or the model pool. Supports text and images.';
   static const _detailZh =
       '这是独立的官方预览。请确认：\n\n'
       '• 提示词不是安全边界：Antigravity 的原生工具和派工可能不经过 Abyss 审批。\n'
       '• 不使用 Abyss 团队、任务账本、成员凭据、API 密钥或模型池。\n'
       '• 同一 Windows 账户下的 agy 仍可能访问该账户可访问的资源；独立目录不是操作系统沙箱。\n'
-      '• 仅支持文本对话，不发送附件、图片或工作区文件引用。';
+      '• 支持文字和图片，不发送其他附件或工作区文件引用。';
   static const _detailEn =
       'This is the standalone official preview. Please confirm:\n\n'
       '• The prompt is not a security boundary: Antigravity\'s native tools '
@@ -424,8 +424,8 @@ class _AbyssAcpPreviewGroupState extends State<AbyssAcpPreviewGroup> {
       '• Under the same Windows account, agy may still reach whatever that '
       'account can reach; a separate folder is not an operating-system '
       'sandbox.\n'
-      '• Text conversations only: no attachments, images or workspace file '
-      'references are sent.';
+      '• Supports text and images; other attachments and workspace file '
+      'references are not sent.';
 
   Future<void> _enable() async {
     final choice = await showIdeDialog(

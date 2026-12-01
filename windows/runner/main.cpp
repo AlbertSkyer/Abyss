@@ -3,6 +3,7 @@
 #include <flutter_windows.h>
 #include <windows.h>
 #include <ole2.h>
+#include <shobjidl.h>
 
 #include <algorithm>
 #include <string>
@@ -113,6 +114,12 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   // plugins, and for the folder picker and clipboard imaging; through OLE,
   // which the files dragged onto the window need as well (RegisterDragDrop).
   ::OleInitialize(nullptr);
+
+  // Use the same identity as the installer shortcuts. Otherwise Explorer
+  // can keep showing its cached icon for the old path-based taskbar group.
+  if (edition::kIsAbyss) {
+    ::SetCurrentProcessExplicitAppUserModelID(L"dev.abyss.desktop");
+  }
 
   flutter::DartProject project(L"data");
   // Drawn by Skia, as on macOS (FLTEnableImpeller), not Impeller, Flutter's

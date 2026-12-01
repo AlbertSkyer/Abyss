@@ -1,0 +1,20 @@
+Abyss 2.0.3 安装说明
+
+Windows x64
+- 先退出 Abyss，再运行 Abyss-2.0.3-setup.exe。升级时可选原来的 Abyss 目录，不要选 BaoCode 的安装目录。
+- 安装器未签名。请从 AlbertSkyer/Abyss 的 GitHub Release 下载并核对哈希。
+- 如果任务栏上仍有旧的固定快捷方式，可取消固定，再从开始菜单启动并重新固定 Abyss。
+
+macOS
+- Apple 芯片选 Abyss-2.0.3-arm64.dmg，Intel 选 Abyss-2.0.3-x64.dmg。打开磁盘映像后拖入「应用程序」。也可下载同架构的 mac-*.zip。
+- macOS 安装包采用临时签名（ad-hoc），未经过 Apple 公证，Gatekeeper 可能阻止首次打开。请核对下载来源与校验值，并遵循设备的安全策略。
+- Antigravity ACP 独立预览目前仅支持 Windows x64，不是 macOS 安装包的一部分。
+
+Windows 上的 Antigravity ACP
+- 在「设置 → 模型」按提示启用 Antigravity ACP 独立预览并登录，然后在本地新对话选择 Antigravity 下的模型。
+- 已有 ACP 对话可以更换其他 ACP 模型。要改用非 ACP 内核，请新开对话。
+- 提示词不是沙箱；此预览不接入 Abyss Team，也不保证拦截官方运行时内部的操作。请勿用它处理敏感文件或生产凭据。
+
+浏览器扩展和校验
+- Abyss-browser-0.1.0.zip 是独立扩展。解压后在 Chrome 或 Edge 的扩展管理页开启开发者模式，选择「加载已解压的扩展程序」。
+- SHA256SUMS.txt 列出安装包和扩展的 SHA-256。macOS 可执行 shasum -a 256 文件名；Windows 可执行 Get-FileHash -Algorithm SHA256 文件名，再对照清单。

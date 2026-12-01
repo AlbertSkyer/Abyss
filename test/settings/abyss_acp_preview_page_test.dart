@@ -161,7 +161,7 @@ void main() {
         find.textContaining('not an operating-system sandbox'),
         findsOneWidget,
       );
-      expect(find.textContaining('Text conversations only'), findsWidgets);
+      expect(find.textContaining('Supports text and images'), findsWidgets);
       expect(AbyssAcpPreviewSettings.enabled, isFalse);
 
       await tester.tap(find.text('Enable'));
@@ -185,48 +185,43 @@ void main() {
     skip: !AppEdition.isAbyss || !AbyssAcpPreviewSettings.supported,
   );
 
-  testWidgets(
-    'an enabled preview lists the official catalog as text-only, and offers '
-    'no generic model test',
-    (tester) async {
-      await tester.runAsync(() => AbyssAcpPreviewSettings.setEnabled(true));
-      final runtime = _FakePreviewRuntime(
-        catalog: const [
-          acp.AgyModel('gemini-3-pro', 'Gemini 3 Pro'),
-          acp.AgyModel(
-            'gemini-3.5-flash',
-            'Gemini 3.5 Flash',
-            efforts: ['low', 'high'],
-          ),
-        ],
-      );
-      await pumpPage(tester, runtime: runtime);
-      await tester.pumpAndSettle();
+  testWidgets('an enabled preview lists the official catalog, and offers '
+      'no generic model test', (tester) async {
+    await tester.runAsync(() => AbyssAcpPreviewSettings.setEnabled(true));
+    final runtime = _FakePreviewRuntime(
+      catalog: const [
+        acp.AgyModel('gemini-3-pro', 'Gemini 3 Pro'),
+        acp.AgyModel(
+          'gemini-3.5-flash',
+          'Gemini 3.5 Flash',
+          efforts: ['low', 'high'],
+        ),
+      ],
+    );
+    await pumpPage(tester, runtime: runtime);
+    await tester.pumpAndSettle();
 
-      final provider = providers.provider('agy')!;
-      expect(provider.models, hasLength(2));
-      for (final model in provider.models) {
-        expect(model.images, isFalse);
-        expect(model.kind, ModelKind.chat);
-      }
-      expect(provider.models.first.efforts, isNull);
-      expect(provider.models.last.efforts, ['low', 'high']);
+    final provider = providers.provider('agy')!;
+    expect(provider.models, hasLength(2));
+    for (final model in provider.models) {
+      expect(model.images, isTrue);
+      expect(model.kind, ModelKind.chat);
+    }
+    expect(provider.models.first.efforts, isNull);
+    expect(provider.models.last.efforts, ['low', 'high']);
 
-      // Text-only, said where the models are.
-      expect(find.text('Text only'), findsWidgets);
-      expect(find.text('Does not take images'), findsNWidgets(2));
+    expect(find.textContaining('You can send text and images'), findsWidgets);
+    expect(find.text('Does not take images'), findsNothing);
 
-      // The generic tester does not reach the preview runtime: not for all
-      // models, nor per model.
-      expect(find.text('Test All'), findsNothing);
-      await tester.tap(find.byIcon(Codicons.ellipsis).first);
-      await tester.pump();
-      expect(find.text('Test'), findsNothing);
-      expect(find.text('Edit'), findsNothing);
-      expect(find.text('Duplicate'), findsNothing);
-    },
-    skip: !AppEdition.isAbyss || !AbyssAcpPreviewSettings.supported,
-  );
+    // The generic tester does not reach the preview runtime: not for all
+    // models, nor per model.
+    expect(find.text('Test All'), findsNothing);
+    await tester.tap(find.byIcon(Codicons.ellipsis).first);
+    await tester.pump();
+    expect(find.text('Test'), findsNothing);
+    expect(find.text('Edit'), findsNothing);
+    expect(find.text('Duplicate'), findsNothing);
+  }, skip: !AppEdition.isAbyss || !AbyssAcpPreviewSettings.supported);
 
   testWidgets(
     'an enabled preview is still enabled when the page is opened again',
@@ -258,7 +253,7 @@ void main() {
       expect(find.textContaining('不经过 Abyss 审批'), findsWidgets);
       expect(find.textContaining('不使用 Abyss 团队'), findsWidgets);
       expect(find.textContaining('不是操作系统沙箱'), findsWidgets);
-      expect(find.textContaining('仅支持文本对话'), findsWidgets);
+      expect(find.textContaining('支持文字和图片'), findsWidgets);
       expect(find.text('启用'), findsOneWidget);
       expect(find.text('取消'), findsOneWidget);
     },

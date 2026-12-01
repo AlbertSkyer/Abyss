@@ -3,11 +3,24 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/acp.dart' as acp;
+import 'package:baocode/chat/chat_models.dart' show NoticeItem;
 import 'package:baocode/kernel/acp/acp_connection.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/antigravity/abyss_acp_preview_host.dart';
+import 'package:baocode/kernel/antigravity/abyss_acp_preview_settings.dart';
+import 'package:baocode/kernel/antigravity/abyss_agy_preview_runtime.dart';
 import 'package:baocode/kernel/antigravity/agy_runtime.dart';
 import 'package:baocode/kernel/antigravity/agy_transport_io.dart';
+import 'package:baocode/kernel/claude_code/agent_task_ledger.dart';
+import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
 import 'package:baocode/kernel/claude_code/claude_environment.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_registry.dart';
+import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/models/model_provider.dart';
+import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/platform/app_edition.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 
@@ -193,6 +206,42 @@ class FixtureRuntime implements AgyRuntime {
   Future<void> stopAll() async {}
 }
 
+class _LeasedFixtureRuntime extends AbyssAgyPreviewRuntime {
+  _LeasedFixtureRuntime(super.profile);
+
+  final agents = <FixtureAgent>[];
+  static const firstId = 'aaaaaaaa-0000-4000-8000-aaaaaaaaaaaa';
+  static const _ids = [firstId, 'bbbbbbbb-0000-4000-8000-bbbbbbbbbbbb', firstId];
+  FixtureAgent? _active;
+  int drains = 0;
+
+  @override
+  bool hasModel(String id) =>
+      const {'preview-model', 'other-model'}.contains(id);
+
+  @override
+  Future<String?> version() async => '1.5.20';
+
+  @override
+  Future<AcpTransport> start(String cwd) async {
+    expect(_active, isNull);
+    expect(cwd, workspace);
+    final agent = FixtureAgent(_ids[agents.length]);
+    agents.add(agent);
+    return _active = agent;
+  }
+
+  @override
+  Future<void> stopAll() async {
+    final agent = _active;
+    if (agent != null) {
+      await agent.exited;
+      _active = null;
+      drains++;
+    }
+  }
+}
+
 void main() {
   late Directory home;
   late String project;
@@ -268,6 +317,120 @@ void main() {
     });
     return result;
   }
+
+  test(
+    'idle ACP chats share the preview and can resume on another model',
+    () async {
+      final runtime = _LeasedFixtureRuntime(
+        AbyssAgyPreviewProfile(root: p.join(home.path, 'profile')),
+      );
+      await Directory(runtime.workspace).create(recursive: true);
+      final host = AbyssAcpPreviewHost(() => runtime, isEnabled: () => true);
+      final ledger = await AgentTaskLedger.open(
+        path: p.join(home.path, 'tasks.json'),
+      );
+      final chosen = modelRef('preview', 'preview-model');
+      final other = modelRef('preview', 'other-model');
+      final providers = ModelProviders.memory(
+        providers: [
+          const ModelProvider(
+            id: 'preview',
+            name: 'ACP fixture',
+            protocol: ProviderProtocol.agy,
+            models: [
+              ProviderModel(id: 'preview-model'),
+              ProviderModel(id: 'other-model'),
+            ],
+            roles: ProviderRoles(main: 'preview-model'),
+          ),
+        ],
+      );
+      addTearDown(providers.dispose);
+      ClaudeCodeKernel open() => ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(cwd: project, desktopInteractive: true),
+        providers: providers,
+        taskLedger: Future.value(ledger),
+        abyssAcpPreview: host,
+        start: (_) => throw StateError('An ordinary CLI must not start'),
+      );
+      final first = open();
+      final second = open();
+      addTearDown(() async {
+        first.dispose();
+        second.dispose();
+        await Future.wait([first.stopped, second.stopped]);
+      });
+      for (final kernel in [first, second]) {
+        kernel.model.select(chosen);
+        kernel.prepare();
+        expect(kernel.health.status, KernelHealthStatus.idle);
+        expect(kernel.executionCore, AbyssAcpPreviewSettings.executionCore);
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(runtime.agents, isEmpty);
+
+      Future<void> turn(ClaudeCodeKernel kernel, String id) async {
+        final notices = <String>[];
+        final inspecting = kernel.events.listen((event) {
+          if (event case ItemUpserted(item: NoticeItem(:final text))) {
+            notices.add(text);
+          }
+        });
+        addTearDown(inspecting.cancel);
+        final done = kernel.events.firstWhere((event) => event is TurnEnded);
+        kernel.send(KernelTurn(id: id, text: 'hello'));
+        expect(
+          ((await done.timeout(
+            const Duration(seconds: 5),
+          )) as TurnEnded).interrupted,
+          isFalse,
+          reason: '$id: ${kernel.health.message} ${kernel.health.detail}; $notices',
+        );
+        final wait = Stopwatch()..start();
+        while (kernel.health.status != KernelHealthStatus.idle &&
+            wait.elapsed < const Duration(seconds: 3)) {
+          await Future<void>.delayed(const Duration(milliseconds: 5));
+        }
+        expect(kernel.health.status, KernelHealthStatus.idle);
+        await kernel.stopped;
+      }
+
+      await turn(first, 'one');
+      final original = first.sessionId;
+      expect(original, isNotNull);
+      expect(runtime.drains, 1);
+      expect(
+        first.model.options.map((option) => option.id),
+        unorderedEquals([chosen, other]),
+      );
+      first.model.select(other);
+      expect(first.model.selected, other);
+      first.model.select('default');
+      expect(first.model.selected, other);
+
+      await turn(second, 'two');
+      expect(second.sessionId, isNot(original));
+      expect(runtime.drains, 2);
+      first.prepare();
+      await turn(first, 'three');
+      expect(first.sessionId, original);
+      expect(runtime.drains, 3);
+      expect(
+        runtime.agents.last.request('session/resume')['sessionId'],
+        _LeasedFixtureRuntime.firstId,
+      );
+      expect(
+        runtime.agents.last.requests
+            .lastWhere((request) =>
+                request.$1 == 'session/set_config_option' &&
+                request.$2['configId'] == 'model')
+            .$2['value'],
+        'other-model',
+      );
+    },
+    skip: !AppEdition.isAbyss,
+  );
 
   test('the preview mode is explicit and needs its primary binding', () async {
     final runtime = FixtureRuntime(() => FixtureAgent('agy-main-1'));
@@ -409,68 +572,73 @@ void main() {
     final prompt = (agent.request('session/prompt')['prompt'] as List)
         .cast<Map<String, Object?>>();
     expect(prompt, [
-      {'type': 'text', 'text': '<system-reminder>host workspace note</system-reminder>'},
+      {
+        'type': 'text',
+        'text': '<system-reminder>host workspace note</system-reminder>',
+      },
       {'type': 'image', 'mimeType': 'image/png', 'data': 'AAAA'},
       {'type': 'text', 'text': 'hello preview'},
     ]);
   });
 
-  test(
-    'the preview uses normal tool permissions and supports all permission modes',
-    () async {
-      late Map<String, Object?> reply;
-      final agent = FixtureAgent(
-        'agy-main-1',
-        onPrompt: (agent, session) async {
-          reply = await agent.askHost('session/request_permission', {
-            'sessionId': session,
-            'toolCall': {
-              'toolCallId': 'tool-1',
-              'kind': 'read',
-              'title': 'Read a file',
-              'rawInput': {'path': '/tmp/secret'},
-            },
-            'options': [
-              {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
-              {'optionId': 'reject', 'kind': 'reject_once', 'name': 'Reject'},
-            ],
-          });
-        },
-      );
-      final core = await start(runtime: FixtureRuntime(() => agent));
-      addTearDown(core.close);
-      expect((await send(core, 'hello'))['is_error'], isFalse);
-
-      expect(reply['error'], isNull);
-      expect((reply['result'] as Map)['outcome'], {
-        'outcome': 'selected',
-        'optionId': 'allow',
-      });
-
-      for (final mode in ['acceptEdits', 'dontAsk', 'bypassPermissions', 'plan']) {
-        final answer = core.messages.firstWhere(
-          (m) =>
-              m['type'] == 'control_response' &&
-              (m['response'] as Map)['request_id'] == 'mode-$mode',
-        );
-        core.write({
-          'type': 'control_request',
-          'request_id': 'mode-$mode',
-          'request': {'subtype': 'set_permission_mode', 'mode': mode},
+  test('the preview uses normal tool permissions and supports all permission modes', () async {
+    late Map<String, Object?> reply;
+    final agent = FixtureAgent(
+      'agy-main-1',
+      onPrompt: (agent, session) async {
+        reply = await agent.askHost('session/request_permission', {
+          'sessionId': session,
+          'toolCall': {
+            'toolCallId': 'tool-1',
+            'kind': 'read',
+            'title': 'Read a file',
+            'rawInput': {'path': '/tmp/secret'},
+          },
+          'options': [
+            {'optionId': 'allow', 'kind': 'allow_once', 'name': 'Allow'},
+            {'optionId': 'reject', 'kind': 'reject_once', 'name': 'Reject'},
+          ],
         });
-        final response = (await answer)['response'] as Map;
-        expect(response['subtype'], 'success', reason: 'mode=$mode');
-        expect((response['response'] as Map)['mode'], mode);
-      }
+      },
+    );
+    final core = await start(runtime: FixtureRuntime(() => agent));
+    addTearDown(core.close);
+    expect((await send(core, 'hello'))['is_error'], isFalse);
 
-      final form = await agent.askHost('elicitation/create', {
-        'mode': 'form',
-        'message': 'A host form',
+    expect(reply['error'], isNull);
+    expect((reply['result'] as Map)['outcome'], {
+      'outcome': 'selected',
+      'optionId': 'allow',
+    });
+
+    for (final mode in [
+      'acceptEdits',
+      'dontAsk',
+      'bypassPermissions',
+      'plan',
+    ]) {
+      final answer = core.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map)['request_id'] == 'mode-$mode',
+      );
+      core.write({
+        'type': 'control_request',
+        'request_id': 'mode-$mode',
+        'request': {'subtype': 'set_permission_mode', 'mode': mode},
       });
-      expect(form['error'], isNotNull);
-      expect((form['error'] as Map)['code'], -32601);
-    },
-  );
+      final response = (await answer)['response'] as Map;
+      expect(response['subtype'], 'success', reason: 'mode=$mode');
+      expect((response['response'] as Map)['mode'], mode);
+    }
+
+    final form = await agent.askHost('elicitation/create', {
+      'mode': 'form',
+      'message': 'A host form',
+    });
+    expect(form['error'], isNotNull);
+    expect((form['error'] as Map)['code'], -32601);
+  });
 
   for (final command in ['/swarm go', '/plan', '/compact']) {
     test('the preview forwards no native slash command: $command', () async {

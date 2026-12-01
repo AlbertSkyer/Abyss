@@ -59,6 +59,9 @@ env:
 jobs:
   check:
     name: Check the version
+    # Abyss publishes GitHub Releases separately; its v* tags must not
+    # start a BaoCode build or touch BaoCode's update feed.
+    if: github.repository != 'AlbertSkyer/Abyss'
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.version.outputs.version }}

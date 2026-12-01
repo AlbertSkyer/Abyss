@@ -24,6 +24,7 @@
 #if AppEdition == "Abyss"
   #define ProductName "Abyss"
   #define BinaryName "Abyss.exe"
+  #define AbyssAppUserModelId "dev.abyss.desktop"
   #define WerModule "abyss_wer.dll"
   #define AppGuid "{{0bf422b7-e758-4d4a-a649-31c8a52f589c}"
   #define UrlScheme "abyss"
@@ -163,9 +164,17 @@ Type: files; Name: "{app}\{#BrowserHostBinary}.*.old"
 Type: files; Name: "{app}\{#BrowserHostBinary}.*.old"
 
 [Icons]
+#if AppEdition == "Abyss"
+Name: "{group}\{#ProductName}"; Filename: "{app}\{#BinaryName}"; AppUserModelID: "{#AbyssAppUserModelId}"
+#else
 Name: "{group}\{#ProductName}"; Filename: "{app}\{#BinaryName}"
+#endif
 Name: "{group}\{cm:UninstallProgram,{#ProductName}}"; Filename: "{uninstallexe}"
+#if AppEdition == "Abyss"
+Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\{#BinaryName}"; AppUserModelID: "{#AbyssAppUserModelId}"; Tasks: desktopicon
+#else
 Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\{#BinaryName}"; Tasks: desktopicon
+#endif
 
 [Registry]
 ; Only when asked for. Which hive follows the install mode: a per-machine

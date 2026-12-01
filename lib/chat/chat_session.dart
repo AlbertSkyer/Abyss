@@ -777,7 +777,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _ => false,
   };
 
-  bool get acceptsImages => !standaloneAcp && _kernel is AcceptsImages;
+  bool get acceptsImages => _kernel is AcceptsImages;
 
   /// What the agent suggests the user send next, at the end of its last
   /// turn (see [ReplySuggestions]): offered while it waits for them, if
@@ -1505,7 +1505,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (message.isEmpty || !canSend) return null;
     if (standaloneAcp &&
         (from == UserPlace.phone ||
-            message.images.isNotEmpty ||
             message.mentions.isNotEmpty ||
             message.text.trimLeft().startsWith('<agent-message'))) {
       return null;

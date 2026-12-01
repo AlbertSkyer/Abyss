@@ -2301,15 +2301,14 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       children: [
         if (_standalonePreview)
           SettingsRow(
-            label: _abyssPreviewText(context, '仅文本对话', 'Text only'),
+            label: _abyssPreviewText(context, 'ACP 独立预览', 'Standalone ACP'),
             description: _abyssPreviewText(
               context,
-              '独立预览的模型来自官方账户目录，不发送附件、图片或工作区文件引用；'
-                  '不使用通用模型测试，请新建会话选择该模型进行对话。',
-              'Standalone preview models come from the official account '
-                  'catalog; no attachments, images or workspace file '
-                  'references are sent. The generic model test is not used: '
-                  'start a chat with the model instead.',
+              '模型来自官方账户目录。可以发送文字和图片，但不传递工作区文件引用；'
+                  '请在新会话中试用模型。',
+              'Models come from the official account catalog. You can send '
+                  'text and images, but not workspace file references. '
+                  'Try the model in a new chat.',
             ),
           ),
         Padding(

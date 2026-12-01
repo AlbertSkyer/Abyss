@@ -34,12 +34,12 @@ final class AbyssAcpPreviewHost {
   Future<void> refreshSavedModel(String model) async {
     if (!enabled || offers(model)) return;
     await _pendingDrain;
-    if (_leased || _drainFailed) {
-      throw const ClaudeUnavailable(
-        'Close the active ACP preview before reopening another',
-      );
+    _ensureAvailable();
+    try {
+      await _runtime().models();
+    } on acp.AgyUnavailable catch (error) {
+      throw ClaudeUnavailable(error.message, detail: error.detail);
     }
-    await _runtime().models();
   }
 
   Future<ClaudeCodeTransport> start(ClaudeLaunch launch) async {
@@ -59,9 +59,7 @@ final class AbyssAcpPreviewHost {
       throw const ClaudeUnavailable('Standalone ACP preview is unavailable');
     }
     await _pendingDrain;
-    if (_leased || _drainFailed) {
-      throw const ClaudeUnavailable('The previous ACP preview has not stopped');
-    }
+    _ensureAvailable();
     _leased = true;
     final runtime = _runtime();
     try {
@@ -90,6 +88,21 @@ final class AbyssAcpPreviewHost {
     } on Object {
       await _drain(runtime);
       rethrow;
+    }
+  }
+
+  void _ensureAvailable() {
+    if (_drainFailed) {
+      throw const ClaudeUnavailable(
+        'The ACP preview process could not be stopped',
+        detail: 'Restart Abyss before using Antigravity ACP again.',
+      );
+    }
+    if (_leased) {
+      throw const ClaudeUnavailable(
+        'Another Antigravity ACP conversation is running',
+        detail: 'Wait for it to finish or stop it, then resend your message.',
+      );
     }
   }
 
