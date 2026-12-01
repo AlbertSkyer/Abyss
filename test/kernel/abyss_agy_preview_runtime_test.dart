@@ -430,17 +430,14 @@ void main() {
       },
     );
 
-    test('is idempotent and accepts no binary source once owned', () async {
+    test('is idempotent once the verified binary is installed', () async {
       await makeProfile().prepare(binarySource: source);
       final again = await makeProfile().prepare();
       expect(
         again.spec.executable,
         p.join(rootPath, 'bin', '1.5.20', 'antigravity.exe'),
       );
-      await expectLater(
-        makeProfile().prepare(binarySource: source),
-        throwsGuard(AbyssAgyGuardCode.stateModified),
-      );
+      await makeProfile().prepare(binarySource: source);
     });
 
     test('rejects a source that does not match the pinned manifest', () async {
@@ -756,6 +753,65 @@ void main() {
         await runtime.install();
         await runtime.install();
         expect(downloads, 1);
+      },
+    );
+
+    for (final damage in [
+      'missing file',
+      'missing bin',
+      'bad checksum',
+      'partial copy',
+    ]) {
+      test('repairs $damage without losing the existing profile', () async {
+        final profile = makeProfile();
+        final runtime = AbyssAgyPreviewRuntime(
+          profile,
+          downloader: sourceDownloader(),
+        );
+        await runtime.install();
+        final exe = File(profile.executablePath);
+        final manifest = File(profile.manifestPath).readAsStringSync();
+        final saved = File(
+          p.join(profile.geminiDirectory, 'saved-session.json'),
+        )..writeAsStringSync('original session');
+        final receipt = File('${profile.root}.signed-in')
+          ..writeAsStringSync('abyss-preview-oauth:1.5.20\n');
+        switch (damage) {
+          case 'missing file':
+            exe.deleteSync();
+          case 'missing bin':
+            exe.parent.parent.deleteSync(recursive: true);
+          case 'bad checksum':
+            exe.writeAsStringSync('damaged');
+          case 'partial copy':
+            exe.deleteSync();
+            File('${exe.path}.part').writeAsStringSync('incomplete copy');
+        }
+        expect(await runtime.version(), isNull);
+        await runtime.install();
+        await profile.prepare();
+        expect(await runtime.version(), build.version);
+        expect(File(profile.manifestPath).readAsStringSync(), manifest);
+        expect(saved.readAsStringSync(), 'original session');
+        expect(receipt.readAsStringSync(), 'abyss-preview-oauth:1.5.20\n');
+        expect(File('${exe.path}.part').existsSync(), isFalse);
+      });
+    }
+
+    test(
+      'a repair refuses an altered manifest without writing the binary',
+      () async {
+        final profile = makeProfile();
+        await profile.prepare(binarySource: source);
+        final exe = File(profile.executablePath)..deleteSync();
+        final manifest = File(profile.manifestPath)..writeAsStringSync('{}');
+        final runtime = AbyssAgyPreviewRuntime(
+          profile,
+          downloader: sourceDownloader(),
+        );
+        await expectLater(runtime.install(), throwsUnavailable());
+        expect(exe.existsSync(), isFalse);
+        expect(manifest.readAsStringSync(), '{}');
       },
     );
 

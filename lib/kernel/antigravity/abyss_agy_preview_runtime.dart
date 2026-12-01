@@ -235,12 +235,7 @@ class AbyssAgyPreviewProfile {
       await _checkSourceBinary(binarySource);
       await _createFresh(expected, binarySource);
     } else {
-      if (binarySource != null) {
-        throw const AbyssAgyGuardException(
-          AbyssAgyGuardCode.stateModified,
-          'binarySource is only accepted while creating a new preview root',
-        );
-      }
+      if (binarySource != null) await _repairBinary(expected, binarySource);
       await _verifyExisting(expected);
     }
 
@@ -418,28 +413,67 @@ class AbyssAgyPreviewProfile {
     await _verifyExisting(expected);
   }
 
-  Future<void> _copyVerifiedSource(File source) async {
+  Future<void> _repairBinary(String expected, File source) async {
+    // Repair only the executable of an otherwise intact, owned profile.
+    // Never recreate or overwrite its login, workspace, or manifest.
+    await _verifyLayout(expected, repairingBinary: true);
+    await _checkSourceBinary(source);
     final target = File(executablePath);
-    if (target.existsSync()) {
+    try {
       await _verifyBinary(target, missing: AbyssAgyGuardCode.stateMissing);
       return;
-    }
-    final part = File('$executablePath.part');
-    if (part.existsSync()) await part.delete();
-    try {
-      await source.copy(part.path);
-      await _verifyBinary(part, missing: AbyssAgyGuardCode.binaryMissing);
-      await part.rename(executablePath);
-    } on Object {
-      if (part.existsSync()) {
-        await part.delete().catchError((_) => part);
+    } on AbyssAgyGuardException catch (error) {
+      if (error.code != AbyssAgyGuardCode.stateMissing &&
+          error.code != AbyssAgyGuardCode.binaryModified) {
+        rethrow;
       }
-      rethrow;
+    }
+    try {
+      await target.parent.create(recursive: true);
+      await _verifyDirectory(target.parent.path);
+      await _copyVerifiedSource(source, replace: true);
+    } on FileSystemException catch (error) {
+      throw AbyssAgyGuardException(
+        AbyssAgyGuardCode.stateModified,
+        'The pinned Antigravity binary could not be replaced',
+        detail: error.message,
+      );
+    }
+  }
+
+  Future<void> _copyVerifiedSource(File source, {bool replace = false}) async {
+    final target = File(executablePath);
+    final part = File('$executablePath.part');
+    final partType = await FileSystemEntity.type(part.path, followLinks: false);
+    if (partType == FileSystemEntityType.file && replace) {
+      // A previous installation can have left its own incomplete staging file.
+      await _ensureWithinRoot(part.path);
+      await part.delete();
+    }
+    await part.create(exclusive: true);
+    var installed = false;
+    try {
+      await source.openRead().pipe(part.openWrite());
+      await _verifyBinary(part, missing: AbyssAgyGuardCode.binaryMissing);
+      final type = await FileSystemEntity.type(target.path, followLinks: false);
+      if (type != FileSystemEntityType.notFound &&
+          !(replace && type == FileSystemEntityType.file)) {
+        throw const AbyssAgyGuardException(
+          AbyssAgyGuardCode.stateModified,
+          'The Antigravity binary destination is not available',
+        );
+      }
+      // Stage on the same volume and verify before replacing the old binary.
+      await part.rename(target.path);
+      installed = true;
+    } finally {
+      if (!installed) await part.delete().catchError((_) => part);
     }
   }
 
   static Future<String> _fileSha512(String path) => Isolate.run(
-    () async => '${await sha512.bind(File(path).openRead()).first}'.toLowerCase(),
+    () async =>
+        '${await sha512.bind(File(path).openRead()).first}'.toLowerCase(),
   );
 
   Future<void> _checkSourceBinary(File source) async {
@@ -469,25 +503,48 @@ class AbyssAgyPreviewProfile {
   }
 
   Future<void> _verifyExisting(String expected) async {
+    await _verifyLayout(expected);
+    await _verifyBinary(
+      File(executablePath),
+      missing: AbyssAgyGuardCode.stateMissing,
+    );
+  }
+
+  Future<void> _verifyLayout(
+    String expected, {
+    bool repairingBinary = false,
+  }) async {
     await _verifyTextFile(
       manifestPath,
       expected,
       missing: AbyssAgyGuardCode.stateMissing,
     );
-    await _verifyOnlyEntries(Directory(root), const {
-      'preview.json',
-      'bin',
-      'home',
-      'workspace',
-      'tmp',
-    }, missing: AbyssAgyGuardCode.rootNotOwned);
-    await _verifyBinary(
-      File(executablePath),
-      missing: AbyssAgyGuardCode.stateMissing,
+    await _verifyOnlyEntries(
+      Directory(root),
+      const {'preview.json', 'bin', 'home', 'workspace', 'tmp'},
+      missing: AbyssAgyGuardCode.rootNotOwned,
+      optional: repairingBinary ? const {'bin'} : const {},
     );
-    await _verifyOnlyEntries(Directory(p.dirname(executablePath)), const {
-      'antigravity.exe',
-    }, missing: AbyssAgyGuardCode.stateMissing);
+    final bin = Directory(p.join(root, 'bin'));
+    final versionDir = File(executablePath).parent;
+    if (!repairingBinary || await bin.exists()) {
+      await _verifyOnlyEntries(
+        bin,
+        {pinnedBuild.version},
+        missing: AbyssAgyGuardCode.stateMissing,
+        optional: repairingBinary ? {pinnedBuild.version} : const {},
+      );
+    }
+    if (!repairingBinary || await versionDir.exists()) {
+      await _verifyOnlyEntries(
+        versionDir,
+        {'antigravity.exe', if (repairingBinary) 'antigravity.exe.part'},
+        missing: AbyssAgyGuardCode.stateMissing,
+        optional: repairingBinary
+            ? const {'antigravity.exe', 'antigravity.exe.part'}
+            : const {},
+      );
+    }
     for (final directory in [
       home,
       geminiDirectory,
@@ -547,8 +604,9 @@ class AbyssAgyPreviewProfile {
 
   Future<void> _verifyOnlyEntries(
     Directory directory,
-    Set<String> allowed, {
+    Set<String> expected, {
     required AbyssAgyGuardCode missing,
+    Set<String> optional = const {},
   }) async {
     final type = FileSystemEntity.typeSync(directory.path, followLinks: false);
     if (type == FileSystemEntityType.notFound) {
@@ -578,10 +636,17 @@ class AbyssAgyPreviewProfile {
       }
       names.add(p.basename(entity.path));
     }
-    if (names.length != allowed.length || !names.containsAll(allowed)) {
+    if (!expected.containsAll(names)) {
       throw AbyssAgyGuardException(
         AbyssAgyGuardCode.stateModified,
-        'A preview-owned directory has unexpected or missing entries',
+        'A preview-owned directory has unexpected entries',
+        detail: directory.path,
+      );
+    }
+    if (!names.containsAll(expected.difference(optional))) {
+      throw AbyssAgyGuardException(
+        missing,
+        'A preview-owned directory has missing entries',
         detail: directory.path,
       );
     }

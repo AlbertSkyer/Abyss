@@ -1,0 +1,10 @@
+Abyss 2.0.4 · Windows x64
+
+1. 退出 Abyss（包括系统托盘里的进程），然后运行 Abyss-2.0.4-setup.exe。可选择原有 Abyss 安装目录，不要选择 BaoCode 的目录。
+2. 启动新版，打开「设置 → 模型 → Antigravity ACP」。如果官方运行时显示未安装，点击「安装」重试；不要提前删除旧预览目录。
+3. 如果安装后显示运行时 1.5.20，说明运行时已就绪。旧配置和登录文件不会因补装被重置；若 Google 登录本身已过期，再用界面上的登录按钮处理。
+4. 如果提示配置归属或目录结构校验失败，请保留原目录并记录错误，不要手动覆盖。
+
+Windows 安装器未签名，请从官方 GitHub Release 下载，并用 PowerShell Get-FileHash -Algorithm SHA256 与 SHA256SUMS.txt 对照。
+Abyss-browser-0.1.0.zip 为独立扩展，可解压后从 Chrome/Edge 扩展管理页加载。
+本次先发布 Windows。macOS 可继续使用 https://github.com/AlbertSkyer/Abyss/releases/tag/v2.0.3 。
