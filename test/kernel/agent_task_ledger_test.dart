@@ -458,4 +458,65 @@ void main() {
       expect(saved['tasks'], hasLength(12));
     },
   );
+
+  test(
+    'recordStep appends in memory capped at 30 and persists on completion',
+    () async {
+      final ledger = await AgentTaskLedger.open(path: path);
+      ledger.recordStart(
+        sessionId: 'main',
+        toolUseId: 'tool-1',
+        memberId: 'member-1',
+        taskId: 'task-1',
+      );
+      for (var index = 0; index < 35; index++) {
+        ledger.recordStep('main', 'tool-1', 'step-$index');
+      }
+      final running = ledger.findTask('main', 'tool-1')!;
+      expect(running.steps, hasLength(30));
+      expect(running.steps.first, 'step-5');
+      expect(running.steps.last, 'step-34');
+
+      ledger.recordEnd(
+        'main',
+        'tool-1',
+        status: AgentTaskStatus.completed,
+        result: 'done',
+      );
+      await ledger.flush();
+      final restored = await reload();
+      final task = restored.findTask('main', 'tool-1')!;
+      expect(task.status, AgentTaskStatus.completed);
+      expect(task.steps, hasLength(30));
+      expect(task.steps.last, 'step-34');
+      final saved = jsonDecode(await File(restored.path).readAsString()) as Map;
+      expect(
+        ((saved['tasks'] as List).single as Map)['steps'],
+        hasLength(30),
+      );
+    },
+  );
+
+  test('a task record without steps loads with an empty list', () async {
+    final file = File(path)..createSync(recursive: true);
+    file.writeAsStringSync(
+      jsonEncode({
+        'version': 1,
+        'members': const [],
+        'tasks': [
+          {
+            'sessionId': 'main',
+            'memberId': 'member-1',
+            'taskId': 'task-1',
+            'toolUseId': 'tool-1',
+            'status': 'running',
+            'hostCancelled': false,
+            'hostStopped': false,
+          },
+        ],
+      }),
+    );
+    final ledger = await AgentTaskLedger.open(path: path);
+    expect(ledger.findTask('main', 'tool-1')!.steps, isEmpty);
+  });
 }

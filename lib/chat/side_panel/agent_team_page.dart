@@ -226,6 +226,33 @@ class _MemberRow extends StatelessWidget {
                 style: TextStyle(color: AppColors.textFaint, fontSize: 11),
               ),
             ),
+          if (member.worktreeBranch case final branch?)
+            Padding(
+              padding: const EdgeInsets.only(top: 4),
+              child: Align(
+                alignment: Alignment.centerLeft,
+                child: Container(
+                  key: ValueKey(('team-member-branch', member.id)),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 6,
+                    vertical: 2,
+                  ),
+                  decoration: BoxDecoration(
+                    color: AppColors.hover,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Text(
+                    branch,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: AppColors.textMuted,
+                      fontSize: 10.5,
+                    ),
+                  ),
+                ),
+              ),
+            ),
           Padding(
             padding: const EdgeInsets.only(top: 7),
             child: Wrap(

@@ -132,6 +132,7 @@ final class AgentTaskRecord {
     this.hostCancelled = false,
     this.hostStopped = false,
     this.result,
+    this.steps = const [],
   });
 
   final String sessionId;
@@ -146,6 +147,10 @@ final class AgentTaskRecord {
   final bool hostStopped;
   final String? result;
 
+  /// What the worker is doing, as concise tool steps, newest last. Kept in
+  /// memory while it runs and persisted once the task settles.
+  final List<String> steps;
+
   AgentTaskRecord _copyWith({
     String? memberId,
     String? taskId,
@@ -156,6 +161,7 @@ final class AgentTaskRecord {
     bool? hostCancelled,
     bool? hostStopped,
     String? result,
+    List<String>? steps,
   }) => AgentTaskRecord(
     sessionId: sessionId,
     memberId: memberId ?? this.memberId,
@@ -168,6 +174,7 @@ final class AgentTaskRecord {
     hostCancelled: hostCancelled ?? this.hostCancelled,
     hostStopped: hostStopped ?? this.hostStopped,
     result: result ?? this.result,
+    steps: steps ?? this.steps,
   );
 
   Map<String, Object?> toJson() => {
@@ -182,6 +189,7 @@ final class AgentTaskRecord {
     'hostCancelled': hostCancelled,
     'hostStopped': hostStopped,
     if (result != null) 'result': result,
+    if (steps.isNotEmpty) 'steps': steps,
   };
 
   factory AgentTaskRecord.fromJson(Map<String, Object?> json) {
@@ -202,6 +210,7 @@ final class AgentTaskRecord {
       hostCancelled: _requiredBool(json, 'hostCancelled'),
       hostStopped: _requiredBool(json, 'hostStopped'),
       result: _optionalString(json, 'result'),
+      steps: _optionalStringList(json, 'steps'),
     );
   }
 }
@@ -832,6 +841,20 @@ final class AgentTaskLedger {
     return next;
   }
 
+  /// Appends one live tool step in memory, capped at the last 30. Steps are
+  /// not written to disk per step; the completing [recordEnd] or [stopTask]
+  /// persists them with its own write.
+  void recordStep(String sessionId, String toolUseId, String step) {
+    _requireId(sessionId, 'sessionId');
+    _requireId(toolUseId, 'toolUseId');
+    final key = _key(sessionId, toolUseId);
+    final previous = _tasks[key];
+    if (previous == null) return;
+    final steps = [...previous.steps, step];
+    if (steps.length > 30) steps.removeRange(0, steps.length - 30);
+    _tasks[key] = previous._copyWith(steps: steps);
+  }
+
   /// Explicit recovery of tasks left running by a previous process. It never
   /// starts anything and leaves other sessions and terminal outcomes alone.
   List<AgentTaskRecord> reconcileInterrupted(String sessionId) {
@@ -950,6 +973,15 @@ String? _optionalString(Map<String, Object?> json, String key) {
   if (value == null) return null;
   if (value is! String) throw FormatException('Invalid $key');
   return value;
+}
+
+List<String> _optionalStringList(Map<String, Object?> json, String key) {
+  final value = json[key];
+  if (value == null) return const [];
+  if (value is! List || value.any((item) => item is! String)) {
+    throw FormatException('Invalid $key');
+  }
+  return List.unmodifiable(value.cast<String>());
 }
 
 bool _requiredBool(Map<String, Object?> json, String key) {

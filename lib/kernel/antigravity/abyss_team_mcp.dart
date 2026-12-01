@@ -202,6 +202,7 @@ final class AbyssTeamMcp {
       'member_id': task.memberId,
       ..._memberFields(task.memberId),
       'result': ?task.result,
+      if (task.steps.isNotEmpty) 'steps': task.steps,
     });
   }
 

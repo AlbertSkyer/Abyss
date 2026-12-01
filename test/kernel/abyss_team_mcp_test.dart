@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:baocode/kernel/antigravity/abyss_team_mcp.dart';
@@ -84,4 +85,48 @@ void main() {
       expect(ledger.membersFor('host-session'), isEmpty);
     },
   );
+
+  test('task_status reports the live steps a worker recorded', () async {
+    final dir = await Directory.systemTemp.createTemp('abyss-team-mcp-steps-');
+    addTearDown(() => dir.delete(recursive: true));
+    final ledger = await AgentTaskLedger.open(path: p.join(dir.path, 'ledger'));
+    final bridge = AbyssTeamMcp(
+      AbyssTeamDispatch(
+        session: 'host-session',
+        project: dir.path,
+        ledger: ledger,
+        models: () => ['model'],
+        limit: () => 1,
+        changed: () {},
+        approve: (_, _, _) async => fail('Unused in this test'),
+        execute: (_, _) async => fail('Unused in this test'),
+      ),
+    );
+    addTearDown(bridge.close);
+    const key = 'abyss-dispatch:steps-digest';
+    ledger.recordStart(
+      sessionId: 'host-session',
+      toolUseId: key,
+      memberId: 'member',
+      taskId: key,
+      description: 'Inspect',
+    );
+    ledger.recordStep('host-session', key, 'Read lib/foo.dart');
+    ledger.recordStep('host-session', key, 'Bash git status');
+
+    bridge.beginTurn('turn');
+    final reply = await bridge.handle({
+      'id': 1,
+      'method': 'tools/call',
+      'params': {
+        'name': 'task_status',
+        'arguments': {'task_id': key},
+      },
+    });
+    final content = ((reply['result']! as Map)['content'] as List).single as Map;
+    final payload = jsonDecode(content['text']! as String) as Map;
+    expect(payload['task_id'], key);
+    expect(payload['status'], 'running');
+    expect(payload['steps'], ['Read lib/foo.dart', 'Bash git status']);
+  });
 }

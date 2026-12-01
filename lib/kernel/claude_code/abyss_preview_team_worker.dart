@@ -28,6 +28,7 @@ final class AbyssPreviewTeamWorker {
     this.permissionMode = 'acceptEdits',
     this.grant = _grantWithTools,
     this.turnTimeout = const Duration(minutes: 10),
+    this.onStep,
   });
 
   static Future<WorkerProxyGrant?> _grantWithTools(
@@ -40,6 +41,10 @@ final class AbyssPreviewTeamWorker {
   final String permissionMode;
   final Future<WorkerProxyGrant?> Function(String provider, String model) grant;
   final Duration turnTimeout;
+
+  /// Reports each tool call as it streams, e.g. `Read lib/foo.dart`, and a
+  /// `Denied …` step when a tool is refused by the permission mode.
+  final void Function(String step)? onStep;
 
   static const _readOnlyTools = <String>{
     'Read',
@@ -60,7 +65,11 @@ final class AbyssPreviewTeamWorker {
     'NotebookEdit',
   };
 
-  Future<String> execute(AbyssTeamWork work, Future<void> cancelled) async {
+  Future<String> execute(
+    AbyssTeamWork work,
+    Future<void> cancelled, {
+    void Function(String step)? onStep,
+  }) async {
     WorkerProxyGrant? lease;
     var open = true;
     try {
@@ -148,19 +157,26 @@ final class AbyssPreviewTeamWorker {
         environment: env,
       );
       final transport = ProcessTransport.teamWorker(process, executable);
-      return await _runTurn(transport, work.prompt, cancelled);
+      return await runTurn(
+        transport,
+        work.prompt,
+        cancelled,
+        onStep: onStep ?? this.onStep,
+      );
     } finally {
       open = false;
       lease?.revoke();
     }
   }
 
-  Future<String> _runTurn(
+  Future<String> runTurn(
     ClaudeCodeTransport transport,
     String prompt,
-    Future<void> cancelled,
-  ) async {
+    Future<void> cancelled, {
+    void Function(String step)? onStep,
+  }) async {
     final control = ControlChannel(transport.write);
+    final emitStep = onStep ?? this.onStep;
     final result = Completer<String>();
     final textParts = <String>[];
     var settled = false;
@@ -182,7 +198,7 @@ final class AbyssPreviewTeamWorker {
         if (control.receive(message)) return;
         switch (message['type']) {
           case 'control_request':
-            _handleControl(control, message);
+            _handleControl(control, message, onStep: emitStep);
           case 'assistant':
             final body = message['message'];
             if (body is Map && body['content'] is List) {
@@ -191,6 +207,9 @@ final class AbyssPreviewTeamWorker {
                     when text.trim().isNotEmpty) {
                   textParts.add(text);
                 }
+              }
+              for (final step in assistantStepsOf(body)) {
+                emitStep?.call(step);
               }
             }
           case 'result':
@@ -266,14 +285,16 @@ final class AbyssPreviewTeamWorker {
 
   void _handleControl(
     ControlChannel control,
-    Map<String, Object?> message,
-  ) {
+    Map<String, Object?> message, {
+    void Function(String step)? onStep,
+  }) {
     final id = message['request_id'] as String?;
     final request = message['request'];
     if (id == null || request is! Map) return;
     final subtype = request['subtype'];
     if (subtype == 'can_use_tool') {
       final toolName = '${request['tool_name'] ?? ''}';
+      final input = request['input'];
       final allowed = switch (permissionMode) {
         'bypassPermissions' || 'dontAsk' => true,
         'acceptEdits' => _editTools.contains(toolName),
@@ -283,7 +304,7 @@ final class AbyssPreviewTeamWorker {
       if (allowed) {
         control.respond(id, {
           'behavior': 'allow',
-          'updatedInput': request['input'] ?? const <String, Object?>{},
+          'updatedInput': input ?? const <String, Object?>{},
         });
       } else {
         control.respond(id, {
@@ -291,11 +312,70 @@ final class AbyssPreviewTeamWorker {
           'message':
               'Tool "$toolName" is not auto-approved in background worker mode ($permissionMode).',
         });
+        onStep?.call(_truncate('Denied ${toolUseStep(toolName, input)}', 120));
       }
       return;
     }
     control.refuse(id, 'Unsupported control request: $subtype');
   }
+
+  /// One concise line per `tool_use` block in an `assistant` message's
+  /// content, e.g. `Read lib/foo.dart` or `Bash git status`.
+  static List<String> assistantStepsOf(Map<Object?, Object?> body) {
+    final content = body['content'];
+    if (content is! List) return const [];
+    final steps = <String>[];
+    for (final block in content) {
+      if (block is! Map || block['type'] != 'tool_use') continue;
+      steps.add(toolUseStep('${block['name'] ?? ''}', block['input']));
+    }
+    return steps;
+  }
+
+  /// A concise, human-readable line for one tool call, truncated to about
+  /// 120 characters so a busy worker's steps stay scannable.
+  static String toolUseStep(String toolName, Object? input) {
+    final detail = switch (toolName) {
+      'Read' || 'Edit' || 'Write' || 'MultiEdit' =>
+        _firstOf(input, const ['file_path', 'path']),
+      'NotebookEdit' => _firstOf(input, const ['notebook_path', 'file_path']),
+      'Glob' => _firstOf(input, const ['pattern']),
+      'Grep' => _quoted(_firstOf(input, const ['pattern'])),
+      'Bash' => _firstOf(input, const ['command']),
+      'LS' => _firstOf(input, const ['path']),
+      'WebSearch' => _quoted(_firstOf(input, const ['query', 'searchTerm'])),
+      'WebFetch' => _firstOf(input, const ['url']),
+      'Agent' || 'Task' =>
+        _quoted(_firstOf(input, const ['description', 'prompt'])),
+      _ => _firstOf(input, const [
+        'description',
+        'file_path',
+        'path',
+        'url',
+        'query',
+        'pattern',
+        'command',
+      ]),
+    };
+    final label = detail == null ? toolName : '$toolName $detail';
+    return _truncate(label, 120);
+  }
+
+  static String? _firstOf(Object? input, List<String> keys) {
+    if (input is! Map) return null;
+    for (final key in keys) {
+      final value = input[key];
+      if (value is String && value.trim().isNotEmpty) return value.trim();
+    }
+    return null;
+  }
+
+  static String? _quoted(String? value) =>
+      value == null ? null : '"${value.replaceAll('"', '\\"')}"';
+
+  static String _truncate(String text, int length) => text.length <= length
+      ? text
+      : '${text.substring(0, length - 3).trimRight()}...';
 
   static String _safeDirName(String id) =>
       id.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '_');

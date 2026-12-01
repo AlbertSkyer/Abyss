@@ -489,6 +489,7 @@ class KernelAgentMember {
     this.enabled = true,
     this.archived = false,
     this.tasks = 0,
+    this.worktreeBranch,
   });
   final String id;
   final String? cliAgentId;
@@ -499,6 +500,9 @@ class KernelAgentMember {
   final bool enabled;
   final bool archived;
   final int tasks;
+
+  /// The member's git worktree branch, when it is isolated in one.
+  final String? worktreeBranch;
 }
 
 enum KernelAgentTaskStatus {
@@ -524,6 +528,7 @@ final class KernelAgentTask {
     this.cardId,
     this.hostStopped = false,
     this.hostCancelled = false,
+    this.steps = const [],
   });
 
   final String memberId;
@@ -537,6 +542,9 @@ final class KernelAgentTask {
   final String? cardId;
   final bool hostStopped;
   final bool hostCancelled;
+
+  /// The worker's live tool steps, newest last, while it runs.
+  final List<String> steps;
 }
 
 /// Where an MCP server stands, as its kernel reports it.

@@ -271,4 +271,28 @@ void main() {
     expect(find.text('No team members'), findsOneWidget);
     expect(find.text('Researcher'), findsNothing);
   });
+
+  testWidgets('shows the member role subtitle and worktree branch badge', (
+    tester,
+  ) async {
+    await pump(
+      tester,
+      members: const [
+        KernelAgentMember(
+          id: 'isolated',
+          name: 'Isolated',
+          role: 'Owns the docs',
+          status: AgentMemberStatus.running,
+          worktreeBranch: 'feat/team-live-steps',
+        ),
+      ],
+    );
+    expect(find.text('Isolated'), findsOneWidget);
+    expect(find.text('Owns the docs'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey(('team-member-branch', 'isolated'))),
+      findsOneWidget,
+    );
+    expect(find.text('feat/team-live-steps'), findsOneWidget);
+  });
 }

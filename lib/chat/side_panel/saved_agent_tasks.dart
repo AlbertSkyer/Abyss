@@ -6,6 +6,7 @@ import '../../theme/app_theme.dart';
 import '../chat_session.dart';
 import '../widgets/agent_step.dart';
 import 'side_panel_controller.dart';
+import 'task_steps.dart';
 
 /// Durable run records are an index, not synthetic transcript AgentItems.
 class SavedAgentTasks extends StatelessWidget {
@@ -161,11 +162,19 @@ class _SavedRunState extends State<_SavedRun> {
           status,
           if (task.model != null) model.label,
           if (task.runId != null) task.runId!,
+          if (task.status == KernelAgentTaskStatus.running &&
+              task.steps.isNotEmpty)
+            task.steps.last,
         ].join(' · '),
       ),
       childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
       expandedCrossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (task.steps.isNotEmpty) ...[
+          const SizedBox(height: 2),
+          TaskSteps(steps: task.steps),
+          const SizedBox(height: 6),
+        ],
         Text(
           l10n.agentTasksReport,
           style: TextStyle(color: AppColors.textFaint, fontSize: 12),

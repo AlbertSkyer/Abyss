@@ -143,6 +143,10 @@ final class AbyssAcpPreviewHost {
                 root: workersDir,
                 executable: cli.executable,
                 permissionMode: launch.permissionMode ?? 'acceptEdits',
+                onStep: (step) {
+                  team.ledger.recordStep(work.team, work.taskId, step);
+                  team.tasksChanged();
+                },
               ).execute(work, cancelled);
             };
         mcp = AbyssTeamMcp(

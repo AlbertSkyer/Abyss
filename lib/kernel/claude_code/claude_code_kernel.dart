@@ -3140,6 +3140,7 @@ class ClaudeCodeKernel
           archived: state.member.archived,
           tasks: tasks.where((t) => t.memberId == state.member.memberId).length,
           status: AgentMemberStatus.values.byName(state.state.name),
+          worktreeBranch: state.member.worktreeBranch,
         ),
     ];
   }
@@ -3263,6 +3264,7 @@ class ClaudeCodeKernel
             cardId: cards[task.memberId],
             hostStopped: task.hostStopped,
             hostCancelled: task.hostCancelled,
+            steps: task.steps,
           ),
       ];
     } catch (error) {
