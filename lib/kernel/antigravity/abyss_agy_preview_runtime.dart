@@ -148,6 +148,7 @@ class AbyssAgyPreviewProfile {
     String? userHomeDirectory,
     acp.AgyBuild? pinnedBuild,
     this.allowUnofficialBuild = false,
+    this.allowOfficialUpdates = false,
     bool? isAbyss,
     bool? isWindows,
   }) : root = p.normalize(p.absolute(root)),
@@ -162,7 +163,7 @@ class AbyssAgyPreviewProfile {
                parentEnvironment ?? Platform.environment,
              )
            : p.normalize(p.absolute(userHomeDirectory)),
-       pinnedBuild = pinnedBuild ?? AbyssAgyOfficialBuild.build,
+       _activeBuild = pinnedBuild ?? AbyssAgyOfficialBuild.build,
        _isAbyss = isAbyss ?? AppEdition.isAbyss,
        _isWindows = isWindows ?? Platform.isWindows;
 
@@ -176,10 +177,15 @@ class AbyssAgyPreviewProfile {
   /// The real user home. The root may live under it (Abyss's own data is
   /// there on Windows), but never be it or its ancestor.
   final String userHomeDirectory;
-  final acp.AgyBuild pinnedBuild;
+  acp.AgyBuild _activeBuild;
+  acp.AgyBuild get pinnedBuild => _activeBuild;
 
   /// Under test only: accept a build other than the official 1.5.20 manifest.
   final bool allowUnofficialBuild;
+
+  /// Allow upgrading to newer official Google Antigravity releases verified
+  /// against Google's official download prefix and SHA-512 manifest.
+  final bool allowOfficialUpdates;
   final bool _isAbyss;
   final bool _isWindows;
 
@@ -205,7 +211,10 @@ class AbyssAgyPreviewProfile {
 
   /// Verifies the profile and returns its launch specification. It never
   /// starts a process; [AbyssAgyPreviewPrepared.start] does that explicitly.
-  Future<AbyssAgyPreviewPrepared> prepare({File? binarySource}) async {
+  Future<AbyssAgyPreviewPrepared> prepare({
+    File? binarySource,
+    acp.AgyBuild? upgradeBuild,
+  }) async {
     if (!_isAbyss) {
       throw const AbyssAgyGuardException(
         AbyssAgyGuardCode.unsupportedEdition,
@@ -218,6 +227,11 @@ class AbyssAgyPreviewProfile {
         'The Antigravity preview is only available on Windows',
       );
     }
+    if (upgradeBuild != null) {
+      _checkOfficialBuild(upgradeBuild);
+    } else if (allowOfficialUpdates) {
+      await _loadInstalledOfficialBuild();
+    }
     _checkPinnedBuild();
     _checkRoots();
     _checkReparsePath();
@@ -225,6 +239,7 @@ class AbyssAgyPreviewProfile {
     final expected = _expectedManifestText();
     final owned = await _rootIsOwned();
     if (!owned) {
+      if (upgradeBuild != null) _activeBuild = upgradeBuild;
       if (binarySource == null) {
         throw const AbyssAgyGuardException(
           AbyssAgyGuardCode.binaryMissing,
@@ -233,7 +248,17 @@ class AbyssAgyPreviewProfile {
         );
       }
       await _checkSourceBinary(binarySource);
-      await _createFresh(expected, binarySource);
+      await _createFresh(_expectedManifestText(), binarySource);
+    } else if (upgradeBuild != null &&
+        upgradeBuild.version != _activeBuild.version) {
+      if (binarySource == null) {
+        throw const AbyssAgyGuardException(
+          AbyssAgyGuardCode.binaryMissing,
+          'Upgrading the Antigravity build requires a verified binary.',
+        );
+      }
+      await _upgradeBinary(expected, upgradeBuild, binarySource);
+      await _verifyExisting(_expectedManifestText());
     } else {
       if (binarySource != null) await _repairBinary(expected, binarySource);
       await _verifyExisting(expected);
@@ -263,12 +288,87 @@ class AbyssAgyPreviewProfile {
     );
   }
 
+  Future<void> _loadInstalledOfficialBuild() async {
+    if (FileSystemEntity.typeSync(manifestPath, followLinks: false) !=
+        FileSystemEntityType.file) {
+      return;
+    }
+    try {
+      final raw = jsonDecode(await File(manifestPath).readAsString());
+      if (raw is! Map) return;
+      final version = raw['version'];
+      final target = raw['target'];
+      final url = raw['url'];
+      final sha512 = raw['sha512'];
+      if (version is! String ||
+          target is! String ||
+          url is! String ||
+          sha512 is! String) {
+        return;
+      }
+      final candidate = acp.AgyBuild(
+        version: version,
+        target: target,
+        url: url,
+        sha512: sha512,
+      );
+      _checkOfficialBuild(candidate);
+      _activeBuild = candidate;
+    } on Object {
+      // Keep default activeBuild; _verifyExisting will report tampering.
+    }
+  }
+
+  Future<void> _upgradeBinary(
+    String oldExpected,
+    acp.AgyBuild nextBuild,
+    File source,
+  ) async {
+    await _verifyLayout(oldExpected, repairingBinary: true);
+    final previousVersionDir = File(executablePath).parent;
+    final previousBuild = _activeBuild;
+    _activeBuild = nextBuild;
+    try {
+      await _checkSourceBinary(source);
+      final target = File(executablePath);
+      await target.parent.create(recursive: true);
+      await _verifyDirectory(target.parent.path);
+      await _copyVerifiedSource(source, replace: true);
+      if (previousVersionDir.existsSync() &&
+          !p.equals(previousVersionDir.path, target.parent.path)) {
+        await previousVersionDir.delete(recursive: true);
+      }
+      await File(manifestPath).writeAsString(_expectedManifestText());
+    } on Object {
+      _activeBuild = previousBuild;
+      rethrow;
+    }
+  }
+
+  void _checkOfficialBuild(acp.AgyBuild build) {
+    if (!RegExp(r'^\d+\.\d+\.\d+').hasMatch(build.version) ||
+        build.target != AbyssAgyOfficialBuild.target ||
+        !build.url.startsWith(_officialDownloadsPrefix) ||
+        !RegExp(r'^[a-fA-F0-9]{128}$').hasMatch(build.sha512)) {
+      throw const AbyssAgyGuardException(
+        AbyssAgyGuardCode.manifestMismatch,
+        'The preview build is not a valid official Windows x64 manifest',
+      );
+    }
+  }
+
   void _checkPinnedBuild() {
-    if (!allowUnofficialBuild && pinnedBuild != AbyssAgyOfficialBuild.build) {
+    if (!allowUnofficialBuild &&
+        !allowOfficialUpdates &&
+        pinnedBuild != AbyssAgyOfficialBuild.build) {
       throw const AbyssAgyGuardException(
         AbyssAgyGuardCode.manifestMismatch,
         'Only the pinned official Antigravity 1.5.20 build may be previewed',
       );
+    }
+    if (allowOfficialUpdates) {
+      _checkOfficialBuild(pinnedBuild);
+      return;
     }
     if (pinnedBuild.version != AbyssAgyOfficialBuild.version ||
         pinnedBuild.target != AbyssAgyOfficialBuild.target ||
@@ -838,10 +938,16 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
         AbyssAgyPreviewProfile(
           root: AbyssAgyPreviewProfile.defaultRoot(DataDirectory.current.path),
           parentEnvironment: Platform.environment,
+          allowOfficialUpdates: true,
         ),
       );
 
   static AbyssAgyPreviewRuntime? _instance;
+
+  static final StreamController<acp.AgyQuota?> _quotaUpdates =
+      StreamController<acp.AgyQuota?>.broadcast();
+
+  static Stream<acp.AgyQuota?> get quotaUpdates => _quotaUpdates.stream;
 
   /// Replaces the production singleton, e.g. with a fake under test.
   static set instance(AbyssAgyPreviewRuntime value) => _instance = value;
@@ -865,6 +971,22 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   /// The model ids of the last official catalog this profile listed.
   Set<String> _catalog = const {};
 
+  String? _cacheDirLoaded;
+  acp.AgyModelsCache? _accountCache;
+  acp.AgyQuota? _quotaCache;
+  Future<acp.AgyQuota>? _quotaInFlight;
+  static const _quotaMaxAge = Duration(seconds: 60);
+
+  String get _cacheDir => Directory(profile.root).parent.path;
+
+  void _ensureCacheLoaded() {
+    final dir = _cacheDir;
+    if (_cacheDirLoaded == dir) return;
+    _cacheDirLoaded = dir;
+    _accountCache = acp.AgyAccountCache(dir).readSync();
+    _quotaCache = acp.AgyQuotaCache(dir).readSync();
+  }
+
   /// Whether [id] was in the verified official catalog of this profile.
   ///
   /// Only [models] fills it, only with a non-empty official answer; [signOut]
@@ -887,11 +1009,13 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   Future<bool> _hasLoginReceipt() async {
     final file = _loginReceipt;
     if (await FileSystemEntity.type(file.path, followLinks: false) !=
-            FileSystemEntityType.file ||
-        await file.length() != _loginValue.length) {
+        FileSystemEntityType.file) {
       return false;
     }
-    return await file.readAsString() == _loginValue;
+    final text = await file.readAsString();
+    return text == _loginValue ||
+        (profile.allowOfficialUpdates &&
+            text.startsWith('abyss-preview-oauth:'));
   }
 
   Future<void> _clearLoginReceipt() async {
@@ -917,20 +1041,36 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   }
 
   @override
-  Future<String> latestVersion() async => profile.pinnedBuild.version;
+  Future<String> latestVersion() async {
+    if (profile.allowOfficialUpdates && downloader == null) {
+      try {
+        return (await acp.AgyRelease().latest(
+          acp.AgyRelease.currentTarget(),
+        )).version;
+      } on Object {
+        // Offline or feed unavailable: keep current version.
+      }
+    }
+    return profile.pinnedBuild.version;
+  }
 
-  /// Downloads the pinned official build (Google's feed, SHA-512 verified by
+  /// Downloads the official build (Google's feed, SHA-512 verified by
   /// [acp.AgyRelease]) and prepares this profile with it.
-  ///
-  /// The download is staged outside the profile and copied in only after its
-  /// checksum matches, so a failed install leaves no half profile. It touches
-  /// nothing but this profile's own root; when the verified build is already
-  /// there it returns without a network call.
   @override
   Future<void> install({void Function(double progress)? onProgress}) =>
       _exclusive(() async {
         await _drainForMaintenance();
-        if (await version() != null) return;
+        final current = await version();
+        final acp.AgyBuild targetBuild;
+        if (profile.allowOfficialUpdates && downloader == null) {
+          targetBuild = await acp.AgyRelease().latest(
+            acp.AgyRelease.currentTarget(),
+          );
+          if (current == targetBuild.version) return;
+        } else {
+          if (current != null) return;
+          targetBuild = profile.pinnedBuild;
+        }
         final staging = await Directory.systemTemp.createTemp(
           'abyss-preview-download-',
         );
@@ -944,10 +1084,10 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
           try {
             final injected = downloader;
             if (injected != null) {
-              await injected(profile.pinnedBuild, part, onProgress: report);
+              await injected(targetBuild, part, onProgress: report);
             } else {
               await acp.AgyRelease().download(
-                profile.pinnedBuild,
+                targetBuild,
                 part,
                 onProgress: report,
               );
@@ -959,7 +1099,10 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
             );
           }
           try {
-            await profile.prepare(binarySource: part);
+            await profile.prepare(
+              binarySource: part,
+              upgradeBuild: profile.allowOfficialUpdates ? targetBuild : null,
+            );
           } on AbyssAgyGuardException catch (error) {
             throw acp.AgyUnavailable(
               'The preview profile could not be installed',
@@ -1026,11 +1169,41 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     if (runner == null && !await _hasLoginReceipt()) {
       throw const acp.AgyUnavailable('Sign in to Antigravity', signIn: true);
     }
+    if (runner == null) {
+      try {
+        final fetched = await acp.runAgyModels(
+          executable: spec.executable,
+          environment: spec.environment,
+          geminiDir: spec.geminiDirectory,
+          timeout: catalogTimeout,
+        );
+        if (fetched.models.isNotEmpty) {
+          _catalog = {for (final model in fetched.models) model.id};
+          final updated = acp.AgyModelsCache(
+            models: fetched.models,
+            account: fetched.account,
+          );
+          _cacheDirLoaded = _cacheDir;
+          _accountCache = updated;
+          await acp.AgyAccountCache(_cacheDir).write(updated);
+          return fetched.models;
+        }
+        throw const acp.AgyUnavailable('Antigravity listed no models');
+      } on acp.AgyUnavailable catch (error) {
+        if (error.signIn) {
+          _cacheDirLoaded = _cacheDir;
+          _accountCache = null;
+          _quotaCache = null;
+          await acp.AgyAccountCache(_cacheDir).clear();
+          await acp.AgyQuotaCache(_cacheDir).clear();
+          _quotaUpdates.add(null);
+        }
+        rethrow;
+      }
+    }
     final ProcessResult result;
     try {
-      result =
-          await (runner?.call(spec, const ['models'], catalogTimeout) ??
-              _runCommand(spec, const ['models'], catalogTimeout));
+      result = await runner!.call(spec, const ['models'], catalogTimeout);
     } on TimeoutException {
       throw const acp.AgyUnavailable('Antigravity did not list its models');
     } on ProcessException {
@@ -1053,20 +1226,67 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   });
 
   @override
-  List<acp.AgyModel>? get cachedModels => null;
+  List<acp.AgyModel>? get cachedModels {
+    _ensureCacheLoaded();
+    final models = _accountCache?.models;
+    return models == null || models.isEmpty ? null : models;
+  }
 
   @override
-  String? get signedInAccount => null;
+  String? get signedInAccount {
+    _ensureCacheLoaded();
+    return _accountCache?.account;
+  }
 
   @override
-  acp.AgyQuota? get cachedQuota => null;
+  acp.AgyQuota? get cachedQuota {
+    _ensureCacheLoaded();
+    return _quotaCache;
+  }
 
   @override
-  Future<acp.AgyQuota> quota({bool refresh = false}) => Future.error(
-    const acp.AgyUnavailable(
-      'Antigravity preview does not query account quota',
-    ),
-  );
+  Future<acp.AgyQuota> quota({bool refresh = false}) async {
+    _ensureCacheLoaded();
+    if (!refresh) {
+      final cached = _quotaCache;
+      if (cached != null &&
+          cached.isNotEmpty &&
+          DateTime.now().difference(cached.fetchedAt) < _quotaMaxAge) {
+        return cached;
+      }
+    }
+    return _quotaInFlight ??= _fetchQuota().whenComplete(
+      () => _quotaInFlight = null,
+    );
+  }
+
+  Future<acp.AgyQuota> _fetchQuota() => _exclusive(() async {
+    final spec = (await _prepare()).spec;
+    if (runner == null && !await _hasLoginReceipt()) {
+      throw const acp.AgyUnavailable('Sign in to Antigravity', signIn: true);
+    }
+    try {
+      final fetched = await acp.runAgyQuota(
+        executable: spec.executable,
+        environment: spec.environment,
+        geminiDir: spec.geminiDirectory,
+        timeout: catalogTimeout,
+      );
+      _cacheDirLoaded = _cacheDir;
+      _quotaCache = fetched;
+      await acp.AgyQuotaCache(_cacheDir).write(fetched);
+      _quotaUpdates.add(fetched);
+      return fetched;
+    } on acp.AgyUnavailable catch (error) {
+      if (error.signIn) {
+        _cacheDirLoaded = _cacheDir;
+        _quotaCache = null;
+        await acp.AgyQuotaCache(_cacheDir).clear();
+        _quotaUpdates.add(null);
+      }
+      rethrow;
+    }
+  });
 
   @override
   Future<void> signIn({Future<void>? cancel}) => _exclusive(() async {
@@ -1110,7 +1330,13 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     await _drainForMaintenance();
     await _prepare();
     _catalog = const {};
+    _accountCache = null;
+    _quotaCache = null;
+    _cacheDirLoaded = _cacheDir;
     await _clearLoginReceipt();
+    await acp.AgyAccountCache(_cacheDir).clear();
+    await acp.AgyQuotaCache(_cacheDir).clear();
+    _quotaUpdates.add(null);
     await _withSession((connection) async {
       try {
         await connection
@@ -1294,37 +1520,6 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     _live.add(process);
     process.exited.then<void>((_) => _live.remove(process)).ignore();
     return process;
-  }
-
-  Future<ProcessResult> _runCommand(
-    AbyssAgyPreviewLaunchSpec spec,
-    List<String> arguments,
-    Duration timeout,
-  ) async {
-    final process = await Process.start(
-      spec.executable,
-      arguments,
-      workingDirectory: spec.workingDirectory,
-      environment: spec.environment,
-      includeParentEnvironment: false,
-    );
-    final code = process.exitCode;
-    const codec = Utf8Codec(allowMalformed: true);
-    final out = codec.decoder.bind(process.stdout).join();
-    final err = codec.decoder.bind(process.stderr).join();
-    try {
-      final values = await Future.wait<Object>([code, out, err])
-          .timeout(timeout);
-      return ProcessResult(process.pid, values[0] as int, values[1], values[2]);
-    } on TimeoutException {
-      process.kill();
-      try {
-        await code.timeout(stopTimeout);
-      } on TimeoutException {
-        _closed = true;
-      }
-      rethrow;
-    }
   }
 
   Never _unavailable(String message) => throw acp.AgyUnavailable(message);

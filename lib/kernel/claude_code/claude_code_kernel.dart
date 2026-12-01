@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
 
+import 'package:bao_remote/acp.dart' as acp show AgyRuntime;
 import 'package:bao_remote/claude.dart' show ClaudeHistoryPage, IndexedTurnHit;
 import 'package:bao_remote/client.dart' show SshCore;
 import 'package:flutter/foundation.dart';
@@ -35,6 +36,7 @@ import '../antigravity/abyss_acp_desktop_host.dart';
 import '../antigravity/abyss_acp_preview_host.dart';
 import '../antigravity/abyss_acp_preview_settings.dart';
 import '../antigravity/abyss_acp_release_policy.dart';
+import '../antigravity/abyss_agy_preview_runtime.dart';
 import '../antigravity/agy_runtime.dart'
     show AgyQuota, AgyRuntime, agyLocalBrainDir, agyLocalQuotaUpdates;
 import '../commit_attribution.dart';
@@ -4195,11 +4197,13 @@ class ClaudeCodeKernel
     ];
   }
 
+  static acp.AgyRuntime get _localAgyRuntime =>
+      AppEdition.isAbyss ? AbyssAgyPreviewRuntime.instance : AgyRuntime.local;
+
   static List<RateLimitWindow> get _currentAgyLimits {
-    if (AppEdition.isAbyss) return const [];
     _ensureAgyQuotaSubscription();
     if (_agyLimits.isEmpty) {
-      final cached = AgyRuntime.local.cachedQuota;
+      final cached = _localAgyRuntime.cachedQuota;
       if (cached != null && cached.isNotEmpty) {
         _agyLimits = agyQuotaToLimits(cached);
       }
@@ -4240,7 +4244,7 @@ class ClaudeCodeKernel
 
   @override
   Future<void> refreshUsage({bool force = false}) {
-    if (guardedAcp != null || (AppEdition.isAbyss && _onAgy)) {
+    if (guardedAcp != null) {
       _reportStats();
       return Future.value();
     }
@@ -4259,7 +4263,7 @@ class ClaudeCodeKernel
 
   Future<void> _refreshAgyUsage({bool force = false}) {
     _ensureAgyQuotaSubscription();
-    final cached = AgyRuntime.local.cachedQuota;
+    final cached = _localAgyRuntime.cachedQuota;
     if (cached != null && cached.isNotEmpty) {
       final converted = agyQuotaToLimits(cached);
       if (_agyLimits.isEmpty) _agyLimits = converted;
@@ -4279,7 +4283,7 @@ class ClaudeCodeKernel
   Future<void> _fetchAgyUsage({required bool force}) async {
     _setAgyLimitsState(LimitsState.checking);
     try {
-      final fetched = await AgyRuntime.local.quota(refresh: force);
+      final fetched = await _localAgyRuntime.quota(refresh: force);
       _agyLimits = agyQuotaToLimits(fetched);
       _agyLimitsState = _agyLimits.isEmpty
           ? LimitsState.unavailable

@@ -1,6 +1,7 @@
 import 'package:bao_remote/acp.dart' as acp;
 
 import '../../platform/app_edition.dart';
+import 'abyss_agy_preview_runtime.dart';
 import 'agy_runtime_stub.dart'
     if (dart.library.io) 'agy_runtime_io.dart'
     as platform;
@@ -46,5 +47,5 @@ String? agyLocalBrainDir() =>
 /// Broadcast stream emitting updated local Antigravity quotas (or `null` after
 /// sign-out), so open context panels and settings stay in sync.
 Stream<acp.AgyQuota?> get agyLocalQuotaUpdates => AppEdition.isAbyss
-    ? const Stream.empty()
+    ? AbyssAgyPreviewRuntime.quotaUpdates
     : platform.localAgyQuotaUpdates;

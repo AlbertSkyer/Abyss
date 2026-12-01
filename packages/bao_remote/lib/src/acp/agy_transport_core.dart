@@ -1079,6 +1079,13 @@ class AgyTransportCore {
           model: {'contextWindow': ?size},
         },
     });
+    if (_used != null && _used! > 0) {
+      _emit({
+        'type': 'system',
+        'subtype': 'context_usage',
+        'usage': _contextUsage(),
+      });
+    }
     _emit({
       'type': 'system',
       'subtype': 'session_state_changed',

@@ -18,6 +18,7 @@ import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
 import '../../kernel/antigravity/abyss_acp_desktop_host.dart';
 import '../../kernel/antigravity/abyss_acp_preview_settings.dart';
+import '../../kernel/antigravity/abyss_agy_preview_runtime.dart';
 import '../../kernel/antigravity/agy_runtime.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
@@ -586,13 +587,14 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                       l10n.modelsAccountCount(provider.accounts.length)
                     else if (provider.protocol == ProviderProtocol.agy)
                       AppEdition.isAbyss
-                          ? (AbyssAcpPreviewSettings.supported
-                                ? _abyssPreviewText(
-                                    context,
-                                    'ACP 独立预览',
-                                    'ACP preview',
-                                  )
-                                : 'ACP')
+                          ? (AbyssAgyPreviewRuntime.instance.signedInAccount ??
+                                (AbyssAcpPreviewSettings.supported
+                                    ? _abyssPreviewText(
+                                        context,
+                                        'ACP 独立预览',
+                                        'ACP preview',
+                                      )
+                                    : 'ACP'))
                           : AgyRuntime.local.signedInAccount ?? 'ACP'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl

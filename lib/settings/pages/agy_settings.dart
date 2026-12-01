@@ -121,7 +121,8 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
       _models = cached.length;
     }
     _quota = _runtime.cachedQuota;
-    if (widget.runtime == null) {
+    if (widget.runtime == null ||
+        identical(widget.runtime, AbyssAgyPreviewRuntime.instance)) {
       _quotaSub = agyLocalQuotaUpdates.listen((quota) {
         if (!mounted) return;
         setState(() {
@@ -463,7 +464,7 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
               ),
             },
           ),
-          if (_signedIn == true && !widget.preview)
+          if (_signedIn == true)
             _AgyQuotaRow(
               quota: _quota,
               refreshing: _refreshingQuota,
@@ -483,16 +484,6 @@ class _AgySettingsGroupState extends State<AgySettingsGroup> {
                 ),
               ),
             ],
-          ),
-        if (widget.preview && _signedIn == true)
-          SettingsRow(
-            label: _previewText(context, '仅文本', 'Text only'),
-            description: _previewText(
-              context,
-              '这些模型只用于文本对话：不发送附件、图片或工作区文件引用。',
-              'These models are for text conversations only: no attachments, '
-                  'images or workspace file references are sent.',
-            ),
           ),
       ],
     );
