@@ -33,6 +33,7 @@ import 'package:baocode/remote/remote_location.dart';
 import 'package:baocode/remote/remote_services.dart';
 import 'package:baocode/remote/remote_status.dart';
 import 'package:baocode/remote/ssh_host.dart';
+import 'package:baocode/workspace/preference_store.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -274,6 +275,47 @@ void main() {
       await hosts['dev'].reconnect();
       await until(
         () => workspace.threads.any((thread) => thread.title == 'Kept there'),
+      );
+    });
+
+    test('load connects only the active sidebar host and defers other remote '
+        'hosts until switched to', () async {
+      final mock = MockKernels.claudeCode;
+      final store = MemoryPreferenceStore({
+        'sidebar': {
+          'folders': [
+            RemoteLocation.of('box-a', root),
+            RemoteLocation.of('box-b', root),
+          ],
+          'sshHosts': ['box-a', 'box-b'],
+          'host': 'box-a',
+        },
+      });
+      final workspace = Workspace(
+        projects: const [],
+        preferences: store,
+        kernels: [
+          KernelDescriptor(
+            id: mock.id,
+            label: mock.label,
+            icon: mock.icon,
+            description: mock.description,
+            create: mock.create,
+            catalog: _HostCatalog(),
+          ),
+        ],
+      );
+      addTearDown(workspace.dispose);
+      await workspace.load();
+      await until(() => hosts['box-a'].state == SshHostState.connected);
+      // Unselected remote host must remain idle (never dialed at startup).
+      expect(hosts['box-b'].state, SshHostState.idle);
+
+      // Switching the sidebar to box-b triggers on-demand connection & listing.
+      workspace.sidebarHost = 'box-b';
+      await until(() => hosts['box-b'].state == SshHostState.connected);
+      await until(
+        () => workspace.threads.any((t) => t.project.host == 'box-b'),
       );
     });
 
@@ -694,6 +736,103 @@ printf '%s\n' "$line"
         expect(await claudeUsageOffByAt(location), isNull);
       },
     );
+
+    test('sessions match whether the remote project is opened via symlink or physical path', () async {
+      final linkDir = Directory.systemTemp.createTempSync(
+        'baocode-remote-link-',
+      );
+      addTearDown(() => linkDir.deleteSync(recursive: true));
+      final symlink = Link(
+        p.join(linkDir.resolveSymbolicLinksSync(), 'home-link'),
+      )..createSync(root);
+
+      void writeRemoteSession(
+        String folder,
+        String id,
+        String cwd,
+        String text,
+        String timestamp,
+      ) {
+        File(p.join(config.path, 'projects', folder, '$id.jsonl'))
+          ..createSync(recursive: true)
+          ..writeAsStringSync(
+            '${jsonEncode({
+              'type': 'user',
+              'uuid': 'u-$id',
+              'sessionId': id,
+              'cwd': cwd,
+              'timestamp': timestamp,
+              'message': {'role': 'user', 'content': text},
+            })}\n',
+          );
+      }
+
+      // Session recorded by Claude Code CLI with physical cwd.
+      writeRemoteSession(
+        root.replaceAll('/', '-'),
+        'phys-only',
+        root,
+        'Recorded under physical path',
+        '2026-10-01T10:00:00Z',
+      );
+      // Duplicate id across both dirs: newer copy should win.
+      writeRemoteSession(
+        root.replaceAll('/', '-'),
+        'dup',
+        root,
+        'Older physical copy',
+        '2026-10-02T10:00:00Z',
+      );
+      writeRemoteSession(
+        symlink.path.replaceAll('/', '-'),
+        'dup',
+        symlink.path,
+        'Newer symlink copy',
+        '2026-10-03T10:00:00Z',
+      );
+      // Session recorded with symlink cwd.
+      writeRemoteSession(
+        symlink.path.replaceAll('/', '-'),
+        'link-only',
+        symlink.path,
+        'Recorded under symlink path',
+        '2026-10-04T10:00:00Z',
+      );
+
+      const catalog = ClaudeCatalog();
+      final viaSymlink = RemoteLocation.of('dev', symlink.path);
+      final viaPhysical = RemoteLocation.of('dev', root);
+
+      final fromSymlink = await catalog.sessionsIn(viaSymlink);
+      expect(
+        [for (final s in fromSymlink) s.id],
+        ['link-only', 'dup', 'phys-only'],
+      );
+      expect(fromSymlink[1].title, 'Newer symlink copy');
+      expect(fromSymlink.every((s) => s.cwd == viaSymlink), isTrue);
+      expect(await readClaudeHistory(fromSymlink.last), isNotEmpty);
+
+      final fromPhysical = await catalog.sessionsIn(viaPhysical);
+      expect(
+        [for (final s in fromPhysical) s.id],
+        ['link-only', 'dup', 'phys-only'],
+      );
+      expect(fromPhysical.every((s) => s.cwd == viaPhysical), isTrue);
+
+      // Deleting a session discovered through the symlink removes it on the host.
+      await catalog.delete('phys-only');
+      expect(
+        File(
+          p.join(
+            config.path,
+            'projects',
+            root.replaceAll('/', '-'),
+            'phys-only.jsonl',
+          ),
+        ).existsSync(),
+        isFalse,
+      );
+    });
 
     test('a build named by BAOCODE_CLAUDE_PATH that is not there: says '
         'so, nothing installed instead', () async {
@@ -1456,7 +1595,7 @@ class _HostCatalog implements SessionCatalog {
     await SshHosts.instance[RemoteLocation.hostOf(cwd)!].ready;
     return [
       SessionRecord(
-        id: 'kept',
+        id: 'kept-${RemoteLocation.hostOf(cwd) ?? 'local'}',
         title: 'Kept there',
         updatedAt: DateTime(2026, 10, 7),
         cwd: cwd,

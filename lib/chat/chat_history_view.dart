@@ -37,6 +37,7 @@ import 'chat_session.dart';
 import 'composer/composer.dart';
 import 'composer/composer_draft.dart';
 import 'composer/composer_embeds.dart';
+import 'message_times.dart';
 import 'reply_scroll.dart';
 import 'rewind_files_prompt.dart';
 import 'side_panel/file_link_menu.dart';
@@ -51,6 +52,7 @@ import 'widgets/own_selection.dart';
 import 'widgets/content_image.dart' show ChatImage, ChatImages;
 import 'widgets/fold_line.dart';
 import 'widgets/hover_builder.dart';
+import 'widgets/message_time.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
@@ -197,12 +199,17 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// Whether a turn was under way, as last seen: to tell when it ends.
   bool _wasLive = false;
 
+  /// Date dividers keyed by the item index above which each appears, populated
+  /// when a conversation spans at least two local calendar days.
+  Map<int, DateTime> _dateDividers = const {};
+
   void _refold() {
     _folds = StepFolds.of(
       _feed.itemCount,
       _feed.itemAt,
       live: _feed.isStreaming,
     );
+    _computeDateDividers();
     _liveFoldSummaries.clear();
     if (_foldSummaries.isNotEmpty) {
       final count = _feed.itemCount;
@@ -217,6 +224,43 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       }
     }
   }
+
+  void _computeDateDividers() {
+    final count = _feed.itemCount;
+    final anchors = <(int, DateTime)>[];
+    for (var i = 0; i < count; i++) {
+      final item = _feed.itemAt(i);
+      if (item case UserMessageItem(queued: false, sentAt: final at?)) {
+        anchors.add((i, at.toLocal()));
+      } else if (item case AssistantTextItem(at: final at?)
+          when anchors.isEmpty && i == 0) {
+        anchors.add((i, at.toLocal()));
+      }
+    }
+    if (anchors.length < 2) {
+      _dateDividers = const {};
+      return;
+    }
+    final dividers = <int, DateTime>{};
+    DateTime? prev;
+    for (final (index, at) in anchors) {
+      if (prev == null || !MessageTimes.isSameLocalDay(prev, at)) {
+        dividers[index] = at;
+        prev = at;
+      }
+    }
+    _dateDividers = dividers.length >= 2 ? dividers : const {};
+  }
+
+  DateTime? _dateDividerAt(int index) =>
+      MessageTimes.shown.value ? _dateDividers[index] : null;
+
+  double _dateDividerExtent(int index) =>
+      _dateDividerAt(index) != null ? DateDivider.height : 0;
+
+  /// Vertical space above a user message's bubble inside its row (optional
+  /// date divider).
+  double _userHeaderExtent(int index) => _dateDividerExtent(index);
 
   /// Where the turn under way's items start; null when none is.
   int? _liveStart;
@@ -377,23 +421,26 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   Map<int, UsageCost> _computeTurnCosts() {
     if (_usageCalls.isEmpty) return const {};
-    final prompts = <int>[];
+    final indices = <int>[];
     final spans = <TurnSpan>[];
     final count = _feed.itemCount;
     for (var i = 0; i < count; i++) {
-      if (_feed.itemAt(i) case UserMessageItem(
-        queued: false,
-        :final sentAt,
-        :final worked,
-      )) {
-        prompts.add(i);
-        spans.add((sentAt: sentAt, worked: worked));
+      switch (_feed.itemAt(i)) {
+        case UserMessageItem(queued: false, :final sentAt, :final worked):
+          indices.add(i);
+          spans.add((sentAt: sentAt, worked: worked));
+        case AssistantTextItem(:final at?, :final worked?)
+            when _folds.turnEndingAt(i) == null:
+          indices.add(i);
+          spans.add((sentAt: at.subtract(worked), worked: worked));
+        default:
+          break;
       }
     }
     final costs = turnCostsOf(_usageCalls, spans);
     return {
-      for (var i = 0; i < prompts.length; i++)
-        if (spans[i].worked != null && costs[i] != null) prompts[i]: costs[i]!,
+      for (var i = 0; i < indices.length; i++)
+        if (spans[i].worked != null && costs[i] != null) indices[i]: costs[i]!,
     };
   }
 
@@ -434,9 +481,90 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           ? () => unawaited(_retryTurn(prompt))
           : null,
       onFork: widget.forkAfter?.call(index),
+      at: _turnFinishedAt(prompt, index, message),
       worked: message.worked,
       usage: message.usage,
       cost: _turnCosts[prompt],
+    );
+  }
+
+  /// When the finished turn from [prompt] through [end] completed.
+  DateTime? _turnFinishedAt(int prompt, int end, UserMessageItem message) {
+    for (var i = end; i > prompt; i--) {
+      if (_feed.itemAt(i) case AssistantTextItem(at: final at?)) {
+        return at;
+      }
+    }
+    if (message.finishedAt case final finished?) return finished;
+    if (message.sentAt case final sent?) {
+      if (message.worked case final worked?) return sent.add(worked);
+    }
+    return null;
+  }
+
+  /// Footer under a finished [AssistantTextItem] that has no prompt-owned
+  /// [TurnFooter] (e.g. an unprompted background-task follow-up reply, or an
+  /// older reply whose prompt has no recorded duration): copy, fork, timestamp,
+  /// and any duration, usage, or cost recorded on the reply itself.
+  Widget? _standaloneFooter(int index) {
+    final item = _feed.itemAt(index);
+    if (item is! AssistantTextItem) return null;
+    final finalized = item.finalReply || item.worked != null;
+    var hasFollowUp = false;
+    for (var i = index + 1; i < _feed.itemCount; i++) {
+      final next = _feed.itemAt(i);
+      if (next is ThinkingItem || next is LiveStatusItem) continue;
+      if (next is AssistantTextItem) {
+        if (next.worked == null) {
+          // Consecutive assistant prose belongs to the same reply; show the
+          // footer only under its last item.
+          return null;
+        }
+        // The next item carries its own unprompted turn stats, so it starts a
+        // separate follow-up reply.
+        if (!finalized) return null;
+        hasFollowUp = true;
+        break;
+      }
+      if (next is UserMessageItem ||
+          next is KernelSwitchItem ||
+          (next is NoticeItem && next.kind == NoticeKind.compaction)) {
+        break;
+      }
+      // Mid-turn commentary before a tool call has no footer unless this reply
+      // was finalized before later unprompted work.
+      if (!finalized) return null;
+      hasFollowUp = true;
+      break;
+    }
+    if (!hasFollowUp && _feed.isStreaming && _isLive(index)) return null;
+    final words = <String>[];
+    for (var i = index; i >= 0; i--) {
+      if (i < index && _folds.turnEndingAt(i) != null) break;
+      final current = _feed.itemAt(i);
+      if (current is AssistantTextItem) {
+        if (i < index && current.worked != null) break;
+        if (current.text.isNotEmpty) words.insert(0, current.text);
+      } else if (current is! ThinkingItem) {
+        break;
+      }
+    }
+    final answer = words.isEmpty ? null : words.join('\n\n');
+    final onFork = widget.forkAfter?.call(index);
+    if (answer == null &&
+        onFork == null &&
+        item.at == null &&
+        item.worked == null &&
+        item.usage == null) {
+      return null;
+    }
+    return TurnFooter(
+      answer: answer,
+      onFork: onFork,
+      at: item.at,
+      worked: item.worked,
+      usage: item.usage,
+      cost: _turnCosts[index],
     );
   }
 
@@ -1009,6 +1137,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _selection.addListener(_selectionChanged);
     _statusIndex = _lastStatusIndex();
     UserMessageStyle.current.addListener(_handleStyleChanged);
+    MessageTimes.shown.addListener(_handleStyleChanged);
     ChatMinimap.side.addListener(_handleStyleChanged);
     UsageLedger.current.addListener(_handleUsageLedgerChanged);
     UsagePrices.current.addListener(_handleUsagePricesChanged);
@@ -1216,6 +1345,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       ..removeListener(_findChanged)
       ..dispose();
     UserMessageStyle.current.removeListener(_handleStyleChanged);
+    MessageTimes.shown.removeListener(_handleStyleChanged);
     ChatMinimap.side.removeListener(_handleStyleChanged);
     UsageLedger.current.removeListener(_handleUsageLedgerChanged);
     UsagePrices.current.removeListener(_handleUsagePricesChanged);
@@ -2827,7 +2957,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _editComposerKey = GlobalKey();
       _editorHeight = _editorFromHeight = laidOut.isEmpty
           ? 0
-          : laidOut.first.size.height - _gapBefore(index);
+          : math.max(
+              0.0,
+              laidOut.first.size.height -
+                  _gapBefore(index) -
+                  _userHeaderExtent(index),
+            );
       _editorFrom = laidOut.isEmpty
           ? null
           : UserMessageBubble.frameIn(laidOut.first);
@@ -3087,7 +3222,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           .where((box) => _indexOf(box) == index)
           .firstOrNull;
       if (item == null) return null;
-      final top = _topIn(layer, item, _gapBefore(index));
+      final top = _topIn(
+        layer,
+        item,
+        _gapBefore(index) + _userHeaderExtent(index),
+      );
       return _sticks ? math.max(top, inset) : top;
     }
     // Not findRenderObject: painted in the frame whose layout dropped the
@@ -3204,7 +3343,10 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     for (final item in _laidOutItems()) {
       if (_indexOf(item) != index) continue;
       return item
-          .localToGlobal(Offset(0, _gapBefore(index)), ancestor: list)
+          .localToGlobal(
+            Offset(0, _gapBefore(index) + _userHeaderExtent(index)),
+            ancestor: list,
+          )
           .dy;
     }
     return null;
@@ -3732,17 +3874,26 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   Widget _buildItem(int index) {
     final item = _shownAt(index);
+    final dateDivider = switch (_dateDividerAt(index)) {
+      final date? => DateDivider(date: date),
+      null => null,
+    };
     if (index == _editingIndex) {
-      return AnimatedBuilder(
+      final placeholder = AnimatedBuilder(
         animation: _editorReveal,
         builder: (context, _) =>
             SizedBox(key: _editorPlaceholderKey, height: _editorShownHeight),
+      );
+      if (dateDivider == null) return placeholder;
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [dateDivider, placeholder],
       );
     }
     final row = _rowAt(index);
     final folds = [?row.work, ?row.steps];
     final footer = switch ((
-      _turnFooter(index) ?? _liveFooter(index),
+      _turnFooter(index) ?? _liveFooter(index) ?? _standaloneFooter(index),
       widget.after?.call(index),
     )) {
       (final footer, null) => footer,
@@ -3808,7 +3959,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     return _selectable(
       index,
-      folds.isEmpty && footer == null
+      dateDivider == null && folds.isEmpty && footer == null
           ? shown!
           // Steps line up on the left, folds' lines too.
           : SizedBox(
@@ -3816,6 +3967,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
+                  ?dateDivider,
                   if (row.work case StepFold(:final worked?) && final fold) ...[
                     () {
                       final summary = _summaryOf(fold);

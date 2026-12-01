@@ -11,7 +11,13 @@ import 'ssh_launcher.dart' show SshTarget;
 /// [retry] when it asked the same just before in that `ssh`, the answer
 /// given then refused.
 class SshPrompt {
-  const SshPrompt(this.target, this.text, {this.retry = false, this.expired});
+  const SshPrompt(
+    this.target,
+    this.text, {
+    this.retry = false,
+    this.expired,
+    this.interactive = true,
+  });
 
   final SshTarget target;
   final String text;
@@ -20,6 +26,12 @@ class SshPrompt {
   /// Completes once the `ssh` run that asked this prompt has ended, so an
   /// open sign-in dialog can dismiss itself instead of staying on screen.
   final Future<void>? expired;
+
+  /// Whether the caller may show a modal dialog to ask the user. False during
+  /// background auto-reconnects (and background startup restores) so saved
+  /// passwords still work silently while OTP / interactive sign-in prompts
+  /// defer until the user clicks reconnect.
+  final bool interactive;
 
   /// Whether `ssh` asks to accept a host key it does not know (`yes/no`):
   /// not a sign-in, and not left to the user here (see [SshLauncher]).
@@ -191,7 +203,11 @@ exit 0
 
   /// A run of `ssh` for [target], its prompts answered by [prompter]
   /// until it is [AskpassRun.close]d.
-  Future<AskpassRun> start(SshTarget target, SshPrompter prompter) async {
+  Future<AskpassRun> start(
+    SshTarget target,
+    SshPrompter prompter, {
+    bool interactive = true,
+  }) async {
     final root = await _folder;
     final folder = await Directory(p.join(root.path, '${_runs++}')).create();
     return AskpassRun._(
@@ -201,6 +217,7 @@ exit 0
       p.join(root.path, _scriptName),
       pollInterval,
       dirVariable,
+      interactive: interactive,
     );
   }
 }
@@ -213,19 +230,23 @@ class AskpassRun {
     this._folder,
     String script,
     Duration interval,
-    String dirVariable,
-  ) : environment = {
-        'SSH_ASKPASS': script,
-        // Even with no display (OpenSSH 8.4 and later).
-        'SSH_ASKPASS_REQUIRE': 'force',
-        dirVariable: _folder.path,
-      } {
+    String dirVariable, {
+    required this.interactive,
+  }) : environment = {
+         'SSH_ASKPASS': script,
+         // Even with no display (OpenSSH 8.4 and later).
+         'SSH_ASKPASS_REQUIRE': 'force',
+         dirVariable: _folder.path,
+       } {
     _timer = Timer.periodic(interval, (_) => _poll());
   }
 
   final SshTarget target;
   final SshPrompter _prompter;
   final Directory _folder;
+
+  /// Whether prompts in this run are allowed to show an interactive dialog.
+  final bool interactive;
 
   /// For `ssh`'s environment.
   final Map<String, String> environment;
@@ -236,9 +257,14 @@ class AskpassRun {
   String? _last;
   bool _closed = false;
 
-  /// Whether a prompt went unanswered: the user cancelled.
+  /// Whether a prompt went unanswered: the user cancelled, or [interactive]
+  /// was false and the prompt required user input.
   bool get cancelled => _cancelled;
   bool _cancelled = false;
+
+  /// Whether a silent ([interactive] == false) run hit a prompt requiring
+  /// user input (such as a one-time code or unstored password).
+  bool get needsInteraction => !interactive && _cancelled;
 
   /// Whether `ssh` asked a sign-in question (not a host key) during this run.
   bool get prompted => _prompted;
@@ -284,6 +310,7 @@ class AskpassRun {
         text,
         retry: text == _last,
         expired: _done.future,
+        interactive: interactive,
       );
       _last = text;
       // Cancelled once, the user is not asked again in this run; a host

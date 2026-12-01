@@ -82,7 +82,7 @@ config=
 while [ $# -gt 0 ]; do
   case "$1" in
     -G) config=1; shift ;;
-    -o|-e|-p|-i|-F|-J|-l) shift 2 ;;
+    -o|-e|-p|-i|-F|-J|-l|-D) shift 2 ;;
     -*) shift ;;
     *) break ;;
   esac
@@ -193,12 +193,18 @@ printf '%s\n' "$*" >> "$FAKE_LOG.keygen"
 
   /// A "server build" that runs the real server from source.
   List<int> serverScript() => utf8.encode('''#!/bin/sh
+printf '%s\\n' "\$*" >> "\$FAKE_LOG.server"
 exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart')}' --data "\$HOME/server-data" "\$@"
 ''');
 
   List<String> commands() => log.existsSync()
       ? [for (final line in log.readAsLinesSync()) line.split('\t').last]
       : const [];
+
+  String lastSessionId() =>
+      RegExp(r'--session ([0-9a-f]+)')
+          .firstMatch(File('${log.path}.server').readAsLinesSync().last)!
+          .group(1)!;
 
   test('probes, installs the server once, starts it and talks to it', () async {
     final binaries = FakeBinaries('1-abc', {'linux-x64': serverScript()});
@@ -228,14 +234,7 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
     expect(binaries.reads, ['linux-x64']);
     expect(progress.any((line) => line.contains('Installing')), isTrue);
     // Probe, install and launch all run over a single ssh connection.
-    expect(commands(), [
-      allOf(
-        startsWith("sh -c '"),
-        contains(
-          '${RemoteEdition.serverRoot}/1-abc/${RemoteEdition.serverBinary} --session ',
-        ),
-      ),
-    ]);
+    expect(commands(), ['sh -s']);
 
     // It answers: a file there.
     File(p.join(home.path, 'note.txt')).writeAsStringSync('hi');
@@ -250,14 +249,7 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
     log.deleteSync();
     final again = await launcher.connect(SshTarget.parse('dev'));
     expect(binaries.reads, ['linux-x64']);
-    expect(commands(), [
-      allOf(
-        startsWith("sh -c '"),
-        contains(
-          '${RemoteEdition.serverRoot}/1-abc/${RemoteEdition.serverBinary} --session ',
-        ),
-      ),
-    ]);
+    expect(commands(), ['sh -s']);
     await again.close();
   }, timeout: const Timeout(Duration(minutes: 2)));
 
@@ -446,9 +438,7 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
       maxBackoff: const Duration(seconds: 1),
     );
     final connection = await launcher.connect(SshTarget.parse('dev'));
-    final id = RegExp(r'--session ([0-9a-f]+)')
-        .firstMatch(commands().last)!
-        .group(1)!;
+    final id = lastSessionId();
     final process = await connection.client.start('sh', [
       '-c',
       r'i=0; while [ $i -lt 40 ]; do echo $i; i=$((i+1)); sleep 0.05; done',
@@ -515,7 +505,7 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
             .having((e) => e.message, 'message', contains('macOS x64')),
       ),
     );
-    expect(commands(), [startsWith("sh -c '")]);
+    expect(commands(), ['sh -s']);
   }, timeout: const Timeout(Duration(minutes: 2)));
 
   test('platforms as the builds are named', () {
@@ -598,9 +588,11 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
       '-o',
       'BatchMode=yes',
       '-o',
-      'ServerAliveInterval=15',
+      'ServerAliveInterval=30',
       '-o',
       'ServerAliveCountMax=6',
+      '-o',
+      'TCPKeepAlive=no',
     ];
     final session = launcher.windowsSessionScript('0123456789abcdef');
     expect(session, contains('Win32_Process'));
@@ -693,7 +685,7 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
         ),
       ),
     );
-    expect(commands(), [startsWith("sh -c '")]);
+    expect(commands(), ['sh -s']);
   });
 
   test('ConnectTimeout is added for direct hosts only, respecting config and '
@@ -765,9 +757,7 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
       SshTarget.parse('otp-flaky-resume'),
     );
     expect(asks, 1);
-    final id = RegExp(r'--session ([0-9a-f]+)')
-        .firstMatch(commands().last)!
-        .group(1)!;
+    final id = lastSessionId();
     final stalled = connection.changes.firstWhere((_) => connection.stalled);
     await Process.run('pkill', ['-f', 'session $id']);
     await stalled.timeout(const Duration(seconds: 20));
@@ -820,9 +810,7 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
     final connection = await launcher.connect(
       SshTarget.parse('otp-flaky-resume'),
     );
-    final id = RegExp(r'--session ([0-9a-f]+)')
-        .firstMatch(commands().last)!
-        .group(1)!;
+    final id = lastSessionId();
     final stalled = connection.changes.firstWhere((_) => connection.stalled);
     await Process.run('pkill', ['-f', 'session $id']);
     await stalled.timeout(const Duration(seconds: 20));
@@ -897,9 +885,7 @@ exec '$dartExecutable' ${RemoteEdition.isAbyss ? '-DAPP_EDITION=Abyss ' : ''}'${
 
     final firstClient = await host.ready;
     expect(asks, 1);
-    final firstId = RegExp(r'--session ([0-9a-f]+)')
-        .firstMatch(commands().last)!
-        .group(1)!;
+    final firstId = lastSessionId();
     final sshCountBefore = commands().length;
 
     // Kill both the bridge and the daemon for the old session so resume sees
@@ -1071,7 +1057,8 @@ exec /bin/sh -c "$6"
     );
     final arguments = launcher.arguments(SshTarget.parse('dev'), 'cmd');
     expect(arguments, containsAllInOrder(['-T', '-o', 'BatchMode=yes']));
-    expect(arguments, contains('ServerAliveInterval=15'));
+    expect(arguments, contains('ServerAliveInterval=30'));
+    expect(arguments, contains('TCPKeepAlive=no'));
     expect(arguments.sublist(arguments.length - 2), ['dev', 'cmd']);
     expect(
       launcher.serverPath,
@@ -1130,4 +1117,570 @@ Host *
     },
     timeout: const Timeout(Duration(minutes: 2)),
   );
+
+  test('background auto-redial passes interactive=false and stalls without '
+      'popping OTP, while retryNow() reconnects interactively', () async {
+    final binaries = FakeBinaries('1-otp-silent', {
+      'linux-x64': serverScript(),
+    });
+    final seenInteractive = <bool>[];
+    final events = <String>[];
+    final launcher = SshLauncher(
+      ssh: fakeSsh,
+      binaries: binaries,
+      start: starter(),
+      maxBackoff: const Duration(seconds: 1),
+      prompter: (prompt) async {
+        seenInteractive.add(prompt.interactive);
+        // Emulate SshPasswords: refuse to pop a modal dialog during
+        // background (non-interactive) redials for OTP codes.
+        if (!prompt.interactive) return null;
+        return 'otp-${seenInteractive.length}';
+      },
+      log: events.add,
+    );
+    final connection = await launcher.connect(SshTarget.parse('otp-box'));
+    try {
+      expect(seenInteractive, [true]);
+      final id = lastSessionId();
+      final stalled = connection.changes.firstWhere((_) => connection.stalled);
+      // Drop only the bridge process so the daemon stays alive.
+      await Process.run('pkill', ['-f', 'session $id']);
+      await stalled.timeout(const Duration(seconds: 20));
+
+      expect(seenInteractive, [true, false]);
+      expect(connection.stalled, isTrue);
+      expect(connection.lastError?.failure, SshFailure.authentication);
+      expect(
+        connection.lastError?.message,
+        SshLauncher.interactionRequiredMessage,
+      );
+      expect(events.join('\n'), contains('needsInteraction=true'));
+
+      // Explicit user retryNow() runs interactively and resumes the session.
+      await connection.retryNow().timeout(const Duration(seconds: 20));
+      expect(connection.linked, isTrue);
+      expect(seenInteractive, [true, false, true]);
+    } finally {
+      await connection.close();
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+
+  test(
+    'auto-redial stalls after maxAutoRedials consecutive unreachable failures',
+    () async {
+      final binaries = FakeBinaries('1-cap', {'linux-x64': serverScript()});
+      final failResume = File(p.join(sandbox.path, 'fail-resume'));
+      final customSsh = p.join(sandbox.path, 'cap-ssh');
+      File(customSsh).writeAsStringSync(r'''#!/bin/sh
+all="$*"
+config=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -G) config=1; shift ;;
+    -o|-e|-p|-i|-F|-J|-l|-D) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+dest="$1"; shift
+if [ -n "$config" ]; then
+  printf 'hostname %s\nport 22\nstricthostkeychecking accept-new\n' "$dest"
+  exit 0
+fi
+if [ -f "$FAIL_RESUME" ]; then
+  case "$*" in
+    *--resume*) echo "Connection closed by remote host" >&2; exit 255 ;;
+  esac
+fi
+cd "$HOME" || exit 255
+exec /bin/sh -c "$*"
+''');
+      Process.runSync('chmod', ['+x', customSsh]);
+      var resumeAttempts = 0;
+      final launcher = SshLauncher(
+        ssh: customSsh,
+        binaries: binaries,
+        maxBackoff: const Duration(seconds: 1),
+        maxAutoRedials: 2,
+        start: (executable, arguments, {environment}) {
+          if (arguments.any((a) => a.contains('--resume'))) {
+            resumeAttempts++;
+          }
+          return starter(extra: {'FAIL_RESUME': failResume.path})(
+            executable,
+            arguments,
+            environment: environment,
+          );
+        },
+      );
+      final connection = await launcher.connect(SshTarget.parse('dev'));
+      try {
+        final sessionId = lastSessionId();
+        failResume.writeAsStringSync('1');
+        final stalled = connection.changes.firstWhere(
+          (_) => connection.stalled,
+        );
+        await Process.run('pkill', ['-f', 'session $sessionId']);
+        await stalled.timeout(const Duration(seconds: 20));
+        expect(connection.stalled, isTrue);
+        expect(resumeAttempts, 2);
+
+        // Once reachable again, manual retryNow() resets counter and links.
+        failResume.deleteSync();
+        await connection.retryNow().timeout(const Duration(seconds: 20));
+        expect(connection.linked, isTrue);
+      } finally {
+        await connection.close();
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test('connectViaSocks5 completes handshake, preserves trailing bytes, and '
+      'reports refused forwards', () async {
+    // Echo server that sends a banner immediately upon connection.
+    final target = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(target.close);
+    target.listen((client) {
+      client.add(utf8.encode('HELLO\n'));
+      client.listen(client.add, onDone: client.close);
+    });
+
+    final allowProxy = await _startTestSocks5(allowForward: true);
+    addTearDown(allowProxy.close);
+    final (:socket, :stream) = await SshLauncher.connectViaSocks5(
+      allowProxy.port,
+      '127.0.0.1',
+      target.port,
+    );
+    final received = <String>[];
+    final got = Completer<void>();
+    stream.transform(utf8.decoder).listen((chunk) {
+      received.add(chunk);
+      if (received.join().contains('PING\n') && !got.isCompleted) {
+        got.complete();
+      }
+    });
+    socket.add(utf8.encode('PING\n'));
+    await got.future.timeout(const Duration(seconds: 5));
+    expect(received.join(), 'HELLO\nPING\n');
+    socket.destroy();
+
+    final denyProxy = await _startTestSocks5(allowForward: false);
+    addTearDown(denyProxy.close);
+    await expectLater(
+      SshLauncher.connectViaSocks5(denyProxy.port, '127.0.0.1', target.port),
+      throwsA(isA<SocketException>()),
+    );
+  });
+
+  test(
+    'useDynamicForward connects via SOCKS5, reuses live tunnel without '
+    're-prompting on inner TCP drop, and falls back to stdio when refused',
+    () async {
+      final binaries = FakeBinaries('1-socks', {'linux-x64': serverScript()});
+      final activeProxies = <ServerSocket>[];
+      final activeTargets = <Socket>[];
+      addTearDown(() async {
+        for (final s in activeTargets) {
+          s.destroy();
+        }
+        for (final p in activeProxies) {
+          await p.close();
+        }
+      });
+
+      SshProcessStarter socksStarter({required bool allowForward}) =>
+          (executable, arguments, {environment}) async {
+            final dIndex = arguments.indexOf('-D');
+            if (dIndex >= 0 && dIndex + 1 < arguments.length) {
+              final spec = arguments[dIndex + 1];
+              final port = int.parse(spec.split(':').last);
+              final proxy = await _startTestSocks5(
+                port: port,
+                allowForward: allowForward,
+                onTargetSocket: activeTargets.add,
+              );
+              activeProxies.add(proxy);
+            }
+            return starter()(executable, arguments, environment: environment);
+          };
+
+      // 1) Normal SOCKS5 path + inner TCP drop reused over same live tunnel.
+      final events = <String>[];
+      var otpAsks = 0;
+      final launcher = SshLauncher(
+        ssh: fakeSsh,
+        binaries: binaries,
+        start: socksStarter(allowForward: true),
+        useDynamicForward: true,
+        maxBackoff: const Duration(seconds: 1),
+        prompter: (prompt) async {
+          if (!prompt.interactive) return null;
+          otpAsks++;
+          return 'otp-$otpAsks';
+        },
+        log: events.add,
+      );
+      final connection = await launcher.connect(SshTarget.parse('otp-box'));
+      try {
+        expect(otpAsks, 1);
+        expect(events.join('\n'), contains('transport=socks5'));
+        final sshRunsBefore = commands().length;
+
+        // Cut the inner forwarded TCP socket while keeping the ssh -D process
+        // alive: keeper should reconnect via SOCKS5 with 0 new ssh runs / OTPs.
+        final relinked = connection.changes
+            .where((_) => connection.linked)
+            .first;
+        for (final s in [...activeTargets]) {
+          s.destroy();
+        }
+        activeTargets.clear();
+        await relinked.timeout(const Duration(seconds: 15));
+        expect(commands().length, sshRunsBefore);
+        expect(otpAsks, 1);
+        expect(events.join('\n'), contains('transport=socks5_reuse'));
+
+        File(p.join(home.path, 'socks.txt')).writeAsStringSync('via-socks');
+        expect(
+          await connection.client.read(
+            home.path,
+            p.join(home.path, 'socks.txt'),
+          ),
+          'via-socks',
+        );
+      } finally {
+        await connection.close();
+      }
+
+      // 2) Refused SOCKS5 (AllowTcpForwarding no) falls back to stdio on the
+      // same SSH connection with zero extra OTP prompts.
+      final fbEvents = <String>[];
+      var fbAsks = 0;
+      final fbLauncher = SshLauncher(
+        ssh: fakeSsh,
+        binaries: binaries,
+        start: socksStarter(allowForward: false),
+        useDynamicForward: true,
+        prompter: (prompt) async {
+          fbAsks++;
+          return 'otp-fb-$fbAsks';
+        },
+        log: fbEvents.add,
+      );
+      final fbConn = await fbLauncher.connect(SshTarget.parse('otp-box'));
+      try {
+        expect(fbAsks, 1);
+        expect(fbEvents.join('\n'), contains('falling back to stdio bridge'));
+        expect(fbEvents.join('\n'), contains('transport=stdio_fallback'));
+        File(p.join(home.path, 'fb.txt')).writeAsStringSync('via-fallback');
+        expect(
+          await fbConn.client.read(home.path, p.join(home.path, 'fb.txt')),
+          'via-fallback',
+        );
+      } finally {
+        await fbConn.close();
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test(
+    'redial callbacks pass null failure on silent needsInteraction, report '
+    'authentication failure on rejected retry, and commit on redial success',
+    () async {
+      final binaries = FakeBinaries('1-redial-cb', {
+        'linux-x64': serverScript(),
+      });
+      final rejectAuth = File(p.join(sandbox.path, 'reject-auth'));
+      final customSsh = p.join(sandbox.path, 'auth-cb-ssh');
+      File(customSsh).writeAsStringSync(r'''#!/bin/sh
+config=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -G) config=1; shift ;;
+    -o|-e|-p|-i|-F|-J|-l|-D) shift 2 ;;
+    -*) shift ;;
+    *) break ;;
+  esac
+done
+dest="$1"; shift
+if [ -n "$config" ]; then
+  printf 'hostname %s\nport 22\nstricthostkeychecking accept-new\n' "$dest"
+  exit 0
+fi
+if [ -n "$SSH_ASKPASS" ]; then
+  ans=$("$SSH_ASKPASS" "(jump@10.0.0.1) Verification code: ")
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$ans" ]; then
+    echo "Permission denied (keyboard-interactive)." >&2
+    exit 255
+  fi
+fi
+if [ -f "$REJECT_AUTH" ]; then
+  echo "Permission denied (password)." >&2
+  exit 255
+fi
+cd "$HOME" || exit 255
+exec /bin/sh -c "$*"
+''');
+      Process.runSync('chmod', ['+x', customSsh]);
+
+      final signedInTargets = <String>[];
+      final failedCalls = <(String, SshFailure?)>[];
+      final launcher = SshLauncher(
+        ssh: customSsh,
+        binaries: binaries,
+        maxBackoff: const Duration(seconds: 1),
+        start: starter(extra: {'REJECT_AUTH': rejectAuth.path}),
+        prompter: (prompt) async {
+          if (!prompt.interactive) return null;
+          return 'otp-code';
+        },
+        onRedialSignedIn: (target) async => signedInTargets.add(target.text),
+        onRedialFailed: (target, failure) async =>
+            failedCalls.add((target.text, failure)),
+      );
+      final connection = await launcher.connect(SshTarget.parse('otp-box'));
+      try {
+        final sessionId = lastSessionId();
+        final stalled = connection.changes.firstWhere(
+          (_) => connection.stalled,
+        );
+        await Process.run('pkill', ['-f', 'session $sessionId']);
+        await stalled.timeout(const Duration(seconds: 20));
+        // Silent auto-redial hit needsInteraction -> failure passed as null so
+        // previously remembered passwords are NOT erased.
+        expect(failedCalls, [('otp-box', null)]);
+        expect(signedInTargets, isEmpty);
+
+        // User retryNow() where ssh genuinely rejects the credential ->
+        // onRedialFailed receives SshFailure.authentication to forget it.
+        rejectAuth.writeAsStringSync('1');
+        await expectLater(
+          connection.retryNow().timeout(const Duration(seconds: 20)),
+          throwsA(
+            isA<SshConnectException>().having(
+              (e) => e.failure,
+              'failure',
+              SshFailure.authentication,
+            ),
+          ),
+        );
+        expect(failedCalls, [
+          ('otp-box', null),
+          ('otp-box', SshFailure.authentication),
+        ]);
+
+        // Next interactive retryNow() succeeds -> onRedialSignedIn fires.
+        rejectAuth.deleteSync();
+        await connection.retryNow().timeout(const Duration(seconds: 20));
+        expect(connection.linked, isTrue);
+        expect(signedInTargets, ['otp-box']);
+      } finally {
+        await connection.close();
+      }
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
+
+  test('server binary download failure aborts ssh, logs stage=server_binary, '
+      'and preserves prompted=true', () async {
+    final events = <String>[];
+    final launcher = SshLauncher(
+      ssh: fakeSsh,
+      binaries: _FailingBinaries('1-fail-dl'),
+      start: starter(),
+      prompter: (prompt) async => 'otp-1',
+      log: events.add,
+    );
+    await expectLater(
+      launcher.connect(SshTarget.parse('otp-box')),
+      throwsA(
+        isA<SshConnectException>()
+            .having((e) => e.failure, 'failure', SshFailure.server)
+            .having((e) => e.prompted, 'prompted', isTrue),
+      ),
+    );
+    expect(events.join('\n'), contains('connect failed (stage=server_binary,'));
+  });
+
+  test('connectViaSocks5 swallows async write errors on socket.done when '
+      'the tunnel drops abruptly', () async {
+    final target = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(target.close);
+    final accepted = Completer<Socket>();
+    target.listen((client) {
+      if (!accepted.isCompleted) accepted.complete(client);
+    });
+    final proxy = await _startTestSocks5(allowForward: true);
+    addTearDown(proxy.close);
+
+    final uncaught = <Object>[];
+    await runZonedGuarded(() async {
+      final (:socket, :stream) = await SshLauncher.connectViaSocks5(
+        proxy.port,
+        '127.0.0.1',
+        target.port,
+      );
+      final sub = stream.listen((_) {}, onError: (Object _) {});
+      final remote = await accepted.future;
+      remote.destroy();
+      // Write a chunk large enough to trigger an async write failure after
+      // the peer destroys the socket, without crashing the zone.
+      socket.add(List<int>.filled(64 * 1024, 0x41));
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      await sub.cancel();
+      socket.destroy();
+    }, (error, _) => uncaught.add(error));
+
+    expect(uncaught, isEmpty);
+  });
+
+  test('known OTP host skips doomed background ssh redial without spawning a '
+      'process, while manual retryNow() reconnects cleanly', () async {
+    final binaries = FakeBinaries('1-otp-skip', {'linux-x64': serverScript()});
+    final events = <String>[];
+    var resumeStarts = 0;
+    var promptCalls = 0;
+    final baseStarter = starter();
+    final launcher = SshLauncher(
+      ssh: fakeSsh,
+      binaries: binaries,
+      maxBackoff: const Duration(seconds: 1),
+      start: (executable, arguments, {environment}) {
+        if (arguments.any((a) => a.contains('--resume'))) {
+          resumeStarts++;
+        }
+        return baseStarter(executable, arguments, environment: environment);
+      },
+      prompter: (prompt) async {
+        promptCalls++;
+        return 'otp-$promptCalls';
+      },
+      requiresInteractiveAuth: (target) => target.text == 'otp-box',
+      log: events.add,
+    );
+    final connection = await launcher.connect(SshTarget.parse('otp-box'));
+    try {
+      expect(promptCalls, 1);
+      final id = lastSessionId();
+      final stalled = connection.changes.firstWhere((_) => connection.stalled);
+      await Process.run('pkill', ['-f', 'session $id']);
+      await stalled.timeout(const Duration(seconds: 20));
+
+      // Zero background ssh processes spawned and zero jump-host hits.
+      expect(resumeStarts, 0);
+      expect(promptCalls, 1);
+      expect(connection.stalled, isTrue);
+      expect(connection.lastError?.needsInteraction, isTrue);
+      expect(events.join('\n'), contains('redial deferred (session='));
+      expect(events.join('\n'), contains('reason=otp_host'));
+
+      // Explicit user retryNow() runs interactively and succeeds on first try.
+      await connection.retryNow().timeout(const Duration(seconds: 20));
+      expect(connection.linked, isTrue);
+      expect(resumeStarts, 1);
+      expect(promptCalls, 2);
+    } finally {
+      await connection.close();
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
+}
+
+class _FailingBinaries implements RemoteServerBinaries {
+  _FailingBinaries(this.version);
+
+  @override
+  final String version;
+
+  @override
+  Future<List<int>?> read(String platform) async {
+    throw const SshConnectException(
+      SshFailure.server,
+      'Simulated download failure',
+    );
+  }
+}
+
+/// Minimal local SOCKS5 server used in tests to emulate `ssh -D`.
+Future<ServerSocket> _startTestSocks5({
+  int port = 0,
+  required bool allowForward,
+  void Function(Socket target)? onTargetSocket,
+}) async {
+  final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, port);
+  server.listen((client) async {
+    final iterator = StreamIterator(client);
+    final buf = <int>[];
+    Future<List<int>?> readN(int n) async {
+      while (buf.length < n) {
+        if (!await iterator.moveNext()) return null;
+        buf.addAll(iterator.current);
+      }
+      final out = buf.sublist(0, n);
+      buf.removeRange(0, n);
+      return out;
+    }
+
+    try {
+      final greet = await readN(2);
+      if (greet == null || greet[0] != 5) {
+        client.destroy();
+        return;
+      }
+      final methods = await readN(greet[1]);
+      if (methods == null) {
+        client.destroy();
+        return;
+      }
+      client.add(const [0x05, 0x00]);
+      final req = await readN(4);
+      if (req == null || req[0] != 5 || req[1] != 1 || req[3] != 1) {
+        client.destroy();
+        return;
+      }
+      final dest = await readN(6);
+      if (dest == null) {
+        client.destroy();
+        return;
+      }
+      final targetPort = (dest[4] << 8) | dest[5];
+      if (!allowForward) {
+        client.add(const [0x05, 0x02, 0x00, 0x01, 0, 0, 0, 0, 0, 0]);
+        await client.flush();
+        client.destroy();
+        return;
+      }
+      final remote = await Socket.connect(
+        InternetAddress.loopbackIPv4,
+        targetPort,
+      );
+      onTargetSocket?.call(remote);
+      client.add(const [0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0]);
+      if (buf.isNotEmpty) {
+        remote.add(buf);
+        buf.clear();
+      }
+      final forwardOut = remote.listen(
+        client.add,
+        onDone: client.destroy,
+        onError: (Object _) => client.destroy(),
+      );
+      try {
+        while (await iterator.moveNext()) {
+          remote.add(iterator.current);
+        }
+      } on Object {
+        // Closed.
+      }
+      await forwardOut.cancel();
+      remote.destroy();
+    } on Object {
+      client.destroy();
+    }
+  });
+  return server;
 }

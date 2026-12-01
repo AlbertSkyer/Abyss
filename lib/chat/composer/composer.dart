@@ -14,6 +14,7 @@ import '../../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
 import '../../keybindings/key_chord.dart';
+import '../../keybindings/keybinding_service.dart';
 import '../../l10n/l10n.dart';
 import '../../platform/app_edition.dart';
 import '../../remote/remote_location.dart';
@@ -225,6 +226,11 @@ class ChatComposerState extends State<ChatComposer>
   SuggestionKind _menuKind = SuggestionKind.command;
   int _highlighted = 0;
   double _menuX = 0;
+  double _menuWidth = SuggestionMenu.minWidth;
+  List<SuggestionMatch>? _measuredMenuMatches;
+  String? _measuredMenuTitle;
+  double? _measuredMenuMaxWidth;
+  TextScaler? _measuredMenuScaler;
 
   Map<int, ImageAttachment> _initialPool() {
     if (widget.draft case final draft? when draft.saved) {
@@ -1093,8 +1099,7 @@ class ChatComposerState extends State<ChatComposer>
     final caret = _editorKey.currentState?.caretRect(offset);
     final box = _boxKey.currentContext?.findRenderObject() as RenderBox?;
     if (caret == null || box == null || !box.attached) return 12;
-    final x = box.globalToLocal(caret.topLeft).dx - 8;
-    return x.clamp(0, math.max(0, box.size.width - SuggestionMenu.width));
+    return math.max(0, box.globalToLocal(caret.topLeft).dx - 8);
   }
 
   // --- Suggestions ---------------------------------------------------------
@@ -1749,8 +1754,10 @@ class ChatComposerState extends State<ChatComposer>
       // Above the composer at the trigger character; below it when there
       // is no room above.
       placement: (side: FloatingSide.top, align: FloatingAlign.start),
-      anchorRect: (box) =>
-          Rect.fromLTWH(box.left + _menuX, box.top, 1, box.height),
+      anchorRect: (box) {
+        final x = _menuX.clamp(0.0, math.max(0.0, box.width - _menuWidth));
+        return Rect.fromLTWH(box.left + x, box.top, 1, box.height);
+      },
       // Clicks in the menu are not outside the editor.
       tapRegionGroupId: _focusNode,
       outerTapRegionGroupId: widget.tapRegionGroupId,
@@ -1879,13 +1886,45 @@ class ChatComposerState extends State<ChatComposer>
     );
   }
 
+  double _resolveMenuWidth(
+    BuildContext context, {
+    required String title,
+    required double maxWidth,
+  }) {
+    final scaler = MediaQuery.textScalerOf(context);
+    if (identical(_measuredMenuMatches, _matches) &&
+        _measuredMenuTitle == title &&
+        _measuredMenuMaxWidth == maxWidth &&
+        _measuredMenuScaler == scaler) {
+      return _menuWidth;
+    }
+    _measuredMenuMatches = _matches;
+    _measuredMenuTitle = title;
+    _measuredMenuMaxWidth = maxWidth;
+    _measuredMenuScaler = scaler;
+    return _menuWidth = SuggestionMenu.measureWidth(
+      context: context,
+      title: title,
+      matches: _matches,
+      maxWidth: maxWidth,
+    );
+  }
+
   Widget _buildMenu(BuildContext context) {
+    final title = _menuKind == SuggestionKind.file
+        ? context.l10n.composerMentions
+        : context.l10n.composerCommands;
+    final box = _boxKey.currentContext?.findRenderObject() as RenderBox?;
+    final maxWidth = box != null && box.attached && box.hasSize
+        ? math.min(SuggestionMenu.defaultMaxWidth, box.size.width)
+        : SuggestionMenu.defaultMaxWidth;
+    final width = _resolveMenuWidth(context, title: title, maxWidth: maxWidth);
     return SuggestionMenu(
-      title: _menuKind == SuggestionKind.file
-          ? context.l10n.composerMentions
-          : context.l10n.composerCommands,
+      title: title,
       matches: _matches,
       highlighted: _highlighted,
+      width: width,
+      maxWidth: maxWidth,
       onHighlight: (index) => setState(() => _highlighted = index),
       onSelect: _accept,
     );
@@ -2367,18 +2406,22 @@ class _SendButton extends StatelessWidget {
     final foreground = colors['button.foreground'];
     // With the keys that do the same, as the keybindings have them.
     const input = {ChatContextKeys.inChatInput: true};
-    return IdeHover(
-      message: streaming
-          ? ChatKeys.titleWithKey(
-              context.l10n.composerStop,
-              ChatCommandIds.cancel,
-              {...input, ChatContextKeys.requestInProgress: true},
-            )
-          : ChatKeys.titleWithKey(
-              context.l10n.cmdChatSubmit,
-              ChatCommandIds.submit,
-              input,
-            ),
+    return ListenableBuilder(
+      listenable: KeybindingService.instance,
+      builder: (context, child) => IdeHover(
+        message: streaming
+            ? ChatKeys.titleWithKey(
+                context.l10n.composerStop,
+                ChatCommandIds.cancel,
+                {...input, ChatContextKeys.requestInProgress: true},
+              )
+            : ChatKeys.titleWithKey(
+                context.l10n.cmdChatSubmit,
+                ChatCommandIds.submit,
+                input,
+              ),
+        child: child!,
+      ),
       child: HoverBuilder(
         cursor: active ? SystemMouseCursors.click : SystemMouseCursors.basic,
         builder: (context, hovered) => GestureDetector(

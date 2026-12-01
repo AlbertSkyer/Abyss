@@ -512,7 +512,7 @@ class ManagedAgy {
         final result = await Process.run(
           system,
           const ['--version'],
-          environment: environment,
+          environment: {...environment, 'AGY_CLI_DISABLE_AUTO_UPDATE': 'true'},
           includeParentEnvironment: Platform.isWindows,
           stdoutEncoding: const Utf8Codec(allowMalformed: true),
           stderrEncoding: const Utf8Codec(allowMalformed: true),

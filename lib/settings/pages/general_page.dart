@@ -5,7 +5,10 @@ import 'package:flutter/material.dart';
 
 import '../../bash_exe/bao_bash.dart';
 import '../../bash_exe/bao_bash_view.dart';
+import '../../ide/explorer_compact_folders.dart';
 import '../../ide/explorer_excludes.dart';
+import '../../ide/file_encoding.dart';
+import '../../ide/file_service.dart' show TextEncodings;
 import '../../ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import '../../ide/git/git_repository.dart' show GitAutoFetchSetting;
 import '../../ide/terminal/terminal_clipboard.dart'
@@ -18,10 +21,12 @@ import '../../kernel/claude_code/claude_core_setting.dart';
 import '../../kernel/claude_code/claude_path_setting.dart';
 import '../../kernel/commit_attribution.dart';
 import '../../kernel/prompt_suggestions.dart';
+import '../../chat/auto_keep_changes_setting.dart';
 import '../../chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import '../../chat/rewind_files_setting.dart';
 import '../../chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
 import '../../kernel/queued_messages.dart';
+import '../../keybindings/chat_keybindings.dart' show ComposerSendShortcut;
 import '../../l10n/l10n.dart';
 import '../../platform/app_edition.dart';
 import '../../platform/app_platform.dart';
@@ -45,7 +50,8 @@ import 'settings_widgets.dart';
 /// agents write credit (`chat.commitAttribution` in settings.json), when a
 /// message sent while the agent works is taken up (`chat.queuedMessages`),
 /// whether the next prompt is suggested after each turn
-/// (`chat.promptSuggestions`), whether the composer has its Polish button
+/// (`chat.promptSuggestions`), how the composer sends messages
+/// (`chat.composer.sendShortcut`), whether the composer has its Polish button
 /// (`chat.composer.polish`), whether the turn under way shows its time,
 /// speed and tokens (`chat.liveTurnStats`), the Claude Code to run
 /// (`claudeCode.path`), BaoCode Bash on Windows, the `code` shell command, and Open with BaoCode in Finder's or
@@ -340,6 +346,9 @@ class GeneralSettingsPage extends StatelessWidget {
         ?settings,
         if (AppEdition.isAbyss) AbyssWorkbenchSettings.shown,
         TerminalCopyOnSelection.on,
+        ExplorerCompactFolders.on,
+        FileEncodingSettings.defaultEncoding,
+        FileEncodingSettings.autoGuess,
       ]),
       builder: (context, _) {
         final current = CommitAttribution.parse(
@@ -440,6 +449,43 @@ class GeneralSettingsPage extends StatelessWidget {
                     RewindFilesSetting.keep.name:
                         l10n.generalSettingsRewindKeep,
                   },
+                ),
+                SettingsSwitchRow(
+                  label: l10n.generalSettingsAutoKeepChanges,
+                  description: l10n.generalSettingsAutoKeepChangesDescription,
+                  value: AutoKeepChangesSetting.enabled(
+                    settings?[AutoKeepChangesSetting.settingKey],
+                  ),
+                  onChanged: (on) => _write(
+                    AutoKeepChangesSetting.settingKey,
+                    on ? AutoKeepChangesSetting.on : null,
+                  ),
+                ),
+                SettingsRow(
+                  label: l10n.generalSettingsComposerSendShortcut,
+                  description:
+                      l10n.generalSettingsComposerSendShortcutDescription,
+                  trailing: SettingsSegmented<ComposerSendShortcut>(
+                    value: ComposerSendShortcut.fromSetting(
+                      settings?[ComposerSendShortcut.settingKey],
+                    ),
+                    options: [
+                      (
+                        value: ComposerSendShortcut.enter,
+                        label: l10n.generalSettingsComposerSendEnter,
+                      ),
+                      (
+                        value: ComposerSendShortcut.ctrlEnter,
+                        label: AppPlatform.isMacOS
+                            ? l10n.generalSettingsComposerSendCmdEnter
+                            : l10n.generalSettingsComposerSendCtrlEnter,
+                      ),
+                    ],
+                    onChanged: (value) => _write(
+                      ComposerSendShortcut.settingKey,
+                      value == ComposerSendShortcut.enter ? null : value.name,
+                    ),
+                  ),
                 ),
                 SettingsSwitchRow(
                   label: l10n.generalSettingsPromptSuggestions,
@@ -607,7 +653,93 @@ class GeneralSettingsPage extends StatelessWidget {
                         ),
                       ),
                     ),
+                    SettingsSwitchRow(
+                      label: l10n.explorerCompactFoldersSetting,
+                      description:
+                          l10n.explorerCompactFoldersSettingDescription,
+                      value: ExplorerCompactFolders.on.value,
+                      onChanged: (on) {
+                        ExplorerCompactFolders.on.value = on;
+                        if (settings != null) {
+                          _write(
+                            ExplorerCompactFolders.settingKey,
+                            ExplorerCompactFolders.setting(on),
+                          );
+                        } else {
+                          ExplorerCompactFolders.set(on);
+                        }
+                      },
+                    ),
                     _gitAutoFetchRow(context),
+                    Builder(
+                      builder: (context) {
+                        final currentEncoding = settings != null
+                            ? FileEncodingSettings.parseEncoding(
+                                settings[FileEncodingSettings.encodingKey],
+                              )
+                            : FileEncodingSettings.defaultEncoding.value;
+                        final encodingLabel = TextEncodings.labelLongOf(
+                          currentEncoding,
+                        );
+                        return SettingsRow(
+                          label: l10n.generalSettingsFileEncoding,
+                          description:
+                              l10n.generalSettingsFileEncodingDescription,
+                          trailing: SettingsDropdown(
+                            current: encodingLabel,
+                            width: 240,
+                            semanticLabel: l10n
+                                .generalSettingsFileEncodingLabel(
+                                  encodingLabel,
+                                ),
+                            entries: () => [
+                              for (final info in TextEncodings.all)
+                                IdeMenuAction(
+                                  info.labelLong,
+                                  checked: info.id == currentEncoding,
+                                  onSelected: () {
+                                    FileEncodingSettings.defaultEncoding.value =
+                                        info.id;
+                                    if (settings != null) {
+                                      _write(
+                                        FileEncodingSettings.encodingKey,
+                                        info.id == TextEncodings.utf8Id
+                                            ? null
+                                            : info.id,
+                                      );
+                                    } else {
+                                      FileEncodingSettings.setDefaultEncoding(
+                                        info.id,
+                                      );
+                                    }
+                                  },
+                                ),
+                            ],
+                          ),
+                        );
+                      },
+                    ),
+                    SettingsSwitchRow(
+                      label: l10n.generalSettingsAutoGuessEncoding,
+                      description:
+                          l10n.generalSettingsAutoGuessEncodingDescription,
+                      value: settings != null
+                          ? FileEncodingSettings.parseAutoGuess(
+                              settings[FileEncodingSettings.autoGuessKey],
+                            )
+                          : FileEncodingSettings.autoGuess.value,
+                      onChanged: (on) {
+                        FileEncodingSettings.autoGuess.value = on;
+                        if (settings != null) {
+                          _write(
+                            FileEncodingSettings.autoGuessKey,
+                            on ? null : false,
+                          );
+                        } else {
+                          FileEncodingSettings.setAutoGuess(on);
+                        }
+                      },
+                    ),
                     _GitCommitMessagePromptSetting(
                       value: CommitMessagePromptSetting.parse(
                         settings?[CommitMessagePromptSetting.settingKey],

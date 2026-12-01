@@ -111,7 +111,20 @@ class FakeRuntime implements AgyRuntime {
   Future<void> install({void Function(double progress)? onProgress}) async {}
 
   @override
-  Future<List<AgyModel>> models() async => const [];
+  Future<List<AgyModel>> models({bool refresh = false}) async => const [];
+
+  @override
+  List<AgyModel>? get cachedModels => null;
+
+  @override
+  String? get signedInAccount => null;
+
+  @override
+  AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async =>
+      AgyQuota(groups: const [], fetchedAt: DateTime.now());
 
   @override
   Future<void> signIn({Future<void>? cancel}) async {}
@@ -919,14 +932,15 @@ void main() {
       await kernel.send('remove mcp');
       final id = kernel.seen.first['session_id']! as String;
 
-      // Untitled session takes agy's generated title once.
+      // Untitled session takes agy's generated title once, marked automatic so
+      // the auxiliary titler can still take precedence.
       final initialTitleEvents = [
         for (final message in kernel.seen)
           if (message['type'] == 'system' &&
               message['subtype'] == 'session_title_changed')
-            message['title'],
+            (message['title'], message['automatic']),
       ];
-      expect(initialTitleEvents, ['Uninstall MCP Servers']);
+      expect(initialTitleEvents, [('Uninstall MCP Servers', true)]);
       expect(
         lines(id)
             .where((l) => l['type'] == 'ai-title')

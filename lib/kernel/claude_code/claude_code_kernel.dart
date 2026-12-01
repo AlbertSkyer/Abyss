@@ -35,7 +35,8 @@ import '../antigravity/abyss_acp_desktop_host.dart';
 import '../antigravity/abyss_acp_preview_host.dart';
 import '../antigravity/abyss_acp_preview_settings.dart';
 import '../antigravity/abyss_acp_release_policy.dart';
-import '../antigravity/agy_runtime.dart' show agyLocalBrainDir;
+import '../antigravity/agy_runtime.dart'
+    show AgyQuota, AgyRuntime, agyLocalBrainDir, agyLocalQuotaUpdates;
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
@@ -440,6 +441,7 @@ class ClaudeCodeKernel
   final _scheduled = ScheduledJobs();
 
   String? _turn;
+  bool _turnUnprompted = false;
 
   /// When [_turn] began, to time it if the CLI does not.
   DateTime? _turnStarted;
@@ -554,21 +556,17 @@ class ClaudeCodeKernel
   }
 
   /// The model asked for, as the CLI names it (e.g. `opus[1m]`), or a
-  /// provider's ([modelRef]). BaoCode's own core has no model of its own:
-  /// on it, one of no upstream is the first upstream's model. A provider's
-  /// removed since (or not offered here, such as Antigravity ACP over SSH)
-  /// falls back as the picker shows it: to Claude Code's own if offered
-  /// there, else to the first offered upstream's.
+  /// provider's ([modelRef]). When Claude Code as set up here is not offered
+  /// (BaoCode's own core, or hidden in Settings → Models on this machine),
+  /// anything not resolving to an offered upstream falls back as the picker
+  /// shows it: to the first offered upstream's model.
   String? get _model {
     final picked = _pickedModel;
     if (_lockedToAcp || _lockedToAcpPreview || _isAbyssAcpRef(picked)) {
       return picked;
     }
     if (_resolveCustom(picked) != null) return picked;
-    if (_builtinAvailable &&
-        (parseModelRef(picked) == null || _builtinOffered)) {
-      return picked;
-    }
+    if (_builtinOffered) return picked;
     return _firstModel ?? (_builtinAvailable ? picked : null);
   }
 
@@ -1673,6 +1671,7 @@ class ClaudeCodeKernel
 
   void _beginTurn(String id, {bool unprompted = false}) {
     _turn = id;
+    _turnUnprompted = unprompted;
     _limitHit(null);
     _turnStarted = DateTime.now();
     _usage?.requested();
@@ -1688,7 +1687,9 @@ class ClaudeCodeKernel
   }) {
     final turn = _turn;
     if (turn == null) return;
+    final unprompted = _turnUnprompted;
     _turn = null;
+    _turnUnprompted = false;
     if (interrupted) _cancelSdkCalls();
     worked ??= switch (_turnStarted) {
       final started? => DateTime.now().difference(started),
@@ -1714,10 +1715,14 @@ class ClaudeCodeKernel
     }
     _settleInteractions();
     // Stopped too: its work folds all the same (the session file tells it
-    // was stopped).
+    // was stopped). Unprompted turns have no prompt uuid in the session file,
+    // so key them by the final assistant message's uuid instead.
     if (worked != null) {
+      final statsKey = unprompted
+          ? (_translator.lastReplyEventId ?? turn)
+          : turn;
       if ((_turnStats, _sessionId) case (final stats?, final session?)) {
-        stats.write(session, turn, (worked: worked, usage: usage));
+        stats.write(session, statsKey, (worked: worked, usage: usage));
       }
     }
     emit(
@@ -1727,6 +1732,7 @@ class ClaudeCodeKernel
         interrupted: interrupted,
         worked: worked,
         usage: usage,
+        finishedAt: DateTime.now(),
       ),
     );
   }
@@ -3533,7 +3539,13 @@ class ClaudeCodeKernel
           if (sent >= 0) {
             _sentTitles.removeRange(0, sent + 1);
           } else if (_pendingTitle == null) {
-            emit(SessionRenamed(nextSeq, title));
+            emit(
+              SessionRenamed(
+                nextSeq,
+                title,
+                automatic: message['automatic'] == true,
+              ),
+            );
           }
         }
       case 'system' when message['subtype'] == 'commands_changed':
@@ -4142,8 +4154,62 @@ class ClaudeCodeKernel
     }
   }
 
+  static List<RateLimitWindow> _agyLimits = const [];
+  static LimitsState _agyLimitsState = LimitsState.idle;
+  static Future<void>? _fetchingAgyUsage;
+  static StreamSubscription<AgyQuota?>? _agyQuotaSub;
+
+  static void _ensureAgyQuotaSubscription() {
+    _agyQuotaSub ??= agyLocalQuotaUpdates.listen((quota) {
+      _agyLimits = quota == null ? const [] : agyQuotaToLimits(quota);
+      _agyLimitsState = LimitsState.idle;
+      _reportAll();
+    });
+  }
+
+  /// Converts an [AgyQuota] snapshot from `agy --print /usage --output-format json`
+  /// into [RateLimitWindow] rows for the context usage panel.
+  @visibleForTesting
+  static List<RateLimitWindow> agyQuotaToLimits(AgyQuota quota) {
+    String shortGroup(String name) => switch (name.toLowerCase().trim()) {
+      'gemini models' => 'Gemini',
+      'claude and gpt models' => 'Claude & GPT',
+      _ => name.trim(),
+    };
+    String shortWindow(String window, String fallback) =>
+        switch (window.toLowerCase().trim()) {
+          '5h' || 'five_hour' => '5-hour',
+          'weekly' || '7d' => 'Weekly',
+          'daily' || '24h' || '1d' => 'Daily',
+          final other when other.isNotEmpty => other,
+          _ => fallback,
+        };
+    return [
+      for (final group in quota.groups)
+        for (final bucket in group.buckets)
+          RateLimitWindow(
+            '${shortGroup(group.name)} · ${shortWindow(bucket.window, bucket.name)}',
+            bucket.usedFraction,
+            resetsAt: bucket.resetTime?.toLocal(),
+          ),
+    ];
+  }
+
+  static List<RateLimitWindow> get _currentAgyLimits {
+    if (AppEdition.isAbyss) return const [];
+    _ensureAgyQuotaSubscription();
+    if (_agyLimits.isEmpty) {
+      final cached = AgyRuntime.local.cachedQuota;
+      if (cached != null && cached.isNotEmpty) {
+        _agyLimits = agyQuotaToLimits(cached);
+      }
+    }
+    return _agyLimits;
+  }
+
   @override
-  List<RateLimitWindow> get accountLimits => _onAgy ? const [] : _limits;
+  List<RateLimitWindow> get accountLimits =>
+      _onAgy ? _currentAgyLimits : _limits;
 
   // The account's usage, asked for (as `/usage` does): no more than once in
   // [_usageFresh], and one request at a time for all sessions.
@@ -4152,6 +4218,7 @@ class ClaudeCodeKernel
   static LimitsState _limitsState = LimitsState.idle;
   static String? _limitsOffBy;
   static const _usageFresh = Duration(seconds: 30);
+  static const _agyUsageFresh = Duration(seconds: 60);
 
   /// How often, and how far apart, the usage is asked for while Claude
   /// Code has none to give: its own fetch of it may still be under way.
@@ -4167,22 +4234,70 @@ class ClaudeCodeKernel
     _usageFetchedAt = null;
     _limitsState = LimitsState.idle;
     _limitsOffBy = null;
+    _agyLimits = const [];
+    _agyLimitsState = LimitsState.idle;
   }
 
   @override
-  Future<void> refreshUsage() {
-    // Antigravity ACP has no official quota API and must not start a CLI probe.
-    if (_onAgy || guardedAcp != null) {
+  Future<void> refreshUsage({bool force = false}) {
+    if (guardedAcp != null || (AppEdition.isAbyss && _onAgy)) {
       _reportStats();
       return Future.value();
     }
-    if (_usageFetchedAt case final at?
-        when DateTime.now().difference(at) < _usageFresh) {
+    if (_onAgy) {
+      return _refreshAgyUsage(force: force);
+    }
+    if (!force &&
+        _usageFetchedAt != null &&
+        DateTime.now().difference(_usageFetchedAt!) < _usageFresh) {
       return Future.value();
     }
     return _fetchingUsage ??= _fetchUsage().whenComplete(
       () => _fetchingUsage = null,
     );
+  }
+
+  Future<void> _refreshAgyUsage({bool force = false}) {
+    _ensureAgyQuotaSubscription();
+    final cached = AgyRuntime.local.cachedQuota;
+    if (cached != null && cached.isNotEmpty) {
+      final converted = agyQuotaToLimits(cached);
+      if (_agyLimits.isEmpty) _agyLimits = converted;
+      if (!force &&
+          DateTime.now().difference(cached.fetchedAt) < _agyUsageFresh) {
+        _agyLimits = converted;
+        _setAgyLimitsState(LimitsState.idle);
+        _reportStats();
+        return Future.value();
+      }
+    }
+    _reportStats();
+    return _fetchingAgyUsage ??= _fetchAgyUsage(force: force)
+        .whenComplete(() => _fetchingAgyUsage = null);
+  }
+
+  Future<void> _fetchAgyUsage({required bool force}) async {
+    _setAgyLimitsState(LimitsState.checking);
+    try {
+      final fetched = await AgyRuntime.local.quota(refresh: force);
+      _agyLimits = agyQuotaToLimits(fetched);
+      _agyLimitsState = _agyLimits.isEmpty
+          ? LimitsState.unavailable
+          : LimitsState.idle;
+      _reportAll();
+    } on Exception {
+      // Keep any previously cached limits when a refresh fails; only report
+      // unavailable when nothing is known yet.
+      _setAgyLimitsState(
+        _agyLimits.isEmpty ? LimitsState.unavailable : LimitsState.idle,
+      );
+    }
+  }
+
+  static void _setAgyLimitsState(LimitsState state) {
+    if (_agyLimitsState == state) return;
+    _agyLimitsState = state;
+    _reportAll();
   }
 
   Future<void> _fetchUsage() async {
@@ -4286,8 +4401,8 @@ class ClaudeCodeKernel
       nextSeq,
       UsageStats(
         costUsd: _cost,
-        limits: _onAgy ? const [] : _limits,
-        limitsState: _onAgy ? LimitsState.idle : _limitsState,
+        limits: _onAgy ? _currentAgyLimits : _limits,
+        limitsState: _onAgy ? _agyLimitsState : _limitsState,
         limitsOffBy: _onAgy ? null : _limitsOffBy,
         cache: switch (_requests[_lastRequest]) {
           final last? when _cachingModels.contains(_lastModel) => PromptCache(
@@ -5176,8 +5291,12 @@ class ClaudeCodeKernel
     return _effectiveLocalCore == ClaudeCore.cli;
   }
 
-  /// Whether Claude Code as set up where this session runs is in the picker.
-  bool get _builtinOffered => _builtinAvailable && !_providers.builtinHidden;
+  /// Whether Claude Code as set up where this session runs is in the picker:
+  /// Settings → Models' built-in toggle hides this machine's setup alone; an
+  /// SSH host is governed by its own [SshCore] setting.
+  bool get _builtinOffered =>
+      _builtinAvailable &&
+      (RemoteLocation.isRemote(_cwd) || !_providers.builtinHidden);
 
   /// The provider and model [ref] picks if offered in this session
   /// (see [_agyOffered]).

@@ -223,7 +223,16 @@ final class AbyssPreparedAgyRuntime implements acp.AgyRuntime {
   Future<void> install({void Function(double progress)? onProgress}) async =>
       _unavailable();
   @override
-  Future<List<acp.AgyModel>> models() async => _unavailable();
+  Future<List<acp.AgyModel>> models({bool refresh = false}) async =>
+      _unavailable();
+  @override
+  List<acp.AgyModel>? get cachedModels => null;
+  @override
+  String? get signedInAccount => null;
+  @override
+  acp.AgyQuota? get cachedQuota => null;
+  @override
+  Future<acp.AgyQuota> quota({bool refresh = false}) async => _unavailable();
   @override
   Future<void> signIn({Future<void>? cancel}) async => _unavailable();
   @override

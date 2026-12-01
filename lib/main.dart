@@ -29,6 +29,7 @@ import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/chat_width.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
+import 'chat/message_times.dart';
 import 'chat/user_message_style.dart';
 import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
@@ -46,6 +47,8 @@ import 'diagnostics/diagnostics_upload.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
+import 'ide/explorer_compact_folders.dart';
+import 'ide/file_encoding.dart';
 import 'ide/git/commit_message.dart' show CommitMessagePromptSetting;
 import 'ide/git/git_repository.dart';
 import 'ide/git/repository_scan.dart';
@@ -76,6 +79,7 @@ import 'kernel/commit_attribution.dart';
 import 'kernel/extension_switches.dart';
 import 'kernel/prompt_suggestions.dart';
 import 'workspace/session_tools.dart';
+import 'chat/auto_keep_changes_setting.dart';
 import 'chat/composer/composer_polish.dart' show ComposerPolishSetting;
 import 'kernel/queued_messages.dart';
 import 'keybindings/keybindings_sync.dart';
@@ -107,6 +111,7 @@ import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
 import 'remote/project_host.dart';
 import 'remote/remote_claude.dart';
+import 'remote/remote_location.dart';
 import 'remote/remote_skills.dart';
 import 'remote/ssh_host.dart';
 import 'search/claude_conversation_search.dart';
@@ -211,7 +216,10 @@ Future<void> main(List<String> arguments) async {
   // they change on disk.
   final files = kIsWeb ? null : SettingsFiles.instance;
   await files?.load();
-  if (files != null) keepLanguageModes(files.storage);
+  if (files != null) {
+    keepLanguageModes(files.storage);
+    keepFileEncodings(files.storage);
+  }
   files?.watch();
   if (files != null) {
     // Settings → Network: the proxy every request and Claude Code go
@@ -260,6 +268,16 @@ Future<void> main(List<String> arguments) async {
     // Abyss must not create or use BaoCode's first-run project or replay.
     welcome: kIsWeb || AppEdition.isAbyss ? null : Welcome.io(),
   )..load();
+  // Wire saved SSH servers and the active remote host before any background
+  // remote session listing starts during `workspace.load()`, so startup
+  // restores never race `WorkbenchState.initState()` and pop 2FA dialogs for
+  // background hosts.
+  SshHosts.instance.savedServers = () => workspace.sshServers;
+  SshHosts.instance.activeHost = () {
+    final location = workspace.current?.project.path;
+    return (location == null ? null : RemoteLocation.hostOf(location)) ??
+        workspace.sidebarHost;
+  };
   // The conversations' titles and projects, kept with their calls.
   UsageLedger.titleOf = (session) => switch (workspace.threads
       .where((thread) => thread.id == session)
@@ -347,9 +365,7 @@ Future<void> main(List<String> arguments) async {
           ),
     hasTray: () =>
         AttentionSettings.parse(files?.settings.values ?? const {}).tray,
-    ensureTray: AppEdition.isAbyss && AppPlatform.isWindows
-        ? ChannelAttentionHost.instance.ensureTray
-        : null,
+    ensureTray: () => ChannelAttentionHost.instance.ensureTray(),
   );
   await windows.start();
   // The `code` command of the remote hosts' terminals (see ServerCli).
@@ -574,6 +590,22 @@ void followSettingsFiles(SettingsFiles files) {
           debugPrint('${RewindFilesSetting.settingKey} not kept: $error');
         }),
   );
+  // Agent file changes: kept automatically when on, skipping pending review UI
+  // while still keeping per-turn rewind snapshots.
+  AutoKeepChangesSetting.current = () => AutoKeepChangesSetting.enabled(
+    files.settings[AutoKeepChangesSetting.settingKey],
+  );
+  AutoKeepChangesSetting.changes = files.settings;
+  AutoKeepChangesSetting.write = (on) => unawaited(
+    files.settings
+        .update(
+          AutoKeepChangesSetting.settingKey,
+          on ? AutoKeepChangesSetting.on : null,
+        )
+        .catchError((Object error) {
+          debugPrint('${AutoKeepChangesSetting.settingKey} not kept: $error');
+        }),
+  );
   // Settings → Customize's switches: the skills, MCP servers and tools
   // turned off, given each agent at start and as they change.
   ExtensionSwitches.current = () =>
@@ -696,6 +728,11 @@ void followSettingsFiles(SettingsFiles files) {
     files.settings,
     () => files.settings[SidebarTimes.settingKey],
   );
+  // Settings → Appearance: whether conversation messages show their times.
+  MessageTimes.follow(
+    files.settings,
+    () => files.settings[MessageTimes.settingKey],
+  );
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.
   BrowserBridge.instance
@@ -731,6 +768,10 @@ void followSettingsFiles(SettingsFiles files) {
   EditorWordWrap.follow(files.settings);
   // Whether the code editors show their minimap.
   EditorMinimap.follow(files.settings);
+  // Whether the explorer compresses single-child folders into one row.
+  ExplorerCompactFolders.follow(files.settings);
+  // Default file character encoding (`files.encoding`) and auto-guessing.
+  FileEncodingSettings.follow(files.settings);
   // Whether selecting text in a terminal copies it to the clipboard.
   TerminalCopyOnSelection.follow(files.settings);
   // settings.json's git.autofetchInterval: seconds between background

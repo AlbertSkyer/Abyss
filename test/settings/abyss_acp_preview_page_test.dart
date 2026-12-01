@@ -41,7 +41,20 @@ class _FakePreviewRuntime implements acp.AgyRuntime {
   void warm() {}
 
   @override
-  Future<List<acp.AgyModel>> models() async => catalog;
+  Future<List<acp.AgyModel>> models({bool refresh = false}) async => catalog;
+
+  @override
+  List<acp.AgyModel>? get cachedModels => null;
+
+  @override
+  String? get signedInAccount => null;
+
+  @override
+  acp.AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<acp.AgyQuota> quota({bool refresh = false}) async =>
+      throw const acp.AgyUnavailable('Unsupported in fixture');
 
   @override
   Future<void> signIn({Future<void>? cancel}) async {}

@@ -81,9 +81,13 @@ const _symbolsRelative = r'build\symbols';
 List<String> _required(String product) => [
   product == 'Abyss' ? 'Abyss.exe' : 'baocode.exe',
   'flutter_windows.dll',
+  // The browsers' native messaging host and its manifest, which the
+  // installer's keys point the browsers to (windows/BrowserBridge).
   product == 'Abyss' ? 'abyss-browser-host.exe' : 'baocode-browser-host.exe',
   product == 'Abyss' ? 'dev.abyss.browser.json' : 'dev.baocode.browser.json',
   if (product == 'Abyss') r'browser_extension\unpacked\manifest.json',
+  // The headless virtual display helper & service (packages/bao_screen/windows).
+  'baocode-vdd-helper.exe',
   // What writes down a fast fail (windows/wer), which the app registers.
   product == 'Abyss' ? 'abyss_wer.dll' : 'baocode_wer.dll',
   // The VC++ runtime, carried rather than taken from System32, which may

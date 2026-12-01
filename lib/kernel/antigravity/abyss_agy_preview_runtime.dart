@@ -1014,7 +1014,7 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   }
 
   @override
-  Future<List<acp.AgyModel>> models() => _exclusive(() async {
+  Future<List<acp.AgyModel>> models({bool refresh = false}) => _exclusive(() async {
     // A catalog refresh is observational, not authorization to stop a chat.
     if (_live.isNotEmpty || _starting != null) {
       throw const acp.AgyUnavailable(
@@ -1051,6 +1051,22 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     }
     throw const acp.AgyUnavailable('Antigravity listed no models');
   });
+
+  @override
+  List<acp.AgyModel>? get cachedModels => null;
+
+  @override
+  String? get signedInAccount => null;
+
+  @override
+  acp.AgyQuota? get cachedQuota => null;
+
+  @override
+  Future<acp.AgyQuota> quota({bool refresh = false}) => Future.error(
+    const acp.AgyUnavailable(
+      'Antigravity preview does not query account quota',
+    ),
+  );
 
   @override
   Future<void> signIn({Future<void>? cancel}) => _exclusive(() async {

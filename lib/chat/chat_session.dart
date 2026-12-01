@@ -14,6 +14,7 @@ import '../platform/app_edition.dart';
 import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
 import '../swarm/swarm_model.dart';
+import 'auto_keep_changes_setting.dart';
 import 'chat_feed.dart';
 import 'chat_models.dart';
 import 'composer/composer_draft.dart';
@@ -156,7 +157,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       usage: usage ?? (historyCount > 0 ? MockConversation.usage : null),
       queuedInPlace: _queuedInPlace,
     );
+    if (AutoKeepChangesSetting.current()) {
+      _keptSeq = _transcript.lastSeq;
+    }
     draft.addListener(_draftChanged);
+    AutoKeepChangesSetting.changes?.addListener(_autoKeepChanged);
     _connect(kernel ?? this.kernels.first);
   }
 
@@ -404,12 +409,18 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   }
 
   void _apply(KernelEvent event) {
-    if (event case SessionRenamed(:final title)) {
-      _renamed = title;
+    if (event case SessionRenamed(:final title, :final automatic)) {
+      if (!automatic || _renamed == null || _renamed!.automatic) {
+        _renamed = (title: title, automatic: automatic);
+      }
       notifyListeners();
       return;
     }
     if (event is KernelInfoChanged || _transcript.apply(event)) {
+      if (AutoKeepChangesSetting.current()) {
+        _keptSeq = _transcript.lastSeq;
+        _keptPaths.clear();
+      }
       _cache.clear();
       _timeQuiet();
       _reviewEvent(event);
@@ -449,6 +460,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _review = review
         ..session = sessionId
         ..addListener(_reviewChanged);
+      if (AutoKeepChangesSetting.current() && review.changes.isNotEmpty) {
+        unawaited(review.keepAll());
+      }
       notifyListeners();
       return review;
     }, onError: (Object _) => null);
@@ -748,9 +762,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
 
   /// Asks for the account's limits now (see [ReportsUsage.refreshUsage]);
   /// done once they came.
-  Future<void> refreshUsage() async {
+  Future<void> refreshUsage({bool force = false}) async {
     if (_kernel case final ReportsUsage kernel) {
-      await kernel.refreshUsage();
+      await kernel.refreshUsage(force: force);
     }
   }
 
@@ -791,15 +805,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     return _lastSuggestions;
   }
 
-  /// The suggestions of the agent's last text, if its turn ended with it:
-  /// none once the user has written since.
+  /// The suggestions of the agent's last reply in the current turn: none
+  /// once the user has written since. Falls back across earlier text items in
+  /// the same turn if the agent appended a trailing note after writing them.
   List<String> get _lastSuggestions {
     for (var i = _transcript.length - 1; i >= 0; i--) {
       switch (_transcript.itemAt(i)) {
         case UserMessageItem():
           return const [];
         case final AssistantTextItem text:
-          return text.suggestions;
+          if (text.suggestions.isNotEmpty) return text.suggestions;
         default:
       }
     }
@@ -1331,9 +1346,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (cwd == null) return path;
     final paths = RemoteLocation.pathsOf(cwd);
     path = nativePath(path, paths);
-    return paths.isAbsolute(path)
-        ? path
-        : paths.join(RemoteLocation.pathOf(cwd), path);
+    return paths.normalize(
+      paths.isAbsolute(path)
+          ? path
+          : paths.join(RemoteLocation.pathOf(cwd), path),
+    );
   }
 
   Iterable<({int seq, FileChange change, String? turnId})> get _pendingEdits {
@@ -1345,12 +1362,24 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     );
   }
 
+  void _autoKeepChanged() {
+    if (_disposed || !AutoKeepChangesSetting.current()) return;
+    keepAllChanges();
+  }
+
   void keepAllChanges() {
     _keptSeq = _transcript.lastSeq;
     _keptPaths.clear();
     if (_activeReview case final review?) unawaited(review.keepAll());
     _cache.clear();
     notifyListeners();
+  }
+
+  /// Keeps all current changes and enables [AutoKeepChangesSetting] so future
+  /// edits are accepted automatically without holding them for review.
+  void keepAllChangesPermanently() {
+    keepAllChanges();
+    AutoKeepChangesSetting.write?.call(true);
   }
 
   /// Keeps the changes to [changes]' files: they are no longer listed.
@@ -1741,11 +1770,11 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (_kernel case final RenamesSession kernel) kernel.rename(title);
   }
 
-  String? _renamed;
+  ({String title, bool automatic})? _renamed;
 
   /// The name it was last given in the agent itself (Claude Code's
-  /// `/rename`), once: null after.
-  String? takeRenamed() {
+  /// `/rename`, or a backend's automatic title), once: null after.
+  ({String title, bool automatic})? takeRenamed() {
     final renamed = _renamed;
     _renamed = null;
     return renamed;
@@ -1760,6 +1789,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   void dispose() {
     _disposed = true;
     draft.removeListener(_draftChanged);
+    AutoKeepChangesSetting.changes?.removeListener(_autoKeepChanged);
     _quietTimer?.cancel();
     _review
       ?..removeListener(_reviewChanged)

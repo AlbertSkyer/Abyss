@@ -4,9 +4,14 @@
 // for the app while it is not running, and again once it quits.
 //
 // Dart has no Unix sockets on Windows: the app (lib/browser/browser_bridge.dart)
-// listens on 127.0.0.1, at the port in its port file: "<port> <token>".
-// BaoCode's established file is %TEMP%\baocode-browser.port. Abyss's is
-// %TEMP%\Abyss-browser-bridge\abyss-browser.port, inside the app's private
+// listens on 127.0.0.1, at the port in its port file: "<port> <token>" in the
+// user's LocalAppData folder (resolved via SHGetKnownFolderPath so differing
+// TEMP/TMP environment variables across launchers never separate the host from
+// the app, with a fallback to %TEMP% for older builds).
+// BaoCode's file is LocalAppData\BaoCode\baocode-browser.port (fallback
+// %TEMP%\baocode-browser.port). Abyss's is
+// LocalAppData\Abyss-browser-bridge\abyss-browser.port (fallback
+// %TEMP%\Abyss-browser-bridge\abyss-browser.port), inside the app's private
 // endpoint folder. Any program may connect to loopback, so the host's hello says
 // the token. Abyss validates its file's owner and DACL before reading that token;
 // BaoCode's established behavior is unchanged.
@@ -20,6 +25,8 @@
 #include <ws2tcpip.h>
 #include <windows.h>
 #include <aclapi.h>
+#include <objbase.h>
+#include <shlobj.h>
 #include <tlhelp32.h>
 
 #include <stdint.h>
@@ -198,8 +205,8 @@ static void escape_json(const char* text, char* out, size_t size) {
 // Reject a directory symlink/junction as well as a file symlink. Never follow
 // the directory with FILE_FLAG_BACKUP_SEMANTICS before this attribute query.
 static bool ordinary_directory(const wchar_t* path, size_t length) {
-  wchar_t directory[MAX_PATH + 64];
-  if (length >= _countof(directory)) return false;
+  wchar_t directory[1024];
+  if (length == 0 || length >= _countof(directory)) return false;
   wmemcpy(directory, path, length);
   directory[length] = 0;
   const DWORD attributes = GetFileAttributesW(directory);
@@ -217,9 +224,9 @@ static bool well_known_sid(WELL_KNOWN_SID_TYPE type, void* storage) {
   return CreateWellKnownSid(type, nullptr, storage, &size) != 0;
 }
 
-// A file in a per-user temp directory can still be writable by everyone. Check
-// the opened object, not its path: a symlink or a replaced file must not expose
-// the token. Only this user, SYSTEM and the built-in administrators are trusted.
+// A file in a per-user directory can still be writable by everyone. Check the
+// opened object, not its path: a symlink or a replaced file must not expose the
+// token. Only this user, SYSTEM and the built-in administrators are trusted.
 // In particular, NULL DACLs and rights for Everyone / ordinary users are not.
 static bool abyss_endpoint_allowed(HANDLE file) {
   BY_HANDLE_FILE_INFORMATION information = {};
@@ -305,13 +312,14 @@ static bool abyss_endpoint_allowed(HANDLE file) {
   return allowed;
 }
 
-// The app's port and token, from its file: false while there is none (the app
+// The app's port and token, from [path]: false while there is none (the app
 // is not running) or it is not whole yet. Abyss does not read one byte of its
 // contents until the opened file's identity and ACL have passed.
-static bool find_bao(unsigned* port, char* token, size_t size) {
-  wchar_t path[MAX_PATH + 64];
-  size_t directory_length = 0;
-  if (!port_file_path(path, _countof(path), &directory_length)) return false;
+static bool read_port_file(const wchar_t* path,
+                           size_t directory_length,
+                           unsigned* port,
+                           char* token,
+                           size_t size) {
   if (browser_bridge::kIsAbyss &&
       !ordinary_directory(path, directory_length)) {
     return false;
@@ -360,16 +368,64 @@ static SOCKET connect_bao(unsigned port) {
   return fd;
 }
 
+static SOCKET connect_port_file(const wchar_t* path,
+                                size_t directory_length,
+                                char* token,
+                                size_t size) {
+  unsigned port = 0;
+  if (!read_port_file(path, directory_length, &port, token, size)) {
+    return INVALID_SOCKET;
+  }
+  return connect_bao(port);
+}
+
+// Connects to the app using LocalAppData (the user's own known folder, immune
+// to TEMP/TMP differences across launchers), falling back to %TEMP% for older
+// builds. Abyss uses LocalAppData\Abyss-browser-bridge\abyss-browser.port;
+// BaoCode uses LocalAppData\BaoCode\baocode-browser.port.
+static SOCKET connect_known_bao(char* token, size_t size) {
+  PWSTR local = nullptr;
+  const HRESULT hr =
+      SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &local);
+  if (SUCCEEDED(hr) && local && local[0] != 0) {
+    wchar_t path[1024];
+    size_t directory_length = 0;
+    int n = 0;
+    if (browser_bridge::kIsAbyss) {
+      if (browser_bridge::kPortDirectory[0] != 0) {
+        n = swprintf_s(path, _countof(path), L"%ls\\%ls\\%ls", local,
+                       browser_bridge::kPortDirectory,
+                       browser_bridge::kPortFile);
+        if (n > 0) {
+          directory_length =
+              wcslen(local) + 1 + wcslen(browser_bridge::kPortDirectory);
+        }
+      }
+    } else {
+      n = swprintf_s(path, _countof(path), L"%ls\\BaoCode\\%ls", local,
+                     browser_bridge::kPortFile);
+    }
+    CoTaskMemFree(local);
+    if (n > 0) {
+      SOCKET fd = connect_port_file(path, directory_length, token, size);
+      if (fd != INVALID_SOCKET) return fd;
+    }
+  } else if (local) {
+    CoTaskMemFree(local);
+  }
+  wchar_t temp[MAX_PATH + 64];
+  size_t directory_length = 0;
+  if (port_file_path(temp, _countof(temp), &directory_length)) {
+    return connect_port_file(temp, directory_length, token, size);
+  }
+  return INVALID_SOCKET;
+}
+
 // The app's messages, to the browser; connecting again each time it comes back.
 static DWORD WINAPI from_bao(void*) {
   for (;;) {
-    unsigned port = 0;
     char token[128];
-    if (!find_bao(&port, token, sizeof token)) {
-      Sleep(1000);
-      continue;
-    }
-    SOCKET fd = connect_bao(port);
+    SOCKET fd = connect_known_bao(token, sizeof token);
     if (fd == INVALID_SOCKET) {
       Sleep(1000);
       continue;

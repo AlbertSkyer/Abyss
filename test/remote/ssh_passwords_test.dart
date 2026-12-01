@@ -215,6 +215,53 @@ void main() {
       expect(asked, hasLength(4));
     });
 
+    test('non-interactive prompts reuse cached/saved passwords silently but never '
+        'open a dialog for OTP or unstored credentials', () async {
+      final store = passwords();
+      answers = [(answer: 'pw-1', remember: true)];
+      final jumpPrompt = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Password:',
+      );
+      expect(await store.answer(jumpPrompt), 'pw-1');
+      await store.signedIn('target-a');
+      expect(asked.length, 1);
+
+      // Silent prompt for the same remembered password succeeds with no dialog.
+      final silentJump = SshPrompt(
+        SshTarget.parse('target-b'),
+        '(jump@10.0.0.1) Password:',
+        interactive: false,
+      );
+      expect(await store.answer(silentJump), 'pw-1');
+      expect(asked.length, 1);
+
+      // Silent prompt for a one-time verification code returns null, no dialog.
+      final silentOtp = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Verification code:',
+        interactive: false,
+      );
+      expect(await store.answer(silentOtp), isNull);
+      expect(asked.length, 1);
+
+      // Silent prompt for an unstored password or rejected retry returns null.
+      final silentUnknown = SshPrompt(
+        SshTarget.parse('target-c'),
+        "other@10.0.0.2's password:",
+        interactive: false,
+      );
+      expect(await store.answer(silentUnknown), isNull);
+      final silentRetry = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Password:',
+        retry: true,
+        interactive: false,
+      );
+      expect(await store.answer(silentRetry), isNull);
+      expect(asked.length, 1);
+    });
+
     test(
       'SshHost does not auto-retry or re-prompt after a prompted failure',
       () async {
@@ -245,6 +292,104 @@ void main() {
         expect(attempts, 2);
       },
     );
+
+    test('silent needsInteraction failure (null failure) preserves remembered '
+        'passwords while real authentication failure forgets rejected ones', () async {
+      final store = passwords();
+      final jumpPrompt = SshPrompt(
+        SshTarget.parse('target-a'),
+        '(jump@10.0.0.1) Password:',
+      );
+      final targetPrompt = SshPrompt(
+        SshTarget.parse('target-a'),
+        "me@target-a's password:",
+      );
+
+      // Initial sign-in remembers the target password.
+      answers = [(answer: 'good-target-pw', remember: true)];
+      expect(await store.answer(targetPrompt), 'good-target-pw');
+      await store.signedIn('target-a');
+
+      // During a silent redial that reuses the cached password and then defers
+      // on OTP (needsInteraction -> failed(host, null)), keep the cached pw.
+      expect(
+        await store.answer(
+          SshPrompt(
+            SshTarget.parse('target-a'),
+            "me@target-a's password:",
+            interactive: false,
+          ),
+        ),
+        'good-target-pw',
+      );
+      await store.failed('target-a', null);
+      expect(
+        await store.answer(
+          SshPrompt(
+            SshTarget.parse('target-a'),
+            "me@target-a's password:",
+            interactive: false,
+          ),
+        ),
+        'good-target-pw',
+      );
+
+      // During a redial where the user enters a wrong password and ssh rejects
+      // it, failed(host, SshFailure.authentication) clears the bad cached
+      // answer so the next retry asks the user instead of replaying it.
+      answers = [(answer: 'wrong-jump-pw', remember: true)];
+      expect(await store.answer(jumpPrompt), 'wrong-jump-pw');
+      await store.failed('target-a', SshFailure.authentication);
+
+      answers = [(answer: 'right-jump-pw', remember: true)];
+      expect(await store.answer(jumpPrompt), 'right-jump-pw');
+      expect(asked.length, 3);
+      await store.signedIn('target-a');
+      expect(
+        await secrets.read(SshPasswords.idOf(jumpPrompt)),
+        'right-jump-pw',
+      );
+    });
+
+    test('SshHost respects activeHost for initial interactive mode', () async {
+      String? active = 'box-a';
+      final seen = <String, bool>{};
+      SshHost make(String host) => SshHost(
+        host,
+        connect: (target, {onProgress}) async => throw UnimplementedError(),
+        connectWithMode: (target, {onProgress, required interactive}) async {
+          seen[target.text] = interactive;
+          throw const SshConnectException(
+            SshFailure.authentication,
+            'interaction required',
+            prompted: true,
+            needsInteraction: true,
+          );
+        },
+        interactiveByDefault: () => active == host,
+      );
+
+      final hostA = make('box-a');
+      final hostB = make('box-b');
+      addTearDown(() {
+        hostA.dispose();
+        hostB.dispose();
+      });
+
+      await expectLater(hostA.ready, throwsA(isA<SshConnectException>()));
+      await expectLater(hostB.ready, throwsA(isA<SshConnectException>()));
+      expect(seen, {'box-a': true, 'box-b': false});
+
+      // When a local project is active (active == null), even box-a starts
+      // silently unless the user explicitly clicks reconnect().
+      active = null;
+      final hostC = make('box-c');
+      addTearDown(hostC.dispose);
+      await expectLater(hostC.ready, throwsA(isA<SshConnectException>()));
+      expect(seen['box-c'], isFalse);
+      await expectLater(hostC.reconnect(), throwsA(isA<SshConnectException>()));
+      expect(seen['box-c'], isTrue);
+    });
   });
 
   group('the dialog', () {

@@ -29,6 +29,7 @@ class _Harness {
     bool quitsWithLastWindow = false,
     this.tray = false,
     Future<bool> Function()? ensureTray,
+    this.trayIconUp,
     this.requestFiles = const {},
     this.files = const {},
   }) : host = FakeWindowHost(tester.view, available: available),
@@ -48,7 +49,7 @@ class _Harness {
       exists: (path) async =>
           directories.contains(path) || files.contains(path),
       hasTray: () => tray,
-      ensureTray: ensureTray,
+      ensureTray: ensureTray ?? () async => trayIconUp ?? tray,
       quit: () async {
         quits++;
         return quitResponse;
@@ -85,6 +86,7 @@ class _Harness {
   /// The settings written back to settings.json.
   final List<(String, Object?)> written = [];
   bool tray;
+  bool? trayIconUp;
   int quits = 0;
   AppExitResponse quitResponse = AppExitResponse.exit;
 
@@ -154,7 +156,7 @@ void main() {
         CodeArgs.parse(['-g', '/w/x.txt:4'], cwd: '/'),
       );
       expect(harness.chatDelegate.opened, [
-        [const CodeTarget('/w/x.txt', line: 4)],
+        [const CodeTarget('/w/x.txt', line: 4, local: true)],
       ]);
       expect(harness.host.created, isEmpty);
     });
@@ -304,7 +306,14 @@ void main() {
       await code(harness, ['b']);
       await code(harness, ['-g', 'a/lib/main.dart:3:4']);
       expect(harness.delegateOf('/w/a').opened, [
-        [const CodeTarget('/w/a/lib/main.dart', line: 3, column: 4)],
+        [
+          const CodeTarget(
+            '/w/a/lib/main.dart',
+            line: 3,
+            column: 4,
+            local: true,
+          ),
+        ],
       ]);
       expect(harness.order.first, '/w/a');
       expect(harness.workspace.recentFiles.first, '/w/a/lib/main.dart');
@@ -321,9 +330,9 @@ void main() {
       await code(harness, ['a/x.vue:58:11', 'a/y.txt:2', 'a/z.txt:3']);
       expect(harness.delegateOf('/w/a').opened, [
         [
-          const CodeTarget('/w/a/x.vue', line: 58, column: 11),
-          const CodeTarget('/w/a/y.txt:2'),
-          const CodeTarget('/w/a/z.txt:3'),
+          const CodeTarget('/w/a/x.vue', line: 58, column: 11, local: true),
+          const CodeTarget('/w/a/y.txt:2', local: true),
+          const CodeTarget('/w/a/z.txt:3', local: true),
         ],
       ]);
     });
@@ -334,13 +343,13 @@ void main() {
       await code(harness, ['/tmp/notes.txt']);
       expect(harness.folders, [null]);
       expect(harness.delegateOf(null).opened, [
-        [const CodeTarget('/tmp/notes.txt')],
+        [const CodeTarget('/tmp/notes.txt', local: true)],
       ]);
 
       await code(harness, ['a']);
       await code(harness, ['/tmp/todo.txt']);
       expect(harness.delegateOf('/w/a').opened, [
-        [const CodeTarget('/tmp/todo.txt')],
+        [const CodeTarget('/tmp/todo.txt', local: true)],
       ]);
       expect(harness.host.created, hasLength(2));
     });
@@ -353,7 +362,7 @@ void main() {
       await code(harness, ['-n', 'a/x.dart']);
       expect(harness.folders, ['/w/a', null]);
       expect(harness.delegateOf(null).opened, [
-        [const CodeTarget('/w/a/x.dart')],
+        [const CodeTarget('/w/a/x.dart', local: true)],
       ]);
       expect(harness.delegateOf('/w/a').opened, isEmpty);
 
@@ -378,7 +387,7 @@ void main() {
       harness.windows.focus(window);
       await code(harness, ['-r', 'c/x.dart']);
       expect(harness.delegateOf('/w/b').opened, [
-        [const CodeTarget('/w/c/x.dart')],
+        [const CodeTarget('/w/c/x.dart', local: true)],
       ]);
     });
 
@@ -444,7 +453,7 @@ void main() {
       expect(harness.folders, ['/w/a', '/w/c']);
       // The request first: its file to the window last in front, a's.
       expect(harness.delegateOf('/w/a').opened, [
-        [const CodeTarget('/w/b/y.dart', line: 9)],
+        [const CodeTarget('/w/b/y.dart', line: 9, local: true)],
       ]);
     });
 
@@ -463,7 +472,25 @@ void main() {
       await tester.pump();
       expect(harness.folders, ['/w/a', '/w/b']);
       expect(harness.delegateOf('/w/a').opened, [
-        [const CodeTarget('/tmp/z.txt')],
+        [const CodeTarget('/tmp/z.txt', local: true)],
+      ]);
+    });
+
+    testWidgets('local file dropped on an SSH window opens there as local', (
+      tester,
+    ) async {
+      final harness = await started(tester);
+      await harness.windows.showFolder('ssh://dev@box/srv/app');
+      final remote = harness.window('ssh://dev@box/srv/app');
+      expect(
+        harness.windows.dropped(remote.viewId, const [
+          ComposerFile('/Users/me/profile.conf'),
+        ]),
+        isTrue,
+      );
+      await tester.pump();
+      expect(harness.delegateOf('ssh://dev@box/srv/app').opened, [
+        [const CodeTarget('/Users/me/profile.conf', local: true)],
       ]);
     });
   });
@@ -627,7 +654,7 @@ void main() {
     ]);
     expect(harness.folders, ['/w/a', null]);
     expect(harness.delegateOf(null).opened, [
-      [const CodeTarget('/w/a/x.dart')],
+      [const CodeTarget('/w/a/x.dart', local: true)],
     ]);
     expect(harness.delegateOf('/w/a').opened, isEmpty);
   });
@@ -860,20 +887,35 @@ void main() {
       expect(harness.windows.chat.shown, isTrue);
     });
 
-    testWidgets('an unavailable native tray does not hide the main window', (
-      tester,
-    ) async {
+    testWidgets('Windows: closing the last window without a tray icon '
+        'minimizes chat instead of hiding it', (tester) async {
       final harness = _Harness(
         tester,
         quitsWithLastWindow: true,
         tray: true,
-        ensureTray: () async => false,
+        trayIconUp: false,
       );
       await harness.start();
-      expect(await harness.windows.requestClose(harness.windows.chat), isTrue);
-      expect(harness.windows.chat.shown, isTrue);
-      expect(harness.host.log, isNot(contains('hide 0')));
+      await harness.windows.requestClose(harness.windows.chat);
       expect(harness.quits, 0);
+      expect(harness.windows.chat.shown, isTrue);
+      expect(harness.host.log, contains('minimize 0'));
+      expect(harness.host.log, isNot(contains('hide 0')));
+
+      // With an IDE window open, chat still hides while the IDE stays up;
+      // closing that last IDE window without a tray icon leaves chat on the
+      // taskbar instead of stranding the app with no windows.
+      final a = (await harness.windows.showFolder('/w/a'))!;
+      harness.host.log.clear();
+      await harness.windows.requestClose(harness.windows.chat);
+      expect(harness.windows.chat.shown, isFalse);
+      expect(harness.host.log, contains('hide 0'));
+
+      harness.host.log.clear();
+      await harness.windows.requestClose(a);
+      expect(harness.quits, 0);
+      expect(harness.windows.chat.shown, isTrue);
+      expect(harness.host.log, contains('minimize 0'));
     });
 
     testWidgets('macOS: the last window closed does not quit', (tester) async {

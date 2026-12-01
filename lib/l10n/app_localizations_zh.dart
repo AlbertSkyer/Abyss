@@ -3097,6 +3097,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stripKeepAll => '全部保留';
 
   @override
+  String get stripAlwaysAccept => '永久接受';
+
+  @override
   String get stripKeep => '保留';
 
   @override
@@ -3965,6 +3968,11 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String openInDefaultAppFailed(String name) {
     return '无法使用默认应用打开“$name”。';
+  }
+
+  @override
+  String revealInFileManagerFailed(String name, String manager) {
+    return '无法在$manager中显示“$name”。';
   }
 
   @override
@@ -5938,6 +5946,13 @@ class AppLocalizationsZh extends AppLocalizations {
       '例如 .git, node_modules, *.log';
 
   @override
+  String get explorerCompactFoldersSetting => '折叠单子文件夹';
+
+  @override
+  String get explorerCompactFoldersSettingDescription =>
+      '以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）';
+
+  @override
   String get gitAutoFetchSetting => 'Git 自动获取';
 
   @override
@@ -5973,7 +5988,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsGeneralKeywords =>
-      'git 提交信息 提示词 规则 署名 窗口 排除 ide claude commit message prompt';
+      'git 提交信息 提示词 规则 署名 窗口 排除 折叠 文件夹 目录 ide claude commit message prompt compact folders';
 
   @override
   String get claudePathSetting => '路径';
@@ -6942,12 +6957,36 @@ class AppLocalizationsZh extends AppLocalizations {
   String get agySigningIn => '等待浏览器完成登录…';
 
   @override
+  String get agyCheckingAccount => '正在检查账号状态…';
+
+  @override
   String agySignedIn(int count) {
     return '已登录：$count 个模型';
   }
 
   @override
+  String agySignedInAs(String account, int count) {
+    return '已登录：$account · $count 个模型';
+  }
+
+  @override
   String get agyNotSignedIn => '未登录';
+
+  @override
+  String get agyQuotaTitle => '套餐用量';
+
+  @override
+  String get agyQuotaHowWeCheck => '我们怎么查询的用量？';
+
+  @override
+  String get agyQuotaHowWeCheckDetail =>
+      'BaoCode 通过运行官方未修改的 Antigravity CLI 命令查询配额。该命令只执行 CLI 内置的本地 /usage 指令，不触发模型推理、不消耗 token；不会读取系统钥匙串或提取 OAuth 令牌，也不调用未公开的内部接口。查询结果会缓存在本地，仅在你点击刷新或打开上下文窗口面板时按需更新，不做后台轮询。';
+
+  @override
+  String get agyQuotaNotChecked => '尚未查询额度，点击刷新获取当前用量。';
+
+  @override
+  String get agyQuotaChecking => '正在获取额度…';
 
   @override
   String agyRemoteInstallTitle(String host) {
@@ -7862,6 +7901,18 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get appearanceSettingsSidebarTimesDescription =>
       '在侧边栏每个智能体的右侧显示它最后一次活动的时间。关闭后只在鼠标悬停时显示。';
+
+  @override
+  String get appearanceSettingsMessageTimes => '显示消息时间';
+
+  @override
+  String get appearanceSettingsMessageTimesDescription =>
+      '在对话中的用户消息和助手回复旁显示发送时间，并在跨天对话中插入日期分隔线。悬停或点击时间可查看完整日期时间。';
+
+  @override
+  String chatDateYearMonthDay(int year, String month, int day) {
+    return '$year年$month月$day日';
+  }
 
   @override
   String get appearanceSettingsMinimapGlass => '液态玻璃不透明度';
@@ -9194,6 +9245,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get mobileDirectAddressNone => '还没有公网地址：电脑上线后再看；在路由器后面的话，需要把端口转发过来。';
 
   @override
+  String get mobilePortmap => '自动端口映射';
+
+  @override
+  String get mobilePortmapDescription =>
+      '通过 UPnP、NAT-PMP 或 PCP 向路由器自动申请端口映射。已在路由器上手动配置静态端口转发时可以关闭。';
+
+  @override
+  String get mobilePublicAddress => '公网地址 / DDNS';
+
+  @override
+  String get mobilePublicAddressDescription =>
+      '可选，填写公网 IP 或动态域名（如 home.example.com 或 203.0.113.7:47100）。省略端口时默认使用直连端口。';
+
+  @override
+  String get mobilePublicAddressInvalid =>
+      '请填写合法的 IPv4、[IPv6] 或域名，端口可选（1–65535）。';
+
+  @override
   String get mobileStatusDirect => '已开启 · 仅直连';
 
   @override
@@ -9485,6 +9554,22 @@ class AppLocalizationsZh extends AppLocalizations {
   String composerPolishFailed(String error) {
     return '提示词增强失败：$error';
   }
+
+  @override
+  String get generalSettingsComposerSendShortcut => '发送消息';
+
+  @override
+  String get generalSettingsComposerSendShortcutDescription =>
+      '选择在聊天输入框中用于发送消息的按键。';
+
+  @override
+  String get generalSettingsComposerSendEnter => 'Enter';
+
+  @override
+  String get generalSettingsComposerSendCtrlEnter => 'Ctrl+Enter';
+
+  @override
+  String get generalSettingsComposerSendCmdEnter => '⌘Enter';
 
   @override
   String get generalSettingsComposerPolish => '提示词增强按钮';
@@ -10651,7 +10736,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sshSettingsConfigHosts => '~/.ssh/config 里的主机';
 
   @override
-  String get sshSettingsConfigHostsDescription => '在这个文件里修改；内核按“自动”。';
+  String get sshSettingsConfigHostsDescription => '连接配置在文件中修改，内核可在此单独指定。';
 
   @override
   String get sshSettingsOpenConfig => '打开文件';
@@ -10784,6 +10869,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get remoteFailCancelled => '已取消登录。';
+
+  @override
+  String get remoteFailSignInRequired => '需要重新验证（如动态验证码或密码）才能继续连接，请点击重试。';
 
   @override
   String get remoteFailHostKey =>
@@ -11921,6 +12009,11 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String gitLogBranchCount(int count) {
+    return '$count 个分支';
+  }
+
+  @override
   String gitLogLinesOf(String file, int start, int end) {
     return '$file：第 $start–$end 行';
   }
@@ -12020,6 +12113,12 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get gitBranchShowOnly => '日志里只看它';
+
+  @override
+  String get gitBranchAddToLog => '加入日志筛选';
+
+  @override
+  String get gitBranchRemoveFromLog => '从日志筛选中移除';
 
   @override
   String get gitBranchDelete => '删除';
@@ -12870,6 +12969,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String ustatCacheDetail(String read, String written) {
     return '读 $read · 写 $written';
   }
+
+  @override
+  String get ustatCacheUnreported => '未回报';
 
   @override
   String get ustatFirstToken => '首字耗时';
@@ -13847,6 +13949,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get generalSettingsRewindKeep => '保留改动';
 
   @override
+  String get generalSettingsAutoKeepChanges => '永久接受文件更改';
+
+  @override
+  String get generalSettingsAutoKeepChangesDescription =>
+      '自动保留智能体的文件更改，不再显示更改列表和保留/撤销确认。修改历史消息时仍可撤回文件。';
+
+  @override
   String get settingsTransferTitle => '迁移到另一台电脑';
 
   @override
@@ -14168,6 +14277,39 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get mobileScreenPermissionGranted => '已授权';
+
+  @override
+  String get mobileScreenVirtualDisplay => '无显示器自动虚拟屏';
+
+  @override
+  String get mobileScreenVirtualDisplayDescription =>
+      '当这台 Windows 电脑未连接物理显示器时自动启用虚拟屏，远程查看结束后自动关闭。';
+
+  @override
+  String get mobileScreenVirtualDisplayInstall => '安装驱动';
+
+  @override
+  String get mobileScreenVirtualDisplayInstalling => '安装中…';
+
+  @override
+  String get mobileScreenVirtualDisplayRepair => '修复服务';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstall => '卸载';
+
+  @override
+  String get mobileScreenVirtualDisplayUninstalling => '卸载中…';
+
+  @override
+  String get mobileScreenVirtualDisplayActive => '运行中';
+
+  @override
+  String get mobileScreenVirtualDisplayStandby => '待机中';
+
+  @override
+  String mobileScreenVirtualDisplayError(String error) {
+    return '虚拟显示器操作失败：$error';
+  }
 
   @override
   String get mobileScreenOpenSettings => '前往系统设置';
@@ -14613,4 +14755,65 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String get generalSettingsSidebarAgentTasksDescription =>
       '在会话下方显示其子代理任务。隐藏不会停止任务，也不会清除历史、未读、折叠状态或审批。';
+
+  @override
+  String get wbSelectEncoding => '选择编码';
+
+  @override
+  String get cmdChangeEncoding => '更改文件编码';
+
+  @override
+  String get encodingSelectAction => '选择操作';
+
+  @override
+  String get encodingReopenWith => '通过编码重新打开';
+
+  @override
+  String get encodingReopenWithDescription => '使用指定编码重新打开当前文件';
+
+  @override
+  String get encodingSaveWith => '通过编码保存';
+
+  @override
+  String get encodingSaveWithDescription => '使用指定编码保存当前文件';
+
+  @override
+  String get encodingSelectToReopen => '选择用于重新打开文件的编码';
+
+  @override
+  String get encodingSelectToSave => '选择用于保存文件的编码';
+
+  @override
+  String get encodingAutoDetect => '自动检测';
+
+  @override
+  String get encodingGuessed => '从内容推测';
+
+  @override
+  String get encodingDirtyReopenTitle => '通过编码重新打开';
+
+  @override
+  String get encodingDirtyReopenMessage => '此文件有未保存的更改。使用其他编码重新打开将放弃这些更改。';
+
+  @override
+  String get encodingDiscardAndReopen => '放弃并重新打开';
+
+  @override
+  String get generalSettingsFileEncoding => '默认文件编码';
+
+  @override
+  String get generalSettingsFileEncodingDescription =>
+      '读写文件时使用的默认字符集编码（files.encoding）。';
+
+  @override
+  String generalSettingsFileEncodingLabel(String encoding) {
+    return '默认文件编码：$encoding';
+  }
+
+  @override
+  String get generalSettingsAutoGuessEncoding => '自动推测文件编码';
+
+  @override
+  String get generalSettingsAutoGuessEncodingDescription =>
+      '打开非 UTF-8 文件时自动推测其字符集编码（如 GBK、Shift JIS、Big5 等）。';
 }

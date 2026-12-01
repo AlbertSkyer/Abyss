@@ -866,7 +866,6 @@ class AgentEngine {
       await _mcpReady?.timeout(const Duration(seconds: 5), onTimeout: () {});
       _emitInit();
       for (final queued in batch) {
-        if (queued.own) continue;
         session.emit({
           ...queued.message,
           'type': 'user',
@@ -874,6 +873,7 @@ class AgentEngine {
           'parent_tool_use_id': null,
           'isReplay': true,
         });
+        if (queued.own) continue;
         session.emit({
           'type': 'command_lifecycle',
           'command_uuid': queued.uuid,

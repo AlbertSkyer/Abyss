@@ -6,6 +6,8 @@ import 'package:meta/meta.dart';
 
 import '../acp/acp_connection.dart';
 import '../acp/acp_process_transport.dart';
+import '../acp/agy_models.dart';
+import '../acp/agy_quota.dart';
 import '../acp/agy_release.dart';
 import '../acp/agy_runtime.dart';
 import '../acp/swarm_watcher.dart';
@@ -121,7 +123,10 @@ class ServerAgyRuntime implements AgyRuntime {
     final merged = <String, String>{
       ...base,
       ...extra,
-      'AGY_CLI_DISABLE_AUTO_UPDATE': '1',
+      // `agy` only honors the literal `'true'` (not `'1'`); without it, its
+      // background auto-updater runs every 15m and flashes a console window on
+      // Windows.
+      'AGY_CLI_DISABLE_AUTO_UPDATE': 'true',
     };
     final linux = isLinux ?? Platform.isLinux;
     if (linux &&
@@ -183,10 +188,8 @@ class ServerAgyRuntime implements AgyRuntime {
         HttpClient.findProxyFromEnvironment(uri, environment: proxyEnv);
   }
 
-  Future<Map<String, String>> runEnvironment() async => buildProcessEnvironment(
-    await _baseEnvironment(),
-    extraEnvironment,
-  );
+  Future<Map<String, String>> runEnvironment() async =>
+      buildProcessEnvironment(await _baseEnvironment(), extraEnvironment);
 
   AgyRelease _agyRelease({Duration? probeTimeout}) {
     if (_releaseOverride case final release?) return release;
@@ -235,11 +238,7 @@ class ServerAgyRuntime implements AgyRuntime {
         cancel: cancel,
       );
     }
-    await managed.installArchive(
-      build,
-      part,
-      prunePrevious: _live.isEmpty,
-    );
+    await managed.installArchive(build, part, prunePrevious: _live.isEmpty);
     dropSpare();
     return build;
   }
@@ -282,10 +281,7 @@ class ServerAgyRuntime implements AgyRuntime {
         includeParentEnvironment: Platform.isWindows,
       );
       _live.add(process);
-      return AcpProcessTransport(
-        process,
-        onExit: (_) => _live.remove(process),
-      );
+      return AcpProcessTransport(process, onExit: (_) => _live.remove(process));
     } on ProcessException catch (error) {
       throw AgyUnavailable(
         'Antigravity could not start',
@@ -350,43 +346,112 @@ class ServerAgyRuntime implements AgyRuntime {
     onNotification: (_, _) {},
   );
 
+  bool _cacheLoaded = false;
+  AgyModelsCache? _cache;
+  AgyQuota? _quotaCache;
+  Future<AgyQuota>? _quotaInFlight;
+
+  static const _quotaMaxAge = Duration(seconds: 60);
+
+  void _ensureCacheLoaded() {
+    if (_cacheLoaded) return;
+    _cacheLoaded = true;
+    _cache = AgyAccountCache(managed.root).readSync();
+    _quotaCache = AgyQuotaCache(managed.root).readSync();
+  }
+
   @override
-  Future<List<AgyModel>> models() async {
+  String? get signedInAccount {
+    _ensureCacheLoaded();
+    return _cache?.account;
+  }
+
+  @override
+  List<AgyModel>? get cachedModels {
+    _ensureCacheLoaded();
+    final models = _cache?.models;
+    return models == null || models.isEmpty ? null : models;
+  }
+
+  @override
+  AgyQuota? get cachedQuota {
+    _ensureCacheLoaded();
+    final quota = _quotaCache;
+    return quota == null || quota.isEmpty ? null : quota;
+  }
+
+  @override
+  Future<AgyQuota> quota({bool refresh = false}) async {
+    _ensureCacheLoaded();
+    if (!refresh) {
+      final cached = _quotaCache;
+      if (cached != null &&
+          cached.isNotEmpty &&
+          DateTime.now().difference(cached.fetchedAt) < _quotaMaxAge) {
+        return cached;
+      }
+    }
+    return _quotaInFlight ??= _fetchQuota().whenComplete(
+      () => _quotaInFlight = null,
+    );
+  }
+
+  Future<AgyQuota> _fetchQuota() async {
     final env = await runEnvironment();
     final executable = await resolveExecutable(env);
-    final ProcessResult result;
     try {
-      result = await Process.run(
-        executable,
-        const ['models'],
+      final fetched = await runAgyQuota(
+        executable: executable,
         environment: env,
-        includeParentEnvironment: Platform.isWindows,
-        stdoutEncoding: const Utf8Codec(allowMalformed: true),
-        stderrEncoding: const Utf8Codec(allowMalformed: true),
-      ).timeout(_wait);
-    } on TimeoutException {
-      throw const AgyUnavailable('Antigravity did not list its models');
-    } on ProcessException catch (error) {
-      throw AgyUnavailable(
-        'Antigravity could not start',
-        detail: error.message,
+        geminiDir: home,
+        timeout: _wait,
       );
+      _cacheLoaded = true;
+      _quotaCache = fetched;
+      await AgyQuotaCache(managed.root).write(fetched);
+      return fetched;
+    } on AgyUnavailable catch (error) {
+      if (error.signIn) {
+        _cacheLoaded = true;
+        _quotaCache = null;
+        await AgyQuotaCache(managed.root).clear();
+      }
+      rethrow;
     }
-    final output = '${result.stdout}';
-    final parsed = parseAgyModels(output);
-    if (parsed.isNotEmpty) return parsed;
-    final said = '$output\n${result.stderr}'.trim();
-    if (RegExp(
-      r'log ?in|sign ?in|logged',
-      caseSensitive: false,
-    ).hasMatch(said)) {
-      throw AgyUnavailable(
-        'Sign in to Antigravity',
-        signIn: true,
-        detail: said,
+  }
+
+  @override
+  Future<List<AgyModel>> models({bool refresh = false}) async {
+    _ensureCacheLoaded();
+    if (!refresh) {
+      final cached = _cache?.models;
+      if (cached != null && cached.isNotEmpty) return cached;
+    }
+    final env = await runEnvironment();
+    final executable = await resolveExecutable(env);
+    try {
+      final result = await runAgyModels(
+        executable: executable,
+        environment: env,
+        geminiDir: home,
+        timeout: _wait,
       );
+      final updated = AgyModelsCache(
+        models: result.models,
+        account: result.account,
+      );
+      _cacheLoaded = true;
+      _cache = updated;
+      await AgyAccountCache(managed.root).write(updated);
+      return result.models;
+    } on AgyUnavailable catch (error) {
+      if (error.signIn) {
+        _cacheLoaded = true;
+        _cache = null;
+        await AgyAccountCache(managed.root).clear();
+      }
+      rethrow;
     }
-    throw AgyUnavailable('Antigravity listed no models', detail: said);
   }
 
   Future<T> _session<T>(
@@ -425,6 +490,11 @@ class ServerAgyRuntime implements AgyRuntime {
   Future<void> signOut() => _session((connection) async {
     try {
       await connection.request('logout', {}).timeout(_wait);
+      _cacheLoaded = true;
+      _cache = null;
+      _quotaCache = null;
+      await AgyAccountCache(managed.root).clear();
+      await AgyQuotaCache(managed.root).clear();
     } on AcpError catch (error) {
       throw AgyUnavailable(
         'Signing out of Antigravity did not finish',
@@ -477,7 +547,9 @@ class ServerAgy {
     handlers[RemoteProtocol.agyLatestVersion] = (params, _) =>
         _runtimeFor(paramsOf(params)).latestVersion();
     handlers[RemoteProtocol.agyModels] = (params, _) async => [
-      for (final model in await _runtimeFor(paramsOf(params)).models())
+      for (final model in await _runtimeFor(
+        paramsOf(params),
+      ).models(refresh: true))
         model.toJson(),
     ];
     handlers[RemoteProtocol.agyInstall] = (params, _) =>
@@ -744,7 +816,9 @@ class ServerAgy {
         }
         process = started;
         _signInProcess = started;
-        unawaited(started.stdin.done.then<void>((_) {}, onError: (Object _) {}));
+        unawaited(
+          started.stdin.done.then<void>((_) {}, onError: (Object _) {}),
+        );
 
         final recentLines = <String>[];
         void handleLine(String line) {

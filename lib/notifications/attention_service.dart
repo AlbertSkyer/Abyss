@@ -75,6 +75,8 @@ class AttentionService {
   Timer? _trayRetry;
   int _trayRevision = 0;
   bool _trayUnconfirmed = false;
+  bool _trayShown = false;
+  int _traySeq = 0;
   static const _trayRetryDelays = [
     Duration(milliseconds: 250),
     Duration(seconds: 1),
@@ -186,7 +188,13 @@ class AttentionService {
 
   void _updateTray(List<AgentThread> waiting, int running) {
     if (!settings().tray) {
-      if (_tray != null) _sendTray(null);
+      _traySeq++;
+      if (_trayShown || _tray != null) {
+        _sendTray(null);
+      } else {
+        _tray = null;
+      }
+      _trayShown = false;
       return;
     }
     final l10n = this.l10n();
@@ -211,9 +219,18 @@ class AttentionService {
 
   void _sendTray(TrayState? tray) {
     _tray = tray;
+    _trayShown = tray != null;
     final confirm = confirmTray;
     if (confirm == null) {
-      unawaited(host.setTray(tray));
+      final seq = ++_traySeq;
+      unawaited(
+        host.setTray(tray).then((delivered) {
+          if (!delivered && seq == _traySeq) {
+            _trayShown = false;
+            _tray = null;
+          }
+        }),
+      );
       return;
     }
     final revision = ++_trayRevision;

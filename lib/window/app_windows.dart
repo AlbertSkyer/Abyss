@@ -18,6 +18,7 @@ import '../ide/ide_quick_input.dart';
 import '../ide/ide_workspace.dart';
 import '../l10n/l10n.dart';
 import '../platform/app_edition.dart';
+import '../platform/event_log.dart';
 import '../platform/local_paths.dart'
     if (dart.library.io) '../platform/local_paths_io.dart'
     as local;
@@ -651,10 +652,12 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   final Future<String?> Function(String path) _takeFile;
   final Future<bool> Function(String path) _exists;
   final bool Function() _hasTray;
-
   /// Refreshes the native tray registration before hiding the main window.
   final Future<bool> Function()? ensureTray;
   final Future<AppExitResponse> Function()? _quitOverride;
+
+  Future<bool> _ensureTray() =>
+      ensureTray?.call() ?? Future.value(_hasTray());
 
   /// Whether a file panel's owner is still there (a test's answer, else the
   /// workspace's threads).
@@ -1284,7 +1287,13 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
     final folders = <CodeTarget>[], files = <CodeTarget>[];
     for (final path in args.paths) {
       final target = await _located(path);
-      (await _isDirectory(target.path) ? folders : files).add(target);
+      if (await _isDirectory(target.path)) {
+        folders.add(target);
+      } else {
+        files.add(
+          RemoteLocation.isRemote(target.path) ? target : target.asLocal(),
+        );
+      }
     }
     await _openCode(args, folders, files);
   }
@@ -1557,7 +1566,7 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       }
       await openFiles([
         for (final file in files)
-          if (!file.directory) CodeTarget(file.path),
+          if (!file.directory) CodeTarget(file.path, local: true),
       ], from: window != null && window.isIde ? window : null);
     }());
     return true;
@@ -1686,10 +1695,15 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
   }
 
   Future<void> _hideChat() async {
-    if (ensureTray case final check? when _hasTray()) {
-      if (!await check() && _hasTray()) {
+    final hasOtherShown = _mru.any((w) => !w.isChat && w.shown);
+    var trayChecked = false;
+    if (!hasOtherShown && _quitsWithLastWindow && _hasTray()) {
+      trayChecked = true;
+      if (!await _ensureTray()) {
+        // Hidden only with a tray icon up to bring it back (#1107).
+        appEvent('tray', 'close without tray icon: minimizing');
         await host.leaveFullScreen(chat.viewId);
-        await WindowControls.windowCommand('minimize', viewId: chat.viewId);
+        await host.minimize(chat.viewId);
         return;
       }
     }
@@ -1706,14 +1720,25 @@ class AppWindows extends ChangeNotifier implements WindowHostEvents {
       WindowControls.activeViewId = front.viewId;
       if (!front.isChat) unawaited(host.focus(front.viewId));
     }
-    await _quitIfNoneShows();
+    await _quitIfNoneShows(trayChecked: trayChecked);
   }
 
   /// On Windows, the app goes with its last window, unless the tray keeps
   /// it; quitting cancelled, the chat's window shows again.
-  Future<void> _quitIfNoneShows() async {
-    if (!_quitsWithLastWindow || _hasTray()) return;
+  Future<void> _quitIfNoneShows({bool trayChecked = false}) async {
+    if (!_quitsWithLastWindow) return;
     if (_mru.any((w) => w.shown)) return;
+    if (_hasTray()) {
+      if (trayChecked || await _ensureTray()) return;
+      // The tray icon is not up: leave the chat window on the taskbar
+      // instead of hiding the app with no way back (#1107).
+      appEvent('tray', 'last window closed without tray icon: minimizing chat');
+      chat._shown = true;
+      _changed();
+      await host.minimize(chat.viewId);
+      _save();
+      return;
+    }
     if (await _quit() == AppExitResponse.cancel) showChat();
   }
 

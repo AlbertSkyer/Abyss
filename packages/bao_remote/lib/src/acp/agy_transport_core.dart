@@ -503,7 +503,10 @@ class AgyTransportCore {
         ).hasMatch(id)) {
       throw const ClaudeUnavailable('The protected conversation ID is invalid');
     }
-    final file = AgentPaths.from(environment).sessionFile(options.cwd, id);
+    final paths = AgentPaths.from(environment);
+    final file =
+        (options.resume != null ? paths.findSession(id) : null) ??
+        paths.sessionFile(options.cwd, id);
     final resumedStore = options.resume != null && File(file).existsSync();
     final store = resumedStore
         ? await SessionStore.resumeAsync(
@@ -1649,7 +1652,7 @@ class AgyTransportCore {
 
   static String? _decodeFileUri(String rawUri) {
     try {
-      return Uri.parse(rawUri).toFilePath();
+      return normalizeAcpPath(Uri.parse(rawUri).toFilePath());
     } on Object {
       return null;
     }
@@ -3450,7 +3453,10 @@ class AgyTransportCore {
         call.acp.diff?.path ??
         call.acp.path;
     if (raw == null || raw.isEmpty) return null;
-    return p.normalize(p.isAbsolute(raw) ? raw : p.join(options.cwd, raw));
+    final cleaned = normalizeAcpPath(raw);
+    return p.normalize(
+      p.isAbsolute(cleaned) ? cleaned : p.join(options.cwd, cleaned),
+    );
   }
 
   /// Relative path of [normalizedPath] inside the active session's brain
@@ -3738,6 +3744,7 @@ class AgyTransportCore {
               'type': 'system',
               'subtype': 'session_title_changed',
               'title': title,
+              'automatic': true,
             });
           }
         }

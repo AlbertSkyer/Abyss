@@ -19,5 +19,6 @@ target_compile_definitions(${APP_BROWSER_HOST_TARGET} PRIVATE
 target_include_directories(${APP_BROWSER_HOST_TARGET} PRIVATE
   "${CMAKE_CURRENT_BINARY_DIR}")
 # advapi32: the endpoint file's owner and DACL (abyss_endpoint_allowed).
+# shell32, ole32: SHGetKnownFolderPath(FOLDERID_LocalAppData) and CoTaskMemFree.
 target_link_libraries(${APP_BROWSER_HOST_TARGET} PRIVATE
-  "ws2_32.lib" "advapi32.lib")
+  "ws2_32.lib" "advapi32.lib" "shell32.lib" "ole32.lib")

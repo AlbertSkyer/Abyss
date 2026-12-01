@@ -6,9 +6,12 @@ import 'package:bao_editor/textmate/textmate_syntax.dart' show TextMateSyntax;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 
 import '../base/mouse_navigation.dart';
 import '../ide/ide_menu.dart';
+import '../ide/ide_notifications.dart';
+import '../platform/native_path.dart';
 import '../kernel/claude_code/claude_code_translator.dart'
     show ClaudeTranslator;
 import '../kernel/kernel_types.dart';
@@ -1034,6 +1037,7 @@ class _ChatScreenState extends State<ChatScreen>
       root: _session.root ?? '.',
       paths: _session.paths,
       onKeep: _session.keepAllChanges,
+      onKeepPermanently: _session.keepAllChangesPermanently,
       onUndo: _session.undoAllChanges,
       onKeepFiles: _session.keepChanges,
       onUndoFiles: _session.undoChanges,
@@ -1209,11 +1213,15 @@ class _ChatScreenState extends State<ChatScreen>
   void _openFile(FileOpenRequest request) {
     final links = widget.fileLinks;
     if (links == null) return;
-    var opened = request;
-    if (request.diff && request.change == null) {
+    final paths = request.local ? p.context : (links.paths ?? _session.paths);
+    final native = nativePath(request.path, paths);
+    var opened = native == request.path
+        ? request
+        : request.copyWith(path: paths.normalize(native));
+    if (opened.diff && opened.change == null) {
       for (final change in _session.fileChanges) {
-        if (change.path == request.path) {
-          opened = request.copyWith(
+        if (change.path == opened.path) {
+          opened = opened.copyWith(
             change: change,
             original: _session.originalOf(change),
           );
@@ -1238,7 +1246,10 @@ class _ChatScreenState extends State<ChatScreen>
       null => true,
     };
     final deleted = change.kind == FileChangeKind.deleted;
-    final extension = _session.paths.extension(path).toLowerCase();
+    final paths = _session.paths;
+    final displayPath = normalizeLocalShellPath(path, paths: paths);
+    final notifications = IdeNotificationsScope.maybeOf(context);
+    final extension = paths.extension(displayPath).toLowerCase();
     final editors = [
       for (final editor in Editor.availableEditors)
         if (!editor.builtIn &&
@@ -1246,23 +1257,39 @@ class _ChatScreenState extends State<ChatScreen>
             editor != Editor.terminal)
           editor,
     ];
+    Future<void> openDefault() async {
+      if (await openExternal(displayPath)) return;
+      notifications?.notify(
+        IdeSeverity.error,
+        l10n.openInDefaultAppFailed(paths.basename(displayPath)),
+      );
+    }
+
+    Future<void> reveal() async {
+      if (await WindowControls.revealInFileManager(displayPath)) return;
+      notifications?.notify(
+        IdeSeverity.error,
+        l10n.revealFailed(paths.basename(displayPath)),
+      );
+    }
+
     return [
       [
         if (widget.fileLinks != null && !deleted)
           IdeMenuAction(
             l10n.scmOpenFile,
-            onSelected: () => _openFile(FileOpenRequest(path)),
+            onSelected: () => _openFile(FileOpenRequest(displayPath)),
           ),
         if (local && !deleted && !kIsWeb) ...[
           if (extension == '.html' || extension == '.htm')
             IdeMenuAction(
               l10n.fileLinkOpenInBrowser,
-              onSelected: () => unawaited(openExternal(path)),
+              onSelected: () => unawaited(openDefault()),
             ),
           if (WindowControls.canOpenInDefaultApp)
             IdeMenuAction(
               l10n.openInDefaultApp,
-              onSelected: () => unawaited(openExternal(path)),
+              onSelected: () => unawaited(openDefault()),
             ),
           IdeMenuAction(
             l10n.changeOpenWith,
@@ -1270,7 +1297,8 @@ class _ChatScreenState extends State<ChatScreen>
               for (final editor in editors)
                 IdeMenuAction(
                   editor.localizedPlatformLabel(l10n),
-                  onSelected: () => unawaited(openInEditor(editor, path)),
+                  onSelected: () =>
+                      unawaited(openInEditor(editor, displayPath)),
                 ),
             ],
           ),
@@ -1280,13 +1308,12 @@ class _ChatScreenState extends State<ChatScreen>
         IdeMenuAction(
           l10n.tabCopyPath,
           onSelected: () =>
-              unawaited(Clipboard.setData(ClipboardData(text: path))),
+              unawaited(Clipboard.setData(ClipboardData(text: displayPath))),
         ),
         if (local && !deleted && WindowControls.canRevealInFileManager)
           IdeMenuAction(
             l10n.revealInFileManager,
-            onSelected: () =>
-                unawaited(WindowControls.revealInFileManager(path)),
+            onSelected: () => unawaited(reveal()),
           ),
       ],
     ];
@@ -1942,6 +1969,8 @@ class _ChatScreenState extends State<ChatScreen>
               usage: usage,
               stats: _session.stats,
               onClose: _toggleContextPanel,
+              onRefreshUsage: () =>
+                  unawaited(_session.refreshUsage(force: true)),
             ),
             _ => null,
           },

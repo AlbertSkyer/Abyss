@@ -774,6 +774,7 @@ class AgentSidePanelView extends StatelessWidget {
                 watch: watchDirectory,
               ),
               root: explorer.root,
+              roots: roots,
               titleBorder: _titleBorder,
               background: AppColors.code,
               titleActions: [
