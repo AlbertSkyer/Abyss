@@ -274,8 +274,9 @@ class _Refused extends UpstreamException {
 /// to a provider's main model and no general proxy capability leaves the host.
 Future<WorkerProxyGrant?> grantTeamWorkerModel(
   String providerId,
-  String modelId,
-) async {
+  String modelId, {
+  bool allowTools = false,
+}) async {
   final provider = ModelProviders.current.provider(providerId);
   final exact = provider?.model(modelId);
   if (provider == null ||
@@ -290,7 +291,7 @@ Future<WorkerProxyGrant?> grantTeamWorkerModel(
       !ModelProviders.current.hasSubagentModel(modelRef(providerId, modelId))) {
     return null;
   }
-  return _proxy.workerEndpoint(providerId, modelId);
+  return _proxy.workerEndpoint(providerId, modelId, allowTools: allowTools);
 }
 
 Future<Map<String, String>> providerLaunchEnvironment(

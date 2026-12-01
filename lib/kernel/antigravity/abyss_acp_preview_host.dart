@@ -1,17 +1,35 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 
 import 'package:bao_remote/acp.dart' as acp;
 import 'package:path/path.dart' as p;
 
 import '../../platform/app_edition.dart';
+import '../../platform/data_dir.dart';
 import '../../remote/remote_location.dart';
+import '../../settings/abyss_workbench_settings.dart';
+import '../claude_code/abyss_preview_team_worker.dart';
+import '../claude_code/abyss_team_dispatch.dart';
+import '../claude_code/agent_task_ledger.dart';
 import '../claude_code/claude_code_transport.dart';
+import '../claude_code/local_claude_io.dart';
 import 'abyss_acp_preview_settings.dart';
 import 'abyss_agy_ownership.dart';
 import 'abyss_agy_preview_runtime.dart';
+import 'abyss_team_mcp.dart';
 import 'agy_transport_io.dart';
 
-/// The desktop-only ACP route, independent of the Abyss team host.
+/// Host-side persistent team context wired into practical-mode ACP preview.
+typedef AbyssAcpPreviewTeamContext = ({
+  AgentTaskLedger ledger,
+  List<String> Function() models,
+  AbyssTeamApprove approve,
+  void Function() tasksChanged,
+  AbyssTeamExecute? execute,
+});
+
+/// The desktop-only ACP route, with optional practical-mode Abyss team MCP.
 final class AbyssAcpPreviewHost {
   AbyssAcpPreviewHost(this._runtime, {required this.isEnabled});
 
@@ -19,6 +37,8 @@ final class AbyssAcpPreviewHost {
     () => AbyssAgyPreviewRuntime.instance,
     isEnabled: () => AbyssAcpPreviewSettings.enabled,
   );
+
+  static const _teamServerName = 'abyss_team';
 
   final AbyssAgyPreviewRuntime Function() _runtime;
   final bool Function() isEnabled;
@@ -42,7 +62,10 @@ final class AbyssAcpPreviewHost {
     }
   }
 
-  Future<ClaudeCodeTransport> start(ClaudeLaunch launch) async {
+  Future<ClaudeCodeTransport> start(
+    ClaudeLaunch launch, {
+    AbyssAcpPreviewTeamContext? team,
+  }) async {
     final model = launch.model;
     if (!AppEdition.isAbyss ||
         !enabled ||
@@ -62,12 +85,30 @@ final class AbyssAcpPreviewHost {
     _ensureAvailable();
     _leased = true;
     final runtime = _runtime();
+    acp.McpEndpoint? endpoint;
+    AbyssTeamMcp? mcp;
+    var mcpConfigWritten = false;
     try {
       final version = await runtime.version();
       if (version == null || !offers(model)) {
         throw const ClaudeUnavailable(
           'Sign in and select an available Antigravity model',
         );
+      }
+      if (team != null) {
+        endpoint = await acp.McpHttpServer.startPredeclared((message) async {
+          final active = mcp;
+          if (active == null) {
+            return {
+              'jsonrpc': '2.0',
+              'id': message['id'],
+              'error': {'code': -32000, 'message': 'Team dispatch is unavailable'},
+            };
+          }
+          return active.handle(message);
+        });
+        await _writeTeamMcpConfig(runtime, endpoint.url);
+        mcpConfigWritten = true;
       }
       final core = await AgyTransport.start(
         launch,
@@ -84,9 +125,53 @@ final class AbyssAcpPreviewHost {
           p.join(runtime.profile.root, '..', 'preview-primary.json'),
         ),
       );
-      return _PreviewTransport(core, () => _drain(runtime));
+      if (team != null) {
+        final session = core.hostSessionId;
+        team.ledger.reconcileInterrupted(session);
+        await team.ledger.flush();
+        final workersDir = Directory(
+          p.join(runtime.profile.root, '..', 'team-workers'),
+        );
+        final execute =
+            team.execute ??
+            (AbyssTeamWork work, Future<void> cancelled) async {
+              final cli = await LocalClaude.locate();
+              return AbyssPreviewTeamWorker(
+                root: workersDir,
+                executable: cli.executable,
+                permissionMode: launch.permissionMode ?? 'acceptEdits',
+              ).execute(work, cancelled);
+            };
+        mcp = AbyssTeamMcp(
+          AbyssTeamDispatch(
+            session: session,
+            project: launch.cwd,
+            ledger: team.ledger,
+            models: team.models,
+            approve: team.approve,
+            execute: execute,
+            changed: team.tasksChanged,
+            limit: AbyssWorkbenchSettings.autoDispatchConcurrency,
+          ),
+        );
+      }
+      return _PreviewTransport(
+        core,
+        () => _drain(
+          runtime,
+          mcp: mcp,
+          endpoint: endpoint,
+          clearMcpConfig: mcpConfigWritten,
+        ),
+        mcp: mcp,
+      );
     } on Object {
-      await _drain(runtime);
+      await _drain(
+        runtime,
+        mcp: mcp,
+        endpoint: endpoint,
+        clearMcpConfig: mcpConfigWritten,
+      );
       rethrow;
     }
   }
@@ -106,8 +191,30 @@ final class AbyssAcpPreviewHost {
     }
   }
 
-  Future<void> _drain(AbyssAgyPreviewRuntime runtime) {
-    final stopping = runtime.stopAll().then<void>(
+  Future<void> _drain(
+    AbyssAgyPreviewRuntime runtime, {
+    AbyssTeamMcp? mcp,
+    acp.McpEndpoint? endpoint,
+    bool clearMcpConfig = false,
+  }) {
+    final stopping = () async {
+      mcp?.close();
+      try {
+        await Future.wait<void>([
+          runtime.stopAll(),
+          if (mcp != null)
+            mcp.team.drained.timeout(
+              const Duration(seconds: 15),
+              onTimeout: () {},
+            ),
+        ]);
+      } finally {
+        if (clearMcpConfig) {
+          await _removeTeamMcpConfig(runtime);
+        }
+        await endpoint?.close();
+      }
+    }().then<void>(
       (_) {
         _leased = false;
       },
@@ -117,10 +224,76 @@ final class AbyssAcpPreviewHost {
     );
     return _pendingDrain = stopping;
   }
+
+  static String _mcpConfigPath(AbyssAgyPreviewRuntime runtime) =>
+      p.join(runtime.profile.geminiDirectory, 'config', 'mcp_config.json');
+
+  static Future<void> _writeTeamMcpConfig(
+    AbyssAgyPreviewRuntime runtime,
+    Uri url,
+  ) async {
+    final path = _mcpConfigPath(runtime);
+    await Directory(p.dirname(path)).create(recursive: true);
+    final root = await _readMcpConfig(path);
+    final servers = _serversOf(root);
+    servers[_teamServerName] = {
+      'disabled': false,
+      'serverUrl': url.toString(),
+    };
+    root['mcpServers'] = servers;
+    await writeFileAtomically(
+      File(path),
+      const JsonEncoder.withIndent('  ').convert(root),
+    );
+  }
+
+  static Future<void> _removeTeamMcpConfig(
+    AbyssAgyPreviewRuntime runtime,
+  ) async {
+    final path = _mcpConfigPath(runtime);
+    try {
+      final file = File(path);
+      if (!await file.exists()) return;
+      final root = await _readMcpConfig(path);
+      final servers = _serversOf(root);
+      if (servers.remove(_teamServerName) == null) return;
+      root['mcpServers'] = servers;
+      await writeFileAtomically(
+        file,
+        const JsonEncoder.withIndent('  ').convert(root),
+      );
+    } on Object {
+      // Best-effort cleanup of the preview-local MCP config.
+    }
+  }
+
+  static Future<Map<String, Object?>> _readMcpConfig(String path) async {
+    try {
+      final file = File(path);
+      if (!await file.exists()) return <String, Object?>{};
+      final text = (await file.readAsString()).trim();
+      if (text.isEmpty) return <String, Object?>{};
+      final decoded = jsonDecode(text);
+      if (decoded is Map) return decoded.cast<String, Object?>();
+    } on Object {
+      // Fall back to a fresh config object if the file was empty or malformed.
+    }
+    return <String, Object?>{};
+  }
+
+  static Map<String, Object?> _serversOf(Map<String, Object?> root) {
+    final raw = root['mcpServers'];
+    if (raw is Map) return Map<String, Object?>.of(raw.cast<String, Object?>());
+    return <String, Object?>{};
+  }
 }
 
-final class _PreviewTransport implements ClaudeCodeTransport {
-  _PreviewTransport(this._core, this._drain) {
+final class _PreviewTransport
+    implements
+        ClaudeCodeTransport,
+        StopsHostedTeamWorkers,
+        TracksHostedTeamWorkers {
+  _PreviewTransport(this._core, this._drain, {required this.mcp}) {
     _core.exited
         .then<void>(
           (_) => close(),
@@ -132,20 +305,46 @@ final class _PreviewTransport implements ClaudeCodeTransport {
   }
 
   final ClaudeCodeTransport _core;
+  final AbyssTeamMcp? mcp;
   final Future<void> Function() _drain;
   final _exited = Completer<void>();
   bool _closed = false;
 
   @override
-  Stream<Map<String, Object?>> get messages => _core.messages;
+  Stream<Map<String, Object?>> get messages => _core.messages.map((message) {
+    if (message['type'] == 'result') {
+      mcp?.endTurn();
+    }
+    return message;
+  });
 
   @override
-  void write(Map<String, Object?> message) => _core.write(message);
+  void write(Map<String, Object?> message) {
+    if (message['type'] == 'user') {
+      final id = message['uuid'];
+      if (id is String && id.isNotEmpty) {
+        mcp?.beginTurn(id);
+      }
+    } else if (message case {
+      'type': 'control_request',
+      'request': {'subtype': 'interrupt'},
+    }) {
+      mcp?.endTurn();
+    }
+    _core.write(message);
+  }
+
+  @override
+  bool stopWorker(String taskId) => mcp?.team.stop(taskId) ?? false;
+
+  @override
+  bool get hasActiveWorkers => mcp?.team.hasActiveWorkers ?? false;
 
   @override
   void close() {
     if (_closed) return;
     _closed = true;
+    mcp?.close();
     try {
       _core.close();
     } finally {

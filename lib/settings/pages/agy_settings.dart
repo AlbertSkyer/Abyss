@@ -527,28 +527,30 @@ class _AbyssAcpPreviewGroupState extends State<AbyssAcpPreviewGroup> {
 
   static const _boundaryZh =
       'Google 官方 Antigravity CLI 的独立预览：由 Abyss 安装到预览自己的目录，'
-      '只用官方浏览器登录。提示词只是行为引导，不是沙箱、执行前拦截或审批；'
-      'Antigravity 的原生工具和派工可能不经过 Abyss 批准，也不使用 Abyss 团队、'
-      '任务账本、成员凭据或模型池。支持文字和图片。';
+      '只用官方浏览器登录。提示词只是行为引导，不是沙箱或执行前强制拦截；'
+      'Antigravity 的原生工具和派工可能不经过 Abyss 审批。支持通过预览目录 MCP '
+      '接入 Abyss 常驻子代理团队与任务账本（需逐次审批）。支持文字和图片。';
   static const _boundaryEn =
       "A standalone preview of Google's own Antigravity CLI: Abyss installs "
       "it into the preview's own folder and signs in only through Google's "
-      'browser. The prompt is guidance, not a sandbox, a pre-execution gate '
-      'or an approval; Antigravity\'s native tools and delegation may run '
-      'without Abyss approval, and never use Abyss teams, task ledgers, '
-      'member credentials or the model pool. Supports text and images.';
+      'browser. The prompt is guidance, not a sandbox or a hard pre-execution '
+      "gate; Antigravity's native tools and delegation may run without Abyss "
+      'approval. Supports Abyss persistent subagent teams and task ledgers '
+      'via the preview-local MCP (approved per dispatch). Supports text and '
+      'images.';
   static const _detailZh =
       '这是独立的官方预览。请确认：\n\n'
       '• 提示词不是安全边界：Antigravity 的原生工具和派工可能不经过 Abyss 审批。\n'
-      '• 不使用 Abyss 团队、任务账本、成员凭据、API 密钥或模型池。\n'
+      '• 支持通过预览目录 MCP 委派 Abyss 常驻子代理团队（每次派工需经 Abyss 审批，使用子代理模型池）。\n'
       '• 同一 Windows 账户下的 agy 仍可能访问该账户可访问的资源；独立目录不是操作系统沙箱。\n'
       '• 支持文字和图片，不发送其他附件或工作区文件引用。';
   static const _detailEn =
       'This is the standalone official preview. Please confirm:\n\n'
       '• The prompt is not a security boundary: Antigravity\'s native tools '
       'and delegation may run without Abyss approval.\n'
-      '• It never uses Abyss teams, task ledgers, member credentials, API '
-      'keys or the model pool.\n'
+      '• Supports delegating to Abyss persistent subagent teams via the '
+      'preview-local MCP (each dispatch requires Abyss approval and uses the '
+      'subagent model pool).\n'
       '• Under the same Windows account, agy may still reach whatever that '
       'account can reach; a separate folder is not an operating-system '
       'sandbox.\n'
@@ -597,10 +599,10 @@ class _AbyssAcpPreviewGroupState extends State<AbyssAcpPreviewGroup> {
           label: _previewText(context, '独立预览', 'Standalone preview'),
           description: _previewText(
             context,
-            '仅 Windows x64。提示词是行为引导，不是沙箱或执行前审批；'
-                '不使用 Abyss 团队。',
-            'Windows x64 only. The prompt is guidance, not a sandbox or a '
-                'pre-execution approval; no Abyss teams are used.',
+            '仅 Windows x64。提示词是行为引导，不是沙箱；'
+                '支持通过预览目录 MCP 接入 Abyss 常驻团队。',
+            'Windows x64 only. The prompt is guidance, not a sandbox; '
+                'supports Abyss persistent teams via the preview-local MCP.',
           ),
           below: [
             Text(

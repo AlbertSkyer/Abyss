@@ -34,6 +34,11 @@ abstract interface class StopsHostedTeamWorkers {
   bool stopWorker(String taskId);
 }
 
+/// Optional status interface for transports with host-owned background workers.
+abstract interface class TracksHostedTeamWorkers {
+  bool get hasActiveWorkers;
+}
+
 /// The message a transport ends with: the process is gone.
 abstract final class ClaudeExit {
   static const type = 'transport_exit';

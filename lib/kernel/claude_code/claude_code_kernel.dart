@@ -219,9 +219,7 @@ class ClaudeCodeKernel
         _context.resume != null &&
         settings[ClaudeCore.sessionKey] ==
             AbyssAcpPreviewSettings.executionCore;
-    _ledgerReady = _lockedToAcpPreview
-        ? Future.value()
-        : _loadTaskLedger(taskLedger);
+    _ledgerReady = _loadTaskLedger(taskLedger);
     _lockedToAcp =
         AppEdition.isAbyss &&
         _context.resume != null &&
@@ -1057,7 +1055,18 @@ class ClaudeCodeKernel
               },
             );
       final transport = preview != null
-          ? await preview.start(launch)
+          ? await preview.start(
+              launch,
+              team: !_context.chatOnly && _taskLedger != null
+                  ? (
+                      ledger: _taskLedger!,
+                      models: _previewTeamWorkerModels,
+                      approve: _askGuardedAcp,
+                      tasksChanged: _onPreviewTeamTasksChanged,
+                      execute: null,
+                    )
+                  : null,
+            )
           : guarded == null
           ? await _start(launch)
           : await guarded(
@@ -1379,9 +1388,37 @@ class ClaudeCodeKernel
   ///
   /// Not with jobs scheduled (CronCreate, ScheduleWakeup): they live in the
   /// process, and would not come (#994).
+  bool get _hasActiveHostedWorkers => switch (_transport) {
+    final TracksHostedTeamWorkers workers => workers.hasActiveWorkers,
+    _ => false,
+  };
+
+  List<String> _previewTeamWorkerModels() => [
+    for (final entry in _providers.subagentPoolEntries)
+      if ((entry.provider, entry.model) case (final provider?, final model?)
+          when provider.enabled &&
+              provider.connected &&
+              model.enabled &&
+              !model.missing &&
+              !model.kind.generatesImages &&
+              provider.protocolOf(model) != ProviderProtocol.agy &&
+              provider.protocolOf(model) != ProviderProtocol.antigravity)
+        entry.ref,
+  ];
+
+  void _onPreviewTeamTasksChanged() {
+    _loadAgentTasks();
+    if (_usingAcpPreview &&
+        _releaseWanted &&
+        !_busy &&
+        !_hasActiveHostedWorkers) {
+      release();
+    }
+  }
+
   @override
   void release() {
-    if (_busy || _scheduled.pending) {
+    if (_busy || _scheduled.pending || _hasActiveHostedWorkers) {
       _releaseWanted = true;
       return;
     }
@@ -2321,13 +2358,25 @@ class ClaudeCodeKernel
     Future<void> cancelled,
   ) {
     const deny = ApprovalAnswer(ApprovalDecision.deny);
-    if (!_usingGuardedAcp ||
+    if ((!_usingGuardedAcp && !_usingAcpPreview) ||
         _disposed ||
         _turn == null ||
         request.id != key ||
         !key.startsWith('abyss-dispatch:') ||
         _guardedAcpApprovals.containsKey(key)) {
       return Future.value(deny);
+    }
+    if (_usingAcpPreview &&
+        !_usingGuardedAcp &&
+        AbyssWorkbenchSettings.automatic()) {
+      final selected = request.model.isNotEmpty
+          ? request.model
+          : (request.models.isNotEmpty ? request.models.first : '');
+      if (selected.isNotEmpty) {
+        return Future.value(
+          ApprovalAnswer(ApprovalDecision.allowOnce, model: selected),
+        );
+      }
     }
     final pending = Completer<ApprovalAnswer>();
     _guardedAcpApprovals[key] = pending;
@@ -3071,10 +3120,7 @@ class ClaudeCodeKernel
   @override
   List<KernelAgentMember> get agentMembers {
     final id = _sessionId;
-    if (standaloneAcp ||
-        id == null ||
-        _taskLedger == null ||
-        _context.chatOnly) {
+    if (id == null || _taskLedger == null || _context.chatOnly) {
       return const [];
     }
     final tasks = _taskLedger!.tasksFor(id);
@@ -3105,10 +3151,7 @@ class ClaudeCodeKernel
     bool? enabled,
     bool? archived,
   }) {
-    if (standaloneAcp ||
-        _context.chatOnly ||
-        _sessionId == null ||
-        _taskLedger == null) {
+    if (_context.chatOnly || _sessionId == null || _taskLedger == null) {
       return;
     }
     _taskLedger!.updateMember(
@@ -3128,7 +3171,6 @@ class ClaudeCodeKernel
     await _ledgerReady;
     final ledger = _taskLedger;
     if (_disposed ||
-        standaloneAcp ||
         _context.chatOnly ||
         session == null ||
         session != _sessionId ||

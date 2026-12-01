@@ -445,6 +445,141 @@ void main() {
     skip: !AppEdition.isAbyss,
   );
 
+  test(
+    'practical-mode preview wires abyss_team MCP config, approval, and cleanup',
+    () async {
+      final runtime = _LeasedFixtureRuntime(
+        AbyssAgyPreviewProfile(root: p.join(home.path, 'team-profile')),
+      );
+      await Directory(runtime.workspace).create(recursive: true);
+      final host = AbyssAcpPreviewHost(() => runtime, isEnabled: () => true);
+      final ledger = await AgentTaskLedger.open(
+        path: p.join(home.path, 'team-ledger.json'),
+      );
+      final approvedRequests = <AgentApprovalRequest>[];
+      final executedWorks = <String>[];
+
+      final transport = await host.start(
+        ClaudeLaunch(
+          cwd: project,
+          agy: true,
+          persist: true,
+          model: 'preview-model',
+        ),
+        team: (
+          ledger: ledger,
+          models: () => const ['provider-a/worker-model'],
+          approve: (key, request, cancelled) async {
+            approvedRequests.add(request);
+            return const ApprovalAnswer(
+              ApprovalDecision.allowOnce,
+              model: 'provider-a/worker-model',
+            );
+          },
+          tasksChanged: () {},
+          execute: (work, cancelled) async {
+            executedWorks.add(work.prompt);
+            return 'worker-done:${work.prompt}';
+          },
+        ),
+      );
+      addTearDown(transport.close);
+
+      final mcpFile = File(
+        p.join(
+          runtime.profile.geminiDirectory,
+          'config',
+          'mcp_config.json',
+        ),
+      );
+      expect(mcpFile.existsSync(), isTrue);
+      final config =
+          jsonDecode(await mcpFile.readAsString()) as Map<String, Object?>;
+      final server =
+          (config['mcpServers']! as Map)['abyss_team']! as Map<String, Object?>;
+      expect(server['disabled'], isFalse);
+      final url = Uri.parse(server['serverUrl']! as String);
+      expect(url.host, '127.0.0.1');
+
+      Future<Map<String, Object?>> rpc(Map<String, Object?> payload) async {
+        final previous = HttpOverrides.current;
+        HttpOverrides.global = null;
+        final client = HttpClient();
+        HttpOverrides.global = previous;
+        try {
+          final req = await client.postUrl(url);
+          req.headers.contentType = ContentType.json;
+          req.write(jsonEncode(payload));
+          final res = await req.close();
+          expect(res.statusCode, HttpStatus.ok);
+          final body = await utf8.decodeStream(res);
+          return jsonDecode(body) as Map<String, Object?>;
+        } finally {
+          client.close(force: true);
+        }
+      }
+
+      final listed = await rpc({
+        'jsonrpc': '2.0',
+        'id': 1,
+        'method': 'tools/list',
+        'params': const <String, Object?>{},
+      });
+      final tools = ((listed['result']! as Map)['tools']! as List)
+          .cast<Map<String, Object?>>()
+          .map((t) => t['name'])
+          .toList();
+      expect(
+        tools,
+        containsAll(['list_members', 'request_dispatch', 'task_status']),
+      );
+
+      // Start a host turn so tools/call is scoped to an active turn.
+      transport.write({
+        'type': 'user',
+        'uuid': 'turn-team-1',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'delegate to team'},
+          ],
+        },
+      });
+
+      final dispatched = await rpc({
+        'jsonrpc': '2.0',
+        'id': 2,
+        'method': 'tools/call',
+        'params': {
+          'name': 'request_dispatch',
+          'arguments': {
+            'description': 'Inspect module',
+            'prompt': 'Check team wiring',
+          },
+        },
+      });
+      expect(approvedRequests.length, 1);
+      expect(executedWorks, ['Check team wiring']);
+      final content =
+          (((dispatched['result']! as Map)['content']! as List).first
+              as Map)['text']! as String;
+      final resultJson = jsonDecode(content) as Map<String, Object?>;
+      expect(resultJson['status'], 'completed');
+      expect(resultJson['result'], 'worker-done:Check team wiring');
+      expect(resultJson['member_id'], isNotNull);
+
+      transport.close();
+      await transport.exited;
+      final after =
+          jsonDecode(await mcpFile.readAsString()) as Map<String, Object?>;
+      expect(
+        (after['mcpServers']! as Map).containsKey('abyss_team'),
+        isFalse,
+      );
+    },
+    skip: !AppEdition.isAbyss,
+  );
+
   test('the preview mode is explicit and needs its primary binding', () async {
     final runtime = FixtureRuntime(() => FixtureAgent('agy-main-1'));
     await expectLater(
@@ -543,8 +678,8 @@ void main() {
             as String;
     expect(append, contains('independent preview'));
     expect(append, contains('tool approval settings'));
-    expect(append, contains('Swarm teams'));
-    expect(append, isNot(contains('Abyss team MCP')));
+    expect(append, contains('Abyss team MCP tools'));
+    expect(append, contains('NEVER call native Antigravity'));
     expect(append, isNot(contains(project)));
 
     expect(runtime.startCwds.single, workspace);

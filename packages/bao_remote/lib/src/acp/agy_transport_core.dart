@@ -210,8 +210,15 @@ const _agyPreviewHello = {
 /// The system prompt of the independent preview.
 const _agyPreviewSystemPrompt =
     'You are the Abyss Antigravity agent in an independent preview. Follow '
-    'the user\'s selected mode and tool approval settings. Do not start, '
-    'resume, wake, or delegate to Swarm teams or protected team MCP tools.';
+    'the user\'s selected mode and tool approval settings. '
+    'IMPORTANT — Subagents & Team Delegation: Whenever the user asks to use '
+    'a subagent, agent team, or delegate any task (including "子代理", '
+    '"代理团队", "subagent", "team", or "delegate"), you MUST use ONLY the '
+    'Abyss team MCP tools (`abyss_team`: `list_members`, `request_dispatch`, '
+    '`task_status`). NEVER call native Antigravity `invoke_subagent`, '
+    '`define_subagent`, `manage_subagents`, or `swarm` tools. Abyss team '
+    'members dispatched via `request_dispatch` automatically run in the '
+    'user\'s actual project directory with workspace tools.';
 
 /// Pure-Dart Antigravity ACP session transport: translates between Claude
 /// Code's stream-json protocol and `agy acp` (JSON-RPC 2.0 over stdio),

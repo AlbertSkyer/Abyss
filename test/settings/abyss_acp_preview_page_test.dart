@@ -169,7 +169,10 @@ void main() {
         find.textContaining('may run without Abyss approval'),
         findsWidgets,
       );
-      expect(find.textContaining('never uses Abyss teams'), findsOneWidget);
+      expect(
+        find.textContaining('Abyss persistent subagent teams'),
+        findsWidgets,
+      );
       expect(
         find.textContaining('not an operating-system sandbox'),
         findsOneWidget,
@@ -264,7 +267,7 @@ void main() {
       // Said both on the page and in the dialog that repeats it.
       expect(find.textContaining('提示词不是安全边界'), findsWidgets);
       expect(find.textContaining('不经过 Abyss 审批'), findsWidgets);
-      expect(find.textContaining('不使用 Abyss 团队'), findsWidgets);
+      expect(find.textContaining('Abyss 常驻子代理团队'), findsWidgets);
       expect(find.textContaining('不是操作系统沙箱'), findsWidgets);
       expect(find.textContaining('支持文字和图片'), findsWidgets);
       expect(find.text('启用'), findsOneWidget);

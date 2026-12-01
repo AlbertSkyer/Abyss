@@ -292,6 +292,8 @@ final class AbyssTeamDispatch {
     return task(taskId);
   }
 
+  bool get hasActiveWorkers => _active.isNotEmpty;
+
   bool stop(String taskId) {
     final item = _pending[taskId];
     if (item == null || item.cancelled.isCompleted) return false;

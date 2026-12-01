@@ -142,14 +142,24 @@ class ModelProxy {
     );
   }
 
-  final Map<String, ({String provider, String model})> _workerGrants = {};
+  final Map<String, ({String provider, String model, bool allowTools})>
+  _workerGrants = {};
 
-  /// A revocable capability for one host-approved, text-only worker model.
-  /// Never pass the proxy's general-purpose token to a worker.
-  Future<WorkerProxyGrant> workerEndpoint(String provider, String model) async {
+  /// A revocable capability for one host-approved worker model.
+  /// Defaults to text-only ([allowTools] = false). Never pass the proxy's
+  /// general-purpose token to a worker.
+  Future<WorkerProxyGrant> workerEndpoint(
+    String provider,
+    String model, {
+    bool allowTools = false,
+  }) async {
     final server = await (_server ??= _bind());
     final key = _newToken();
-    _workerGrants[key] = (provider: provider, model: model);
+    _workerGrants[key] = (
+      provider: provider,
+      model: model,
+      allowTools: allowTools,
+    );
     return (
       endpoint: (
         baseUrl: modelProxyUrl(server.port, provider).toString(),
@@ -347,10 +357,12 @@ class ModelProxy {
       if (worker != null &&
           (_workerGrants[given] != worker ||
               providerId != worker.provider ||
-              !_workerTextRequest(
-                body,
-                expectedModel: modelRef(worker.provider, worker.model),
-              ))) {
+              (worker.allowTools
+                  ? body['model'] != modelRef(worker.provider, worker.model)
+                  : !_workerTextRequest(
+                      body,
+                      expectedModel: modelRef(worker.provider, worker.model),
+                    )))) {
         return await _fail(
           response,
           403,
