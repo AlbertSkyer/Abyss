@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:bao_agent/bao_agent.dart' show AgentPaths;
 import 'package:bao_remote/acp.dart' as acp;
 import 'package:baocode/chat/chat_models.dart' show NoticeItem;
 import 'package:baocode/kernel/acp/acp_connection.dart';
@@ -14,6 +15,7 @@ import 'package:baocode/kernel/antigravity/agy_transport_io.dart';
 import 'package:baocode/kernel/claude_code/agent_task_ledger.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
+import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/claude_code/claude_environment.dart';
 import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_registry.dart';
@@ -23,6 +25,8 @@ import 'package:baocode/models/model_providers.dart';
 import 'package:baocode/platform/app_edition.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+
+import '../kernel_test.dart' show FakeCli;
 
 /// An in-memory `agy acp` for the independent-preview fixtures.
 class FixtureAgent implements AcpTransport {
@@ -279,6 +283,34 @@ void main() {
     if (home.existsSync()) home.deleteSync(recursive: true);
   });
 
+  /// Sends one message and waits for its turn to end and the kernel to go
+  /// idle, reporting any notices when it fails.
+  Future<void> turn(ClaudeCodeKernel kernel, String id) async {
+    final notices = <String>[];
+    final inspecting = kernel.events.listen((event) {
+      if (event case ItemUpserted(item: NoticeItem(:final text))) {
+        notices.add(text);
+      }
+    });
+    addTearDown(inspecting.cancel);
+    final done = kernel.events.firstWhere((event) => event is TurnEnded);
+    kernel.send(KernelTurn(id: id, text: 'hello'));
+    expect(
+      ((await done.timeout(
+        const Duration(seconds: 5),
+      )) as TurnEnded).interrupted,
+      isFalse,
+      reason: '$id: ${kernel.health.message} ${kernel.health.detail}; $notices',
+    );
+    final wait = Stopwatch()..start();
+    while (kernel.health.status != KernelHealthStatus.idle &&
+        wait.elapsed < const Duration(seconds: 3)) {
+      await Future<void>.delayed(const Duration(milliseconds: 5));
+    }
+    expect(kernel.health.status, KernelHealthStatus.idle);
+    await kernel.stopped;
+  }
+
   acp.AgyPrimarySessionPolicy policy({
     String? workspaceDir,
     bool dynamicMcpServers = false,
@@ -383,43 +415,23 @@ void main() {
       await Future<void>.delayed(Duration.zero);
       expect(runtime.agents, isEmpty);
 
-      Future<void> turn(ClaudeCodeKernel kernel, String id) async {
-        final notices = <String>[];
-        final inspecting = kernel.events.listen((event) {
-          if (event case ItemUpserted(item: NoticeItem(:final text))) {
-            notices.add(text);
-          }
-        });
-        addTearDown(inspecting.cancel);
-        final done = kernel.events.firstWhere((event) => event is TurnEnded);
-        kernel.send(KernelTurn(id: id, text: 'hello'));
-        expect(
-          ((await done.timeout(
-            const Duration(seconds: 5),
-          )) as TurnEnded).interrupted,
-          isFalse,
-          reason: '$id: ${kernel.health.message} ${kernel.health.detail}; $notices',
-        );
-        final wait = Stopwatch()..start();
-        while (kernel.health.status != KernelHealthStatus.idle &&
-            wait.elapsed < const Duration(seconds: 3)) {
-          await Future<void>.delayed(const Duration(milliseconds: 5));
-        }
-        expect(kernel.health.status, KernelHealthStatus.idle);
-        await kernel.stopped;
-      }
-
       await turn(first, 'one');
       final original = first.sessionId;
       expect(original, isNotNull);
       expect(runtime.drains, 1);
+      // An ACP preview conversation now offers non-ACP cores too: it is no
+      // longer locked exclusively to ACP models.
       expect(
         first.model.options.map((option) => option.id),
-        unorderedEquals([chosen, other]),
+        unorderedEquals(['default', chosen, other]),
       );
       first.model.select(other);
       expect(first.model.selected, other);
+      // Leaving the preview for the built-in core is allowed mid-conversation,
+      // and switching back re-selects the ACP model for the next turn.
       first.model.select('default');
+      expect(first.model.selected, 'default');
+      first.model.select(other);
       expect(first.model.selected, other);
 
       await turn(second, 'two');
@@ -1050,5 +1062,279 @@ void main() {
       );
       expect(runtime.startCwds.single, workspace);
     },
+  );
+
+  test(
+    'a resumed non-ACP conversation offers Antigravity ACP models and can '
+    'switch to them',
+    () async {
+      final host = AbyssAcpPreviewHost(
+        () => _LeasedFixtureRuntime(
+          AbyssAgyPreviewProfile(root: p.join(home.path, 'profile')),
+        ),
+        isEnabled: () => true,
+      );
+      final ledger = await AgentTaskLedger.open(
+        path: p.join(home.path, 'tasks.json'),
+      );
+      final chosen = modelRef('preview', 'preview-model');
+      final other = modelRef('preview', 'other-model');
+      final providers = ModelProviders.memory(
+        providers: [
+          const ModelProvider(
+            id: 'preview',
+            name: 'ACP fixture',
+            protocol: ProviderProtocol.agy,
+            models: [
+              ProviderModel(id: 'preview-model'),
+              ProviderModel(id: 'other-model'),
+            ],
+            roles: ProviderRoles(main: 'preview-model'),
+          ),
+        ],
+      );
+      addTearDown(providers.dispose);
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(
+          cwd: project,
+          desktopInteractive: true,
+          resume: SessionRecord(
+            id: '11111111-2222-4333-8444-555555555555',
+            title: 'older chat',
+            updatedAt: DateTime.now(),
+            cwd: project,
+          ),
+          settings: {
+            ClaudeCore.sessionKey: ClaudeCore.cli.name,
+            KernelChoiceKind.model.name: 'default',
+          },
+        ),
+        providers: providers,
+        taskLedger: Future.value(ledger),
+        abyssAcpPreview: host,
+        start: (_) => throw StateError('An ordinary CLI must not start'),
+      );
+      addTearDown(kernel.dispose);
+      expect(kernel.executionCore, ClaudeCore.cli.name);
+      // The resumed non-ACP conversation offers both its core and ACP models.
+      expect(
+        kernel.model.options.map((option) => option.id),
+        unorderedEquals(['default', chosen, other]),
+      );
+      kernel.model.select(chosen);
+      expect(kernel.model.selected, chosen);
+      expect(kernel.executionCore, AbyssAcpPreviewSettings.executionCore);
+    },
+    skip: !AppEdition.isAbyss,
+  );
+
+  test(
+    'switching an ACP preview conversation to the built-in core releases the '
+    'preview and resumes the same session on the CLI',
+    () async {
+      final runtime = _LeasedFixtureRuntime(
+        AbyssAgyPreviewProfile(root: p.join(home.path, 'profile')),
+      );
+      await Directory(runtime.workspace).create(recursive: true);
+      final host = AbyssAcpPreviewHost(() => runtime, isEnabled: () => true);
+      final ledger = await AgentTaskLedger.open(
+        path: p.join(home.path, 'tasks.json'),
+      );
+      final chosen = modelRef('preview', 'preview-model');
+      final providers = ModelProviders.memory(
+        providers: [
+          const ModelProvider(
+            id: 'preview',
+            name: 'ACP fixture',
+            protocol: ProviderProtocol.agy,
+            models: [ProviderModel(id: 'preview-model')],
+            roles: ProviderRoles(main: 'preview-model'),
+          ),
+        ],
+      );
+      addTearDown(providers.dispose);
+      final launches = <ClaudeLaunch>[];
+      final kernel = ClaudeCodeKernel(
+        KernelRegistry.claudeCode,
+        KernelContext(cwd: project, desktopInteractive: true),
+        providers: providers,
+        taskLedger: Future.value(ledger),
+        abyssAcpPreview: host,
+        start: (launch) async {
+          launches.add(launch);
+          return FakeCli();
+        },
+      );
+      addTearDown(() async {
+        kernel.dispose();
+        await kernel.stopped;
+      });
+      kernel.model.select(chosen);
+      kernel.prepare();
+      expect(kernel.health.status, KernelHealthStatus.idle);
+      expect(kernel.executionCore, AbyssAcpPreviewSettings.executionCore);
+
+      await turn(kernel, 'one');
+      final sessionId = kernel.sessionId;
+      expect(sessionId, isNotNull);
+      expect(runtime.drains, 1);
+
+      // Non-ACP cores are offered and selectable in the ACP conversation.
+      expect(
+        kernel.model.options.map((option) => option.id),
+        contains('default'),
+      );
+      kernel.model.select('default');
+      expect(kernel.model.selected, 'default');
+      expect(kernel.executionCore, ClaudeCore.cli.name);
+
+      // The next message starts the CLI on the same host session.
+      kernel.send(const KernelTurn(id: 'two', text: 'now on the CLI'));
+      final wait = Stopwatch()..start();
+      while (launches.isEmpty && wait.elapsed < const Duration(seconds: 3)) {
+        await Future<void>.delayed(const Duration(milliseconds: 5));
+      }
+      expect(launches, hasLength(1));
+      expect(launches.single.agy, isFalse);
+      expect(launches.single.resume, sessionId);
+    },
+    skip: !AppEdition.isAbyss,
+  );
+
+  test(
+    'switching a non-ACP conversation into the preview starts a fresh agy '
+    'session and hands off the prior turns inline',
+    () async {
+      final sessionId = '11111111-2222-4333-8444-555555555555';
+      final file = File(
+        AgentPaths.from({
+          'HOME': home.path,
+          'CLAUDE_CONFIG_DIR': p.join(home.path, '.claude'),
+        }).sessionFile(project, sessionId),
+      );
+      await file.parent.create(recursive: true);
+      await file.writeAsString(
+        '${jsonEncode({
+          'type': 'user',
+          'uuid': 'n1',
+          'parentUuid': null,
+          'message': {'role': 'user', 'content': 'earlier non-ACP question'},
+        })}\n'
+        '${jsonEncode({
+          'type': 'assistant',
+          'uuid': 'n2',
+          'parentUuid': 'n1',
+          'message': {
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'earlier non-ACP answer'},
+            ],
+          },
+        })}\n',
+      );
+
+      final agent = FixtureAgent('agy-fresh-1');
+      final core = await acp.AgyTransportCore.start(
+        acp.AgyLaunchOptions(
+          cwd: project,
+          resume: sessionId,
+          model: 'preview-model',
+          primarySessionPolicy: policy(),
+          standalonePreview: true,
+        ),
+        runtime: FixtureRuntime(() => agent),
+        ownership: ownership,
+      );
+      addTearDown(core.close);
+      expect(core.sessionId, sessionId);
+
+      expect((await send(core, 'now on ACP'))['is_error'], isFalse);
+
+      // No prior agy session: a fresh one, not a refused resume.
+      expect(agent.methods, contains('session/new'));
+      expect(agent.methods, isNot(contains('session/resume')));
+
+      final prompt = (agent.request('session/prompt')['prompt'] as List)
+          .cast<Map<String, Object?>>();
+      final handoffText = (prompt.first)['text'] as String;
+      expect(handoffText, contains('<system-reminder>'));
+      expect(handoffText, contains('earlier non-ACP question'));
+      expect(handoffText, contains('earlier non-ACP answer'));
+      expect(prompt.last, {'type': 'text', 'text': 'now on ACP'});
+    },
+    skip: !AppEdition.isAbyss,
+  );
+
+  test(
+    'switching back into the preview resumes the registered agy session and '
+    'hands off only the intervening non-ACP turns',
+    () async {
+      final firstAgent = FixtureAgent('agy-main-1');
+      final first = await start(runtime: FixtureRuntime(() => firstAgent));
+      expect((await send(first, 'the first ACP turn'))['is_error'], isFalse);
+      final localId = first.sessionId;
+      first.close();
+
+      // A non-ACP turn happened after the preview last took part.
+      final file = File(
+        AgentPaths.from({
+          'HOME': home.path,
+          'CLAUDE_CONFIG_DIR': p.join(home.path, '.claude'),
+        }).sessionFile(project, localId),
+      );
+      final priorLines = file.readAsLinesSync();
+      final lastUuid = (jsonDecode(
+        priorLines.lastWhere((l) => (jsonDecode(l) as Map)['uuid'] != null),
+      ) as Map)['uuid'];
+      await file.writeAsString(
+        '${jsonEncode({
+          'type': 'user',
+          'uuid': 'x1',
+          'parentUuid': lastUuid,
+          'message': {'role': 'user', 'content': 'intervening non-ACP turn'},
+        })}\n'
+        '${jsonEncode({
+          'type': 'assistant',
+          'uuid': 'x2',
+          'parentUuid': 'x1',
+          'message': {
+            'role': 'assistant',
+            'content': [
+              {'type': 'text', 'text': 'intervening non-ACP reply'},
+            ],
+          },
+        })}\n',
+        mode: FileMode.append,
+      );
+
+      final resumedAgent = FixtureAgent('agy-main-1');
+      final resumed = await acp.AgyTransportCore.start(
+        acp.AgyLaunchOptions(
+          cwd: project,
+          resume: localId,
+          model: 'preview-model',
+          primarySessionPolicy: policy(),
+          standalonePreview: true,
+        ),
+        runtime: FixtureRuntime(() => resumedAgent),
+        ownership: ownership,
+      );
+      addTearDown(resumed.close);
+      expect((await send(resumed, 'second'))['is_error'], isFalse);
+
+      final resume = resumedAgent.request('session/resume');
+      expect(resume['sessionId'], 'agy-main-1');
+      expect(resumedAgent.methods, isNot(contains('session/new')));
+
+      final prompt = (resumedAgent.request('session/prompt')['prompt'] as List)
+          .cast<Map<String, Object?>>();
+      final handoffText = (prompt.first)['text'] as String;
+      expect(handoffText, contains('intervening non-ACP turn'));
+      expect(handoffText, contains('intervening non-ACP reply'));
+      expect(handoffText, isNot(contains('the first ACP turn')));
+      expect(prompt.last, {'type': 'text', 'text': 'second'});
+    },
+    skip: !AppEdition.isAbyss,
   );
 }

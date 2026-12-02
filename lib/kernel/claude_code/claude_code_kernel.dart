@@ -316,7 +316,6 @@ class ClaudeCodeKernel
 
   @override
   bool get standaloneAcp =>
-      _lockedToAcpPreview ||
       _usingAcpPreview ||
       (!_lockedToAcp &&
           abyssAcpPreview != null &&
@@ -985,11 +984,10 @@ class ClaudeCodeKernel
       final launch = _launched = guarded != null || preview != null
           ? ClaudeLaunch(
               cwd: _cwd,
-              // A fresh ACP chat may have prewarmed the ordinary CLI, but
-              // that CLI's ID cannot be resumed as a verified ACP session.
-              resume: preview != null && !_lockedToAcpPreview
-                  ? null
-                  : _sessionId,
+              // The host conversation id, whatever kernel it ran on before.
+              // A non-ACP conversation switching to the preview hands off its
+              // transcript; a fresh preview chat has none yet, so null.
+              resume: _sessionId,
               model: productHost == null && preview == null ? null : model,
               effort: productHost == null && preview == null ? null : effort,
               agy: true,
@@ -1445,6 +1443,7 @@ class ClaudeCodeKernel
     final otherModel =
         _providerKey != _launchedProvider ||
         _modelRefused ||
+        _usingAcpPreview != standaloneAcp ||
         (_usingAcpPreview &&
             (_launchTarget.model != _launched?.model ||
                 _launchTarget.effort != _launched?.effort));
@@ -5406,7 +5405,7 @@ class ClaudeCodeKernel
   };
 
   String get _activeKernelId =>
-      guardedAcp != null || _lockedToAcp || _lockedToAcpPreview
+      guardedAcp != null || _lockedToAcp
       ? ClaudeTranslator.antigravityKernelId
       : _kernelIdOf(_model);
 
@@ -5429,17 +5428,17 @@ class ClaudeCodeKernel
           abyssAcpHost?.canSetUp == true &&
           (_lockedToAcp || _context.resume == null);
     }
-    return _context.desktopInteractive &&
-        abyssAcpPreview!.enabled &&
-        (_lockedToAcpPreview || _context.resume == null);
+    // The independent preview is offered in resumed conversations too, so
+    // an existing non-ACP chat can switch to it mid-conversation.
+    return _context.desktopInteractive && abyssAcpPreview!.enabled;
   }
 
-  bool get _previewKeepsEngine =>
-      _lockedToAcpPreview || (standaloneAcp && _turn != null);
+  bool get _previewKeepsEngine => standaloneAcp && _turn != null;
 
   bool _allowsAcpChoice(String? ref) =>
       _agyOffered &&
-      (_previewKeepsEngine ||
+      (abyssAcpPreview != null ||
+          _previewKeepsEngine ||
           (!_conversationStarted && !_lockedToAcp) ||
           ref == _pickedModel);
 
@@ -5633,6 +5632,9 @@ class ClaudeCodeKernel
     };
     if (!targetIsAgy) {
       if (_pickedWindows[id] case final window?) _window = window;
+      // Leaving the preview for another core: the conversation is no longer
+      // bound to the standalone ACP preview, so it can start non-ACP again.
+      _lockedToAcpPreview = false;
     }
     final recalled = _pickedEfforts[id];
     if (recalled != null) _effort = recalled;

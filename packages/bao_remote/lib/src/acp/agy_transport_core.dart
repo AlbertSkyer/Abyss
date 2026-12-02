@@ -117,8 +117,9 @@ class AgyLaunchOptions {
   /// requires a [primarySessionPolicy] and its host ownership store, appends a
   /// fixed conversation-only prompt, sends no app or team MCP servers, grants
   /// no tool permission automatically, forwards no native slash command,
-  /// carries no handoff or attachment, and must confirm the exact model. The
-  /// default (false) is BaoCode's unchanged behaviour.
+  /// carries no attachment, and must confirm the exact model. It hands off
+  /// unseen turns from another kernel inline in the prompt (no host session
+  /// path). The default (false) is BaoCode's unchanged behaviour.
   final bool standalonePreview;
 
   Map<String, Object?> toJson() => {
@@ -963,30 +964,28 @@ class AgyTransportCore {
       if (_closed || _connection == null) {
         throw const AcpError(AcpError.closedCode, 'Antigravity stopped');
       }
-      final protected = options.primarySessionPolicy != null;
-      final transcriptFile = protected
-          ? null
-          : _writeHandoffTranscript(session, before);
-      final sessionFile = protected
-          ? null
-          : switch (_store.file) {
-              final path? when File(path).existsSync() => path,
-              _ => null,
-            };
-      // Use the registered native primary's history on the protected path.
-      // Do not send paths to the host's transcript or ownership data.
+      // The hosted team path keeps the registered native primary's history:
+      // never its host transcript or ownership data. The independent preview
+      // hands off unseen turns inline, without any path to the host session.
+      final protected = options.primarySessionPolicy != null &&
+          !options.standalonePreview;
       final handoff = protected
           ? null
+          : options.standalonePreview
+          ? handoffReminder(before, syncedUuid: _synced)
           : handoffReminder(
               before,
               syncedUuid: _synced,
-              transcriptFile: transcriptFile,
-              sessionFile: sessionFile,
+              transcriptFile: _writeHandoffTranscript(session, before),
+              sessionFile: switch (_store.file) {
+                final path? when File(path).existsSync() => path,
+                _ => null,
+              },
             );
       if (handoff != null) _handedOff += agyTokens(handoff);
       turn.prompt = _connection!.request('session/prompt', {
         'sessionId': session,
-        'prompt': previewPrompt ?? _acpPrompt(content, handoff: handoff),
+        'prompt': _acpPrompt(content, handoff: handoff),
       });
       // Ended by one the user folded in ([_steer]): on in that one.
       while (true) {
@@ -2661,7 +2660,19 @@ class AgyTransportCore {
     String? resumeId;
     if (policy != null) {
       if (_agySession != null || _resumedStore || options.resume != null) {
-        resumeId = await _verifiedPrimaryResume(policy);
+        try {
+          resumeId = await _verifiedPrimaryResume(policy);
+        } on AgyPrimarySessionRejection catch (rejection) {
+          // The independent preview hands off a conversation that ran on
+          // another kernel: no prior Antigravity session is a fresh start
+          // (the unseen turns are handed off in the prompt), never a refusal.
+          // Every other rejection still refuses the session.
+          if (!options.standalonePreview ||
+              rejection.kind != AgyPrimarySessionRejectionKind.unowned) {
+            rethrow;
+          }
+          resumeId = null;
+        }
       }
     } else if ((_agySession, _synced) case (final id?, final synced?)
         when _onChain(synced)) {
