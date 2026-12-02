@@ -5433,12 +5433,9 @@ class ClaudeCodeKernel
     return _context.desktopInteractive && abyssAcpPreview!.enabled;
   }
 
-  bool get _previewKeepsEngine => standaloneAcp && _turn != null;
-
   bool _allowsAcpChoice(String? ref) =>
       _agyOffered &&
       (abyssAcpPreview != null ||
-          _previewKeepsEngine ||
           (!_conversationStarted && !_lockedToAcp) ||
           ref == _pickedModel);
 
@@ -5616,7 +5613,6 @@ class ClaudeCodeKernel
   /// which resumes it there).
   void _selectModel(String id, {bool keep = true}) {
     if (_lockedToAcp && id != _pickedModel) return;
-    if (_previewKeepsEngine && !_isAbyssAcpRef(id)) return;
     if (_isAbyssAcpRef(id) && _resolveCustom(id) == null) return;
     if (keep) _keepModelSettings();
     // Picked again over the one answering in its place: switched back to.
@@ -5808,7 +5804,6 @@ class ClaudeCodeKernel
                     (provider.protocol == ProviderProtocol.agy
                         ? _agyOffered
                         : !_lockedToAcp &&
-                              !_previewKeepsEngine &&
                               provider.protocol.supportedInEdition))
                   provider,
             ]
@@ -5816,7 +5811,7 @@ class ClaudeCodeKernel
       return [
         // Shown unless turned off in Settings → Models; never on BaoCode's
         // own core, which runs on the upstreams alone.
-        if (_builtinOffered && !_lockedToAcp && !_previewKeepsEngine)
+        if (_builtinOffered && !_lockedToAcp)
           if (_models.isEmpty)
             // Its models not known (it is not logged in, or no session has
             // started on it yet): picking this starts one, which lists them.

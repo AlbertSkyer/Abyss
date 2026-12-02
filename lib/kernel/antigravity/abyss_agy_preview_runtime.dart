@@ -1122,14 +1122,23 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
 
   @override
   Future<acp.AcpTransport> start(String cwd) async {
-    if (_closed ||
-        _stopping != null ||
-        _maintenance > 0 ||
-        _starting != null ||
-        _live.isNotEmpty ||
-        !p.equals(p.normalize(p.absolute(cwd)), profile.workspacePath)) {
-      throw const acp.AgyUnavailable(
+    final reason = _closed
+        ? 'runtime closed'
+        : _stopping != null
+        ? 'previous preview is still stopping'
+        : _maintenance > 0
+        ? 'maintenance operation in progress'
+        : _starting != null
+        ? 'another preview is starting'
+        : _live.isNotEmpty
+        ? 'another preview process is still running'
+        : !p.equals(p.normalize(p.absolute(cwd)), profile.workspacePath)
+        ? 'unexpected workspace directory'
+        : null;
+    if (reason != null) {
+      throw acp.AgyUnavailable(
         'The Antigravity preview process is unavailable',
+        detail: reason,
       );
     }
     final starting = _starting = Completer<void>();
@@ -1260,7 +1269,12 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     );
   }
 
-  Future<acp.AgyQuota> _fetchQuota() => _exclusive(() async {
+  Future<acp.AgyQuota> _fetchQuota() async {
+    if (_closed) {
+      throw const acp.AgyUnavailable(
+        'The Antigravity preview runtime has ended',
+      );
+    }
     final spec = (await _prepare()).spec;
     if (runner == null && !await _hasLoginReceipt()) {
       throw const acp.AgyUnavailable('Sign in to Antigravity', signIn: true);
@@ -1286,7 +1300,7 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
       }
       rethrow;
     }
-  });
+  }
 
   @override
   Future<void> signIn({Future<void>? cancel}) => _exclusive(() async {
