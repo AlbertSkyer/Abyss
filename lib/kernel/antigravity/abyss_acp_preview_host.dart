@@ -43,9 +43,11 @@ final class AbyssAcpPreviewHost {
 
   final AbyssAgyPreviewRuntime Function() _runtime;
   final bool Function() isEnabled;
-  bool _leased = false;
+  int _activeSessions = 0;
+  int _activeTeamSessions = 0;
   bool _drainFailed = false;
   Future<void> _pendingDrain = Future.value();
+  Future<void> _mcpConfigQueue = Future.value();
 
   bool get enabled => isEnabled();
   bool offers(String model) => enabled && _runtime().hasModel(model);
@@ -82,9 +84,11 @@ final class AbyssAcpPreviewHost {
         model.isEmpty) {
       throw const ClaudeUnavailable('Standalone ACP preview is unavailable');
     }
-    await _pendingDrain;
+    if (_activeSessions == 0) {
+      await _pendingDrain;
+    }
     _ensureAvailable();
-    _leased = true;
+    _activeSessions++;
     final runtime = _runtime();
     acp.McpEndpoint? endpoint;
     AbyssTeamMcp? mcp;
@@ -108,8 +112,11 @@ final class AbyssAcpPreviewHost {
           }
           return active.handle(message);
         });
-        await _writeTeamMcpConfig(runtime, endpoint.url);
+        await _serializedMcpConfig(
+          () => _writeTeamMcpConfig(runtime, endpoint!.url),
+        );
         mcpConfigWritten = true;
+        _activeTeamSessions++;
       }
       final core = await AgyTransport.start(
         launch,
@@ -198,12 +205,12 @@ final class AbyssAcpPreviewHost {
         detail: 'Restart Abyss before using Antigravity ACP again.',
       );
     }
-    if (_leased) {
-      throw const ClaudeUnavailable(
-        'Another Antigravity ACP conversation is running',
-        detail: 'Wait for it to finish or stop it, then resend your message.',
-      );
-    }
+  }
+
+  Future<void> _serializedMcpConfig(Future<void> Function() action) {
+    final next = _mcpConfigQueue.then((_) => action(), onError: (_) => action());
+    _mcpConfigQueue = next.catchError((Object _) {});
+    return next;
   }
 
   Future<void> _drain(
@@ -212,11 +219,17 @@ final class AbyssAcpPreviewHost {
     acp.McpEndpoint? endpoint,
     bool clearMcpConfig = false,
   }) {
+    final remainingSessions = _activeSessions > 0 ? --_activeSessions : 0;
+    final remainingTeamSessions = clearMcpConfig && _activeTeamSessions > 0
+        ? --_activeTeamSessions
+        : _activeTeamSessions;
+    final shouldStopAll = remainingSessions == 0;
+    final shouldClearMcpConfig = clearMcpConfig && remainingTeamSessions == 0;
     final stopping = () async {
       mcp?.close();
       try {
         await Future.wait<void>([
-          runtime.stopAll(),
+          if (shouldStopAll) runtime.stopAll(),
           if (mcp != null)
             mcp.team.drained.timeout(
               const Duration(seconds: 15),
@@ -224,20 +237,23 @@ final class AbyssAcpPreviewHost {
             ),
         ]);
       } finally {
-        if (clearMcpConfig) {
-          await _removeTeamMcpConfig(runtime);
+        if (shouldClearMcpConfig) {
+          await _serializedMcpConfig(() => _removeTeamMcpConfig(runtime));
         }
         await endpoint?.close();
       }
     }().then<void>(
-      (_) {
-        _leased = false;
-      },
+      (_) {},
       onError: (Object _, StackTrace _) {
-        _drainFailed = true;
+        if (shouldStopAll) {
+          _drainFailed = true;
+        }
       },
     );
-    return _pendingDrain = stopping;
+    if (shouldStopAll) {
+      _pendingDrain = stopping;
+    }
+    return stopping;
   }
 
   static String _mcpConfigPath(AbyssAgyPreviewRuntime runtime) =>

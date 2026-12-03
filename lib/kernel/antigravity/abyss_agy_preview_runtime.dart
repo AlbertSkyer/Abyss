@@ -1122,16 +1122,15 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
 
   @override
   Future<acp.AcpTransport> start(String cwd) async {
+    while (_starting != null) {
+      await _starting!.future;
+    }
     final reason = _closed
         ? 'runtime closed'
         : _stopping != null
         ? 'previous preview is still stopping'
         : _maintenance > 0
         ? 'maintenance operation in progress'
-        : _starting != null
-        ? 'another preview is starting'
-        : _live.isNotEmpty
-        ? 'another preview process is still running'
         : !p.equals(p.normalize(p.absolute(cwd)), profile.workspacePath)
         ? 'unexpected workspace directory'
         : null;

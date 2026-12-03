@@ -568,30 +568,31 @@ void main() {
       },
     );
 
-    test('refuses the real project cwd and a second live process', () async {
-      final profile = makeProfile();
-      await profile.prepare(binarySource: source);
-      final launcher = _RecordingLauncher();
-      final runtime = AbyssAgyPreviewRuntime(profile, launcher: launcher);
+    test(
+      'refuses the real project cwd and allows concurrent live processes',
+      () async {
+        final profile = makeProfile();
+        await profile.prepare(binarySource: source);
+        final launcher = _RecordingLauncher();
+        final runtime = AbyssAgyPreviewRuntime(profile, launcher: launcher);
 
-      await expectLater(
-        runtime.start(project.path),
-        throwsA(isA<acp.AgyUnavailable>()),
-      );
-      await runtime.start(profile.workspacePath);
-      await expectLater(
-        runtime.start(profile.workspacePath),
-        throwsA(isA<acp.AgyUnavailable>()),
-      );
-      expect(launcher.specs, hasLength(1));
-      await runtime.stopAll();
-      // stopAll is reusable between leases: the next lease starts again.
-      await runtime.start(profile.workspacePath);
-      expect(launcher.specs, hasLength(2));
-      expect(launcher.transports.first.closeCalled, isTrue);
-      await runtime.stopAll();
-      expect(launcher.transports.last.closeCalled, isTrue);
-    });
+        await expectLater(
+          runtime.start(project.path),
+          throwsA(isA<acp.AgyUnavailable>()),
+        );
+        await runtime.start(profile.workspacePath);
+        await runtime.start(profile.workspacePath);
+        expect(launcher.specs, hasLength(2));
+        await runtime.stopAll();
+        expect(launcher.transports[0].closeCalled, isTrue);
+        expect(launcher.transports[1].closeCalled, isTrue);
+        // stopAll is reusable between leases: the next lease starts again.
+        await runtime.start(profile.workspacePath);
+        expect(launcher.specs, hasLength(3));
+        await runtime.stopAll();
+        expect(launcher.transports.last.closeCalled, isTrue);
+      },
+    );
 
     test('does not warm, install or fall back', () async {
       final profile = makeProfile();
