@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
 import '../claude_code/claude_code_transport.dart';
+import '../claude_code/claude_environment.dart';
 import 'agy_runtime.dart';
 import 'agy_runtime_io.dart' show LocalAgyRuntime;
 
@@ -141,6 +142,8 @@ class AgyTransport implements ClaudeCodeTransport {
         (resolvedRuntime is LocalAgyRuntime
             ? p.join(resolvedRuntime.home, 'antigravity-cli', 'brain')
             : null);
+    final base = await ClaudeEnvironment.of();
+    final environment = {...base, ...ClaudeEnvironment.stateDirectory(base)};
     final core = await acp.AgyTransportCore.start(
       acp.AgyLaunchOptions(
         cwd: launch.cwd,
@@ -157,6 +160,7 @@ class AgyTransport implements ClaudeCodeTransport {
         approvesAll: launch.approvesAll,
         sdkServers: launch.sdkServers,
         flagSettings: launch.settings,
+        baseEnvironment: environment,
         brainDir: resolvedBrainDir,
         primarySessionPolicy: primarySessionPolicy,
         standalonePreview: standalonePreview,

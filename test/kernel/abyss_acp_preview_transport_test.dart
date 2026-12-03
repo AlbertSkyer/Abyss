@@ -1337,4 +1337,53 @@ void main() {
     },
     skip: !AppEdition.isAbyss,
   );
+
+  test(
+    'the desktop adapter persists ACP sessions under Abyss configDir instead of ~/.claude',
+    () async {
+      final fakeHome = Directory.systemTemp.createTempSync('abyss-acp-home-');
+      addTearDown(() => fakeHome.deleteSync(recursive: true));
+      ClaudeEnvironment.use({'HOME': fakeHome.path, 'USERPROFILE': fakeHome.path});
+
+      final abyssConfig = await ClaudeEnvironment.configDir();
+      expect(p.isWithin(fakeHome.path, abyssConfig), isFalse);
+
+      final agent = FixtureAgent('agy-main-storage');
+      final transport = await AgyTransport.start(
+        ClaudeLaunch(cwd: project, model: 'preview-model'),
+        runtime: FixtureRuntime(() => agent),
+        primarySessionPolicy: policy(),
+        ownership: ownership,
+        standalonePreview: true,
+      );
+      addTearDown(transport.close);
+
+      final result = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'u-storage',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'persist in abyss configDir'},
+          ],
+        },
+      });
+      expect((await result)['is_error'], isFalse);
+
+      final inAbyss = AgentPaths.from({
+        'CLAUDE_CONFIG_DIR': abyssConfig,
+      }).findSession(transport.hostSessionId);
+      final inHomeClaude = AgentPaths.from({
+        'HOME': fakeHome.path,
+        'USERPROFILE': fakeHome.path,
+      }).findSession(transport.hostSessionId);
+      expect(inAbyss, isNotNull);
+      expect(File(inAbyss!).existsSync(), isTrue);
+      expect(inHomeClaude, isNull);
+    },
+    skip: !AppEdition.isAbyss,
+  );
 }
