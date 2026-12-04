@@ -222,13 +222,16 @@ Future<String> forkClaudeSession(
     return const ClaudeStorage().fork(id, into, before: before, title: title);
   }
   final client = await SshHosts.instance[host].ready;
-  return client.claudeFork(
+  final path = RemoteLocation.pathOf(cwd);
+  final forked = await client.claudeFork(
     id,
     into,
     before: before,
     title: title,
-    projectPath: RemoteLocation.pathOf(cwd),
+    projectPath: path,
   );
+  ClaudeCatalog._targetOf[into] = (host: host, projectPath: path);
+  return forked;
 }
 
 /// The setting that keeps Claude Code from asking for the plan usage, as
@@ -247,7 +250,7 @@ Future<String?> claudeUsageOffByAt(String? cwd) async {
 /// Claude Code's sessions: this machine's, and those of a remote project's
 /// host, listed as that project's (their folders as locations).
 class ClaudeCatalog
-    implements SessionCatalog, MovesSessions, DeletesScopedSessions {
+    implements SessionCatalog, MovesSessions, DeletesSessionIn {
   const ClaudeCatalog({this.local = const ClaudeStorage()});
 
   final ClaudeStorage local;
@@ -300,17 +303,22 @@ class ClaudeCatalog
   }
 
   @override
-  Future<void> deleteIn(String cwd, String id) async {
+  Future<void> deleteIn(String id, String cwd) async {
     final host = RemoteLocation.hostOf(cwd);
-    if (host == null) return local.delete(id);
-    final client = await SshHosts.instance[host].ready;
-    await client.claudeDelete(id, projectPath: RemoteLocation.pathOf(cwd));
-    _targetOf.remove(id);
+    if (host == null) return _delete(id, target: _targetOf[id]);
+    return _delete(
+      id,
+      target: (host: host, projectPath: RemoteLocation.pathOf(cwd)),
+    );
   }
 
   @override
-  Future<void> delete(String id) async {
-    final target = _targetOf[id];
+  Future<void> delete(String id) => _delete(id, target: _targetOf[id]);
+
+  Future<void> _delete(
+    String id, {
+    ({String host, String projectPath})? target,
+  }) async {
     if (target == null) return local.delete(id);
     final client = await SshHosts.instance[target.host].ready;
     await client.claudeDelete(id, projectPath: target.projectPath);

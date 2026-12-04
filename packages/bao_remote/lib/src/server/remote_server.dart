@@ -586,12 +586,16 @@ class RemoteServer {
       if (!RemoteEdition.isAbyss &&
           !isAbyss &&
           RegExp(r'^[0-9a-zA-Z][0-9a-zA-Z_-]*$').hasMatch(id)) {
-        final configDir = await _resolveClaudeConfigDir();
-        await AgyTransportCore.forget(
-          id,
-          configDir,
-          runtime: _agy!.defaultRuntime,
-        );
+        try {
+          final configDir = await _resolveClaudeConfigDir();
+          await AgyTransportCore.forget(
+            id,
+            configDir,
+            runtime: _agy!.defaultRuntime,
+          );
+        } on Object {
+          // The conversation goes all the same.
+        }
       }
       await (await _sessionsFor()).delete(id, projectPath: projectPath);
       return null;

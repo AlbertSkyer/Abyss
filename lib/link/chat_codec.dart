@@ -325,6 +325,15 @@ abstract final class ChatCodec {
                 'status': '${todo['status'] ?? 'pending'}',
               },
         ],
+      // What a task tool did to the plan (see todoBoardOf), for the phone to
+      // keep it as the desktop does.
+      if (item.kind == ToolKind.todo &&
+          (item.tool == 'TaskCreate' || item.tool == 'TaskUpdate'))
+        'task': {
+          for (final key in const ['taskId', 'status', 'subject'])
+            if (item.input[key] case final value? when '$value'.isNotEmpty)
+              key: '$value',
+        },
       // The pictures it returned (an image model's, a file read), but for
       // a failed call's.
       if (item.images.isNotEmpty && item.status != ToolStatus.failed)
@@ -384,6 +393,7 @@ abstract final class ChatCodec {
       'to': item.toKernel,
       'fromName': ?item.fromName,
       'toName': ?item.toName,
+      'account': ?item.account,
     },
     PlanItem() => {
       't': 'plan',
@@ -496,6 +506,11 @@ abstract final class ChatCodec {
                   },
             ],
           },
+          _ when json['task'] is Map => {
+            for (final key in const ['taskId', 'status', 'subject'])
+              if ((json['task'] as Map)[key] case final String value)
+                key: value,
+          },
           _ when json['sticker'] is String => {'sticker': json['sticker']},
           _ when json['url'] is String => {'url': json['url']},
           _ when json['sent'] is String => {
@@ -557,6 +572,7 @@ abstract final class ChatCodec {
         toKernel: text('to'),
         fromName: optional('fromName'),
         toName: optional('toName'),
+        account: optional('account'),
       ),
       'plan' => PlanItem(
         path: text('path'),

@@ -262,6 +262,10 @@ abstract interface class ReportsUsage {
   /// shows before it reports its own.
   List<RateLimitWindow> get accountLimits;
 
+  /// Masked account identifier (e.g. `al***th@gmail.com`) whose plan usage is
+  /// shown, or `null` when unknown / not applicable.
+  String? get usageAccount;
+
   /// Asks for the account's usage now, rather than wait for a reply to
   /// report it; the limits come as [StatsReported], in every session.
   /// When [force] is `true`, bypasses any freshness cooldown.
@@ -520,10 +524,10 @@ abstract interface class SessionCatalog {
   Future<void> delete(String id);
 }
 
-/// A [SessionCatalog] that binds session deletion to its concrete location
-/// ([cwd], including host and project path) rather than guessing by global ID.
-abstract interface class DeletesScopedSessions {
-  Future<void> deleteIn(String cwd, String id);
+/// A [SessionCatalog] whose sessions may live on another host, located by
+/// their project directory [cwd] (even when created this run and never listed).
+abstract interface class DeletesSessionIn {
+  Future<void> deleteIn(String id, String cwd);
 }
 
 /// A [SessionCatalog] that can have a directory's sessions belong to

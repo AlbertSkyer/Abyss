@@ -1127,8 +1127,8 @@ class Bots extends ChangeNotifier implements ClaudeSdkGate, SessionToolsBots {
     for (final (catalog, id) in gone) {
       if (nowOpen.contains(id)) continue;
       try {
-        if (catalog case final DeletesScopedSessions scoped) {
-          await scoped.deleteIn(folder, id);
+        if (catalog case final DeletesSessionIn scoped) {
+          await scoped.deleteIn(id, folder);
         } else {
           await catalog.delete(id);
         }

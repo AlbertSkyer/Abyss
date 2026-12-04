@@ -2414,6 +2414,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get todoAllDone => '全部完成';
 
   @override
+  String get todoBoardExpand => '展开计划';
+
+  @override
+  String get todoBoardCollapse => '收起计划';
+
+  @override
   String get todoNone => '列表为空';
 
   @override
@@ -2923,8 +2929,18 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
-  String noticeKernelSwitch(String target) {
-    return '已无缝传递上下文到 $target';
+  String noticeKernelSwitch(String from, String to) {
+    return '上下文已从 $from 无损转到 $to';
+  }
+
+  @override
+  String noticeAccountSwitch(String target, String account) {
+    return '$target 账号已切换为 $account';
+  }
+
+  @override
+  String noticeAccountSwitchUnknown(String target) {
+    return '$target 账号已切换';
   }
 
   @override
@@ -4028,6 +4044,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get themeSelectPlaceholder => '选择颜色主题';
 
   @override
+  String get themeObsidianIndigo => '曜石靛光 (Alpha)';
+
+  @override
   String get dateNow => '现在';
 
   @override
@@ -4903,6 +4922,14 @@ class AppLocalizationsZh extends AppLocalizations {
     });
     return '$_temp0';
   }
+
+  @override
+  String langSourceReadFailed(String name) {
+    return '无法获取“$name”的库源码。';
+  }
+
+  @override
+  String get langSourceUnavailable => '语言服务器未提供源码或反编译内容。';
 
   @override
   String get langNavigationUnavailable => '此文件没有可用于代码跳转的语言服务器。';
@@ -7723,6 +7750,30 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String appearanceSettingsColorThemeLabel(String theme) {
     return '颜色主题：$theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredLightTheme => '日间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredLightThemeDescription =>
+      '处于自动模式且系统为浅色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredLightThemeLabel(String theme) {
+    return '日间首选主题：$theme';
+  }
+
+  @override
+  String get appearanceSettingsPreferredDarkTheme => '夜间首选主题';
+
+  @override
+  String get appearanceSettingsPreferredDarkThemeDescription =>
+      '处于自动模式且系统为深色外观时使用的主题。';
+
+  @override
+  String appearanceSettingsPreferredDarkThemeLabel(String theme) {
+    return '夜间首选主题：$theme';
   }
 
   @override
@@ -12658,37 +12709,6 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get gitCloneCommand => '克隆仓库…';
-
-  @override
-  String get gitReviewWithAi => '用 AI 审查改动';
-
-  @override
-  String get gitReviewStop => '停止审查';
-
-  @override
-  String get gitReviewBeforeCommit => '提交前用 AI 审查';
-
-  @override
-  String get gitReviewRunning => '正在审查改动…';
-
-  @override
-  String get gitReviewClean => '没有发现问题';
-
-  @override
-  String gitReviewFound(int count) {
-    return '发现 $count 个问题';
-  }
-
-  @override
-  String get gitReviewCommitAnyway => '仍然提交';
-
-  @override
-  String get gitReviewCommitAndPushAnyway => '仍然提交并推送';
-
-  @override
-  String gitReviewFailed(String error) {
-    return '审查失败：$error';
-  }
 
   @override
   String get gitAskAiCommit => '问 AI 这个提交';

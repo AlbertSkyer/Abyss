@@ -447,6 +447,8 @@ Future<void> main(List<String> arguments) async {
       setting: colorTheme.colorThemeSetting,
       data: colorTheme.colorThemeData,
       autoDetectColorScheme: colorTheme.autoDetectColorScheme,
+      preferredLightColorTheme: colorTheme.preferredLightColorTheme,
+      preferredDarkColorTheme: colorTheme.preferredDarkColorTheme,
     )
     ..storage = colorTheme
     // A theme of an extension applies once they are read.
@@ -497,6 +499,7 @@ Future<void> main(List<String> arguments) async {
   if (themeExtensions != null) {
     unawaited(themeExtensions.apply());
     themeExtensions.followIconThemeSetting(files!.settings);
+    themeExtensions.followThemeSettings(files.settings, themes);
   }
   final app = BaoCodeApp(
     windows: windows,
@@ -775,7 +778,7 @@ void followSettingsFiles(SettingsFiles files) {
   // Whether selecting text in a terminal copies it to the clipboard.
   TerminalCopyOnSelection.follow(files.settings);
   // settings.json's git.autofetchInterval: seconds between background
-  // fetches of the current branch's remote (180 s by default, 0 for off).
+  // fetches of the current branch's remote (off by default).
   GitAutoFetchSetting.follow(files.settings);
   // settings.json's git.commitMessagePrompt: custom rules for Generate Commit
   // Message, read each time a commit message is generated.
@@ -1032,6 +1035,7 @@ class _BaoCodeAppState extends State<BaoCodeApp>
         stopPtyProcesses(),
         ?_settings.link?.stopAdvertising(),
       ]);
+      await _workspace.finishPendingDeletes();
       // The remote hosts' servers end, and all they run with them.
       await SshHosts.instance.closeAll();
       appExit(updating ? 'quit to update' : 'quit');

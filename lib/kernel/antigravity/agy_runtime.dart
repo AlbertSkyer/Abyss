@@ -9,6 +9,8 @@ import 'agy_runtime_stub.dart'
 export 'package:bao_remote/acp.dart'
     show
         AgyAccountCache,
+        AgyCredentialSync,
+        AgyCredentialSyncResult,
         AgyModel,
         AgyModelsCache,
         AgyQuota,
@@ -18,6 +20,9 @@ export 'package:bao_remote/acp.dart'
         AgyUnavailable,
         agyEfforts,
         agyHello,
+        agySignInHintPattern,
+        isAgySignInRequired,
+        maskEmail,
         parseAgyAccountFromLog,
         parseAgyModels,
         parseAgyUsageOutput;

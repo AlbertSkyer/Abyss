@@ -128,7 +128,6 @@ class ClaudeTranslator {
 
   /// A turn was sent: the agent is at work from now, before the CLI says so.
   void begin() {
-    _messageActive = false;
     _endedMessageId = null;
     _lastReplyEventId = null;
     _replyTexts.clear();
@@ -287,7 +286,6 @@ class ClaudeTranslator {
   // Streamed blocks of the current message.
   String? _messageId;
   int _messageSeq = 0;
-  bool _messageActive = false;
   String? _endedMessageId;
   final Map<int, String> _streamed = {};
 
@@ -688,10 +686,15 @@ class ClaudeTranslator {
   /// The prompt whose turn is being replayed, and when it was sent.
   ({String id, UserMessageItem item, DateTime? at})? _replayed;
 
+  /// Assistant text items emitted in the current replayed prompt turn since
+  /// the last tool call or notification, so a `<task-notification>`
+  /// continuation can demote earlier `finalReply: true` texts.
+  final Map<String, AssistantTextItem> _replayedReplyItems = {};
+
   /// An unprompted follow-up turn being replayed (e.g. triggered by a
-  /// `<task-notification>` or hidden `<teammate-message>` with no visible
-  /// [UserMessageItem] of its own): timed from its trigger message to its
-  /// final assistant reply.
+  /// `<task-notification>` with no preceding prompt, or a hidden
+  /// `<teammate-message>`): timed from its trigger message to its final
+  /// assistant reply.
   ({
     String? triggerId,
     DateTime? at,
@@ -775,11 +778,23 @@ class ClaudeTranslator {
     Map<String, Object?> message,
   ) {
     _timeReplayed();
+    _replayedReplyItems.clear();
     _replayed = (
       id: id,
       item: item,
       at: DateTime.tryParse('${message['timestamp']}'),
     );
+  }
+
+  /// Demotes any earlier `finalReply` text items in the current replayed
+  /// prompt turn when a background `<task-notification>` continues it.
+  void _clearReplayedFinalReplies() {
+    for (final MapEntry(:key, :value) in _replayedReplyItems.entries) {
+      if (value.finalReply) {
+        _put(key, value.copyWith(finalReply: false));
+      }
+    }
+    _replayedReplyItems.clear();
   }
 
   /// Replaying a hidden trigger (e.g. `<task-notification>`): starts timing
@@ -805,6 +820,8 @@ class ClaudeTranslator {
     _replayedUntil = null;
     _replayedStopped = false;
     if (turn != null) {
+      if (!stopped) _markFinalReply();
+      _replayedReplyItems.clear();
       // As its footer showed it when it ended, where that was kept.
       if (keptTurns[turn.id] case (:final worked, :final usage)) {
         _put(
@@ -890,7 +907,6 @@ class ClaudeTranslator {
       _toolResult({'tool_use_id': id, 'is_error': true}, null);
     }
     _streamed.clear();
-    _messageActive = false;
     _endedMessageId = null;
     _replyTexts.clear();
     _activity = null;
@@ -984,7 +1000,6 @@ class ClaudeTranslator {
         _messageSeq++;
         _unclaimed.remove('$_messageId:text');
         _unclaimed.remove('$_messageId:thinking');
-        _messageActive = true;
         _endedMessageId = null;
         _streamed.clear();
         _messageBlocks.clear();
@@ -1011,7 +1026,6 @@ class ClaudeTranslator {
           _markFinalReply();
         }
       case 'message_stop':
-        _messageActive = false;
         if (claudeInt(abandoned['from_block_index']) case final from?) {
           _abandon(abandoned['api_message_id'] as String?, from);
         }
@@ -1283,6 +1297,9 @@ class ClaudeTranslator {
             _put(id, item, parent: parent);
             if (parent == null) {
               _lastReplyEventId = eventId;
+              if (replaying && _replayed != null) {
+                _replayedReplyItems[id] = item;
+              }
               if (replaying && _replayedUnprompted != null) {
                 final current = _replayedUnprompted!;
                 _replayedUnprompted = (
@@ -1314,6 +1331,7 @@ class ClaudeTranslator {
           if (parent == null) {
             _replyTexts.clear();
             _lastReplyEventId = null;
+            _replayedReplyItems.clear();
             if (replaying && _replayedUnprompted != null) {
               final current = _replayedUnprompted!;
               _replayedUnprompted = (
@@ -1486,11 +1504,21 @@ class ClaudeTranslator {
     final originKind = _string(_map(message['origin'])['kind']);
     if (trimmed.startsWith('<task-notification>') ||
         originKind == 'task-notification') {
-      // What the agent does about it is a turn of its own.
-      _markFinalReply();
       if (replaying) {
-        _timeReplayed();
-        _replayUnprompted(message);
+        if (_replayed != null) {
+          // Background task notification under an open user prompt continues
+          // that prompt's turn rather than splitting into a separate reply.
+          _clearReplayedFinalReplies();
+          _replyTexts.clear();
+          _lastReplyEventId = null;
+        } else {
+          _markFinalReply();
+          _timeReplayed();
+          _replayUnprompted(message);
+        }
+      } else {
+        _replyTexts.clear();
+        _lastReplyEventId = null;
       }
       _agentNotified(trimmed);
       return;
@@ -1751,6 +1779,10 @@ class ClaudeTranslator {
       :final files,
     )) {
       final said = _string(input['description'])?.trim() ?? '';
+      final savedFiles = switch ((files, output)) {
+        (final files?, final output?) => files(output),
+        _ => const <String>[],
+      };
       return ToolCallItem(
         kind: kind,
         tool: name,
@@ -1762,10 +1794,7 @@ class ClaudeTranslator {
         status: status,
         output: output,
         images: images,
-        imageFiles: switch ((files, output)) {
-          (final files?, final output?) => files(output),
-          _ => imageFiles,
-        },
+        imageFiles: savedFiles.isNotEmpty ? savedFiles : imageFiles,
       );
     }
     if (name.startsWith('mcp__')) {
@@ -2817,6 +2846,19 @@ class ClaudeTranslator {
             ),
           );
         }
+      case 'account_switch':
+        final kernel = _string(message['kernel']) ?? 'antigravity-acp';
+        if (kernel.isNotEmpty) {
+          _put(
+            uuid,
+            KernelSwitchItem(
+              fromKernel: kernel,
+              toKernel: kernel,
+              toName: _string(message['kernel_name']),
+              account: _string(message['account']),
+            ),
+          );
+        }
       case 'permission_denied':
         final id = message['tool_use_id'] as String?;
         final tool = id == null ? null : _tools[id];
@@ -3045,7 +3087,7 @@ class ClaudeTranslator {
           }
         }
       case 'task_notification' when !replaying:
-        if (!_messageActive) _markFinalReply();
+        _replyTexts.clear();
         _taskEnded(
           message['task_id'] as String,
           _taskStatus(message['status']) ?? CommandStatus.succeeded,
@@ -4182,6 +4224,8 @@ class ClaudeTranslator {
       '${switch (_map(raw)['status']) {
         'completed' => '☒',
         'in_progress' => '◐',
+        'skipped' => '⊘',
+        'failed' => '✕',
         _ => '☐',
       }} ${_string(_map(raw)['content']) ?? ''}',
   ].join('\n');
