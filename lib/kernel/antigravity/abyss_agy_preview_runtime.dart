@@ -275,7 +275,6 @@ class AbyssAgyPreviewProfile {
           '--gemini-dir',
           geminiDirectory,
           '--process-per-session',
-          '--include-default-customizations=false',
         ]),
         workingDirectory: workingDirectory ?? workspacePath,
         environment: Map.unmodifiable(_environment()),

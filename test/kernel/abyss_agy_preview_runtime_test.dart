@@ -351,7 +351,6 @@ void main() {
           '--gemini-dir',
           p.join(rootPath, 'home', '.gemini'),
           '--process-per-session',
-          '--include-default-customizations=false',
         ]);
         expect(spec.arguments.join('\n'), isNot(contains(project.path)));
         expect(spec.arguments.join('\n'), isNot(contains('plugin')));

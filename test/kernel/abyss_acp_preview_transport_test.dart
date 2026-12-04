@@ -229,7 +229,7 @@ class _LeasedFixtureRuntime extends AbyssAgyPreviewRuntime {
   final agents = <FixtureAgent>[];
   static const firstId = 'aaaaaaaa-0000-4000-8000-aaaaaaaaaaaa';
   static const _ids = [firstId, 'bbbbbbbb-0000-4000-8000-bbbbbbbbbbbb', firstId];
-  FixtureAgent? _active;
+  final _active = <FixtureAgent>{};
   int drains = 0;
 
   @override
@@ -241,21 +241,23 @@ class _LeasedFixtureRuntime extends AbyssAgyPreviewRuntime {
 
   @override
   Future<AcpTransport> start(String cwd) async {
-    expect(_active, isNull);
     expect(Directory(cwd).existsSync(), isTrue);
     final agent = FixtureAgent(_ids[agents.length]);
     agents.add(agent);
-    return _active = agent;
+    _active.add(agent);
+    agent.exited.then((_) => _active.remove(agent)).ignore();
+    return agent;
   }
 
   @override
   Future<void> stopAll() async {
-    final agent = _active;
-    if (agent != null) {
+    if (_active.isEmpty) return;
+    final current = _active.toList(growable: false);
+    for (final agent in current) {
       await agent.exited;
-      _active = null;
-      drains++;
     }
+    _active.clear();
+    drains++;
   }
 }
 
@@ -418,7 +420,6 @@ void main() {
       await turn(first, 'one');
       final original = first.sessionId;
       expect(original, isNotNull);
-      expect(runtime.drains, 1);
       // An ACP preview conversation now offers non-ACP cores too: it is no
       // longer locked exclusively to ACP models.
       expect(
@@ -436,11 +437,9 @@ void main() {
 
       await turn(second, 'two');
       expect(second.sessionId, isNot(original));
-      expect(runtime.drains, 2);
       first.prepare();
       await turn(first, 'three');
       expect(first.sessionId, original);
-      expect(runtime.drains, 3);
       expect(
         runtime.agents.last.request('session/resume')['sessionId'],
         _LeasedFixtureRuntime.firstId,

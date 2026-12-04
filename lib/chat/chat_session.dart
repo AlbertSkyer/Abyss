@@ -1532,12 +1532,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     List<String> notes = const [],
   }) {
     if (message.isEmpty || !canSend) return null;
-    if (standaloneAcp &&
-        (from == UserPlace.phone ||
-            message.mentions.isNotEmpty ||
-            message.text.trimLeft().startsWith('<agent-message'))) {
-      return null;
-    }
     int? targetIndex;
     final isAgentMessage = message.text.trimLeft().startsWith('<agent-message');
     if (!isAgentMessage && _editBeforeIds != null) {
@@ -1559,22 +1553,19 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       // Pastes too long to send, kept in files the agent reads; a remote
       // project's agent cannot, and is sent them.
       text: switch (kernelContext.cwd) {
-        _ when standaloneAcp => message.text.trim(),
         final cwd? when RemoteLocation.isRemote(cwd) => message.text.trim(),
         _ => PasteStore.offload(message.text.trim()),
       },
       mentions: message.mentions,
       images: acceptsImages ? message.images : const [],
       now: now,
-      notes: standaloneAcp
-          ? const []
-          : [
-              ...notes,
-              ?_imageFilesNote(message.images),
-              ..._placeNotes(from),
-              if (editor != null) ..._editorNotes(editor()),
-              if (from != null) ..._suggestionNotes(),
-            ],
+      notes: [
+        ...notes,
+        ?_imageFilesNote(message.images),
+        ..._placeNotes(from),
+        if (editor != null) ..._editorNotes(editor()),
+        if (from != null) ..._suggestionNotes(),
+      ],
     );
     _kernel.send(turn);
     if (targetIndex != null) {

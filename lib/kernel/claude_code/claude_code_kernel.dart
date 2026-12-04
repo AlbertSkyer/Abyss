@@ -1176,15 +1176,6 @@ class ClaudeCodeKernel
         emitInfoChanged();
       }
       _setHealth(KernelHealth.ready);
-      if (preview != null) {
-        // Settings apply to the next prompt; no eager CLI-only work here.
-        if (_pendingTitle case final title?) {
-          _pendingTitle = null;
-          _sentTitles.add(title);
-          _tell('rename_session', {'title': title, 'source': 'host'});
-        }
-        return;
-      }
       // Switched since it was started.
       _applySwitches();
       _syncGoal();
@@ -1333,9 +1324,6 @@ class ClaudeCodeKernel
     Map<String, Object?> fields = const {},
     Duration timeout = const Duration(seconds: 60),
   ]) async {
-    if (standaloneAcp && _turn == null && !_running) {
-      throw StateError('The ACP preview starts when a message is sent');
-    }
     await _ensureStarted();
     return _control!.request(subtype, fields, timeout);
   }
@@ -1354,9 +1342,6 @@ class ClaudeCodeKernel
   void prepare() {
     _releaseWanted = false;
     if (_health.status == KernelHealthStatus.failed) return;
-    // Looking at an ACP chat must not claim the single preview runtime.
-    // Start it only when there is a turn to run.
-    if (standaloneAcp && _turn == null) return;
     unawaited(_ensureStarted().catchError((_) {}));
   }
 
@@ -2002,7 +1987,6 @@ class ClaudeCodeKernel
     required int turns,
     String? lastSeen,
   }) {
-    if (standaloneAcp) return Future.value(false);
     final rewound = Completer<bool>();
     _writes = _writes
         .then(
@@ -2051,15 +2035,14 @@ class ClaudeCodeKernel
   }
 
   @override
-  bool get canFork =>
-      !standaloneAcp && _forkSession != null && _sessionId != null;
+  bool get canFork => _forkSession != null && _sessionId != null;
 
   /// Copied where the session is kept, as Claude Code wrote it so far: a
   /// turn running goes on here alone.
   @override
   Future<SessionRecord?> fork({String? before, required String title}) async {
     final (forkSession, id) = (_forkSession, _sessionId);
-    if (standaloneAcp || forkSession == null || id == null) return null;
+    if (forkSession == null || id == null) return null;
     final into = _newSessionId();
     try {
       final path = await forkSession(
@@ -5387,11 +5370,13 @@ class ClaudeCodeKernel
   (ModelProvider, ProviderModel)? get _custom => _resolveCustom(_model);
 
   /// Whether the model picked is Antigravity's, run on its CLI.
-  bool get _onAgy => switch (_custom) {
-    (final provider, final info) =>
-      provider.protocolOf(info) == ProviderProtocol.agy,
-    null => false,
-  };
+  bool get _onAgy =>
+      standaloneAcp ||
+      switch (_custom) {
+        (final provider, final info) =>
+          provider.protocolOf(info) == ProviderProtocol.agy,
+        null => false,
+      };
 
   /// The kernel endpoint id that [model] runs on.
   String _kernelIdOf(String? model) => switch (_resolveCustom(model)) {
