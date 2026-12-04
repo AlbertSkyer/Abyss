@@ -16,7 +16,6 @@ import '../claude_code/agent_task_ledger.dart';
 import '../claude_code/claude_code_transport.dart';
 import '../claude_code/local_claude_io.dart';
 import 'abyss_acp_preview_settings.dart';
-import 'abyss_agy_ownership.dart';
 import 'abyss_agy_preview_runtime.dart';
 import 'abyss_team_mcp.dart';
 import 'agy_transport_io.dart';
@@ -73,13 +72,7 @@ final class AbyssAcpPreviewHost {
     if (!AppEdition.isAbyss ||
         !enabled ||
         !launch.agy ||
-        !launch.persist ||
         RemoteLocation.isRemote(launch.cwd) ||
-        launch.approvesAll ||
-        launch.ownPrompt ||
-        launch.userServers ||
-        launch.sdkServers.isNotEmpty ||
-        launch.directories.isNotEmpty ||
         model == null ||
         model.isEmpty) {
       throw const ClaudeUnavailable('Standalone ACP preview is unavailable');
@@ -121,16 +114,10 @@ final class AbyssAcpPreviewHost {
       final core = await AgyTransport.start(
         launch,
         runtime: runtime,
-        standalonePreview: true,
-        primarySessionPolicy: acp.AgyPrimarySessionPolicy(
-          host: 'abyss-standalone-preview',
-          project: launch.cwd,
-          runtime: version,
-          policyVersion: 'abyss-standalone-preview-v1',
-          workspaceDir: runtime.workspace,
-        ),
-        ownership: AbyssAgyOwnership(
-          p.join(runtime.profile.root, '..', 'preview-primary.json'),
+        brainDir: p.join(
+          runtime.profile.geminiDirectory,
+          'antigravity-cli',
+          'brain',
         ),
       );
       if (team != null) {

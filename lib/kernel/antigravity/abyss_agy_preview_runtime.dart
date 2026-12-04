@@ -214,6 +214,7 @@ class AbyssAgyPreviewProfile {
   Future<AbyssAgyPreviewPrepared> prepare({
     File? binarySource,
     acp.AgyBuild? upgradeBuild,
+    String? workingDirectory,
   }) async {
     if (!_isAbyss) {
       throw const AbyssAgyGuardException(
@@ -276,7 +277,7 @@ class AbyssAgyPreviewProfile {
           '--process-per-session',
           '--include-default-customizations=false',
         ]),
-        workingDirectory: workspacePath,
+        workingDirectory: workingDirectory ?? workspacePath,
         environment: Map.unmodifiable(_environment()),
         includeParentEnvironment: false,
         geminiDirectory: geminiDirectory,
@@ -1131,8 +1132,6 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
         ? 'previous preview is still stopping'
         : _maintenance > 0
         ? 'maintenance operation in progress'
-        : !p.equals(p.normalize(p.absolute(cwd)), profile.workspacePath)
-        ? 'unexpected workspace directory'
         : null;
     if (reason != null) {
       throw acp.AgyUnavailable(
@@ -1142,7 +1141,13 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     }
     final starting = _starting = Completer<void>();
     try {
-      final prepared = await _prepare();
+      final prepared = await _prepare(workingDirectory: cwd);
+      if (!Directory(cwd).existsSync()) {
+        throw const acp.AgyUnavailable(
+          'The Antigravity preview process is unavailable',
+          detail: 'working directory does not exist',
+        );
+      }
       if (_closed || _stopping != null) {
         throw const acp.AgyUnavailable(
           'The Antigravity preview runtime has ended',
@@ -1366,8 +1371,19 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   });
 
   @override
-  Future<void> deleteSession(String sessionId) async =>
-      _unavailable('Deleting preview sessions is unavailable in this runtime');
+  Future<void> deleteSession(String sessionId) async {
+    if (sessionId.length < 8 || sessionId.contains(RegExp(r'[/\\.]'))) return;
+    final data = Directory(p.join(profile.geminiDirectory, 'antigravity-cli'));
+    if (!data.existsSync()) return;
+    await for (final entity in data.list(recursive: true, followLinks: false)) {
+      if (!p.basename(entity.path).startsWith(sessionId)) continue;
+      try {
+        await entity.delete(recursive: true);
+      } on FileSystemException {
+        // Gone already or held.
+      }
+    }
+  }
 
   /// Ends the lease's preview process and waits for it to exit.
   ///
@@ -1429,9 +1445,9 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   ///
   /// The guard's own exception stays internal: the host sees [AgyUnavailable],
   /// with `notInstalled` when that is what it takes.
-  Future<AbyssAgyPreviewPrepared> _prepare() async {
+  Future<AbyssAgyPreviewPrepared> _prepare({String? workingDirectory}) async {
     try {
-      return await profile.prepare();
+      return await profile.prepare(workingDirectory: workingDirectory);
     } on AbyssAgyGuardException catch (error) {
       final notInstalled = switch (error.code) {
         AbyssAgyGuardCode.binaryMissing ||
@@ -1534,6 +1550,4 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     process.exited.then<void>((_) => _live.remove(process)).ignore();
     return process;
   }
-
-  Never _unavailable(String message) => throw acp.AgyUnavailable(message);
 }

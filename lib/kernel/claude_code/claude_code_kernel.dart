@@ -940,7 +940,7 @@ class ClaudeCodeKernel
       // Counted again by the CLI it starts: until then, the window it has.
       _contextReported = false;
       _appliedSwitches = ExtensionSwitches.current();
-      final sdkServers = _context.chatOnly || guarded != null || preview != null
+      final sdkServers = _context.chatOnly || guarded != null
           ? const <String>[]
           : ClaudeSdkTools.serversFor(_cwd);
       final subagentPool =
@@ -981,17 +981,14 @@ class ClaudeCodeKernel
         }
       }
       _launchEnv = env;
-      final launch = _launched = guarded != null || preview != null
+      final launch = _launched = guarded != null
           ? ClaudeLaunch(
               cwd: _cwd,
-              // The host conversation id, whatever kernel it ran on before.
-              // A non-ACP conversation switching to the preview hands off its
-              // transcript; a fresh preview chat has none yet, so null.
               resume: _sessionId,
-              model: productHost == null && preview == null ? null : model,
-              effort: productHost == null && preview == null ? null : effort,
+              model: productHost == null ? null : model,
+              effort: productHost == null ? null : effort,
               agy: true,
-              permissionMode: _cliMode = preview != null ? _mode : 'default',
+              permissionMode: _cliMode = 'default',
               folderInstructions: false,
             )
           : ClaudeLaunch(

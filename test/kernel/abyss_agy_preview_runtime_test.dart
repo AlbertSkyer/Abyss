@@ -569,7 +569,7 @@ void main() {
     );
 
     test(
-      'refuses the real project cwd and allows concurrent live processes',
+      'uses the real project cwd, rejects missing cwd, and allows concurrent live processes',
       () async {
         final profile = makeProfile();
         await profile.prepare(binarySource: source);
@@ -577,17 +577,19 @@ void main() {
         final runtime = AbyssAgyPreviewRuntime(profile, launcher: launcher);
 
         await expectLater(
-          runtime.start(project.path),
+          runtime.start(p.join(project.path, 'does-not-exist')),
           throwsA(isA<acp.AgyUnavailable>()),
         );
-        await runtime.start(profile.workspacePath);
-        await runtime.start(profile.workspacePath);
+        await runtime.start(project.path);
+        await runtime.start(project.path);
         expect(launcher.specs, hasLength(2));
+        expect(launcher.specs[0].workingDirectory, project.path);
+        expect(launcher.specs[1].workingDirectory, project.path);
         await runtime.stopAll();
         expect(launcher.transports[0].closeCalled, isTrue);
         expect(launcher.transports[1].closeCalled, isTrue);
         // stopAll is reusable between leases: the next lease starts again.
-        await runtime.start(profile.workspacePath);
+        await runtime.start(project.path);
         expect(launcher.specs, hasLength(3));
         await runtime.stopAll();
         expect(launcher.transports.last.closeCalled, isTrue);
@@ -599,10 +601,7 @@ void main() {
       final runtime = AbyssAgyPreviewRuntime(profile);
       expect(await runtime.version(), isNull);
       runtime.warm();
-      await expectLater(
-        runtime.deleteSession('0123456789abcdef'),
-        throwsUnavailable(),
-      );
+      await runtime.deleteSession('0123456789abcdef');
 
       await profile.prepare(binarySource: source);
       expect(await runtime.version(), '1.5.20');

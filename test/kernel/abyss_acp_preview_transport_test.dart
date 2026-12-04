@@ -242,7 +242,7 @@ class _LeasedFixtureRuntime extends AbyssAgyPreviewRuntime {
   @override
   Future<AcpTransport> start(String cwd) async {
     expect(_active, isNull);
-    expect(cwd, workspace);
+    expect(Directory(cwd).existsSync(), isTrue);
     final agent = FixtureAgent(_ids[agents.length]);
     agents.add(agent);
     return _active = agent;
