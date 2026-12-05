@@ -207,6 +207,28 @@ void main() {
   });
 
   group('legacy migration and presets', () {
+    test('a preset restores independent files tabs in their own groups', () {
+      final source = dock()..open('source');
+      final controller = source.controller;
+      controller.registerPanels(['files:2', 'files:3']);
+      controller.open('files:2');
+      controller.open('files:3');
+      controller.move(
+        'files:2',
+        target: source.panelId('source'),
+        side: DockSide.right,
+      );
+      controller.move('files:3', target: 'files:2', side: DockSide.bottom);
+      final target = dock()..open('target');
+      expect(target.applyPreset(source.presetJson()), isTrue);
+      expect(target.openChats, ['target']);
+      for (final id in ['files:2', 'files:3']) {
+        expect(
+          target.controller.panelPlacement(id),
+          controller.panelPlacement(id),
+        );
+      }
+    });
     test('migrates grid tabs, ratios and old dock tools without main-chat', () {
       final chats = dock();
       final legacy = ChatGrid.fromJson({

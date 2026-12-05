@@ -612,7 +612,10 @@ class ChatDock<T extends Object> {
       _selectedPanel = selected is String && resolved.containsKey(selected)
           ? selected
           : _activeChat(completeRootValue) ?? restoredOrder.firstOrNull;
-      controller.registerPanels(resolved.keys);
+      controller.registerPanels([
+        ...resolved.keys,
+        ..._treePanels(completeRootValue).where(isFilesPanelId),
+      ]);
       if (!controller.replaceRoot(completeRootValue)) {
         // [completeRootValue] was validated, so this is only a fallback.
         controller.loadJson({
@@ -644,6 +647,8 @@ class ChatDock<T extends Object> {
     if (raw is! Map || raw['version'] != dockLayoutVersion) return null;
     final allowed = <String>{
       ...controller.availablePanelIds.where((id) => !id.startsWith('chat:')),
+      if (controller.availablePanelIds.contains(dockFilesPanelId))
+        ...filesPanelIdsInLayout(raw['root']),
       ...chats,
     }..remove(dockMainPanelId);
     final seen = <String>{};
@@ -722,8 +727,11 @@ class ChatDock<T extends Object> {
     }
 
     DockNode? chatRoot = _migrateGridGeometry(grid, gridGroups);
-    final toolRoot = _toolOnlyRoot(tools);
     final rawRoot = tools['root'];
+    if (controller.availablePanelIds.contains(dockFilesPanelId)) {
+      controller.registerPanels(filesPanelIdsInLayout(rawRoot));
+    }
+    final toolRoot = _toolOnlyRoot(tools);
     var inserted = false;
     DockNode? insertAtSlot(Object? raw) {
       if (raw is! Map) return null;
@@ -986,7 +994,10 @@ class ChatDock<T extends Object> {
       return false;
     }
 
-    controller.registerPanels(_threads.keys);
+    controller.registerPanels([
+      ..._threads.keys,
+      ..._treePanels(root).where(isFilesPanelId),
+    ]);
     final active = _selectedPanel;
     if (!_replaceRoot(root)) return false;
     if (active != null && groupFor(active) != null) {
@@ -1024,7 +1035,9 @@ class ChatDock<T extends Object> {
           if (id is! String || !seen.add(id)) continue;
           if (id == dockMainPanelId || id.startsWith('chat:')) {
             hasSlot = true;
-          } else if (controller.availablePanelIds.contains(id)) {
+          } else if (controller.availablePanelIds.contains(id) ||
+              (isFilesPanelId(id) &&
+                  controller.availablePanelIds.contains(dockFilesPanelId))) {
             panels.add(id);
           }
         }
@@ -1038,7 +1051,7 @@ class ChatDock<T extends Object> {
         }
         if (panels.isEmpty) return null;
         final requestedActive = raw['active'];
-        final groupId = chatGroups.isNotEmpty
+        final groupId = hasSlot
             ? 'chat-preset-${chatGroups.length - 1}'
             : _presetGroupId(raw['groupId'], 'tools-preset');
         return DockTabs(

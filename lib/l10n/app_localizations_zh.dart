@@ -14460,6 +14460,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get filePanelNewWindow => '新建文件窗口';
 
   @override
+  String get filePanelNewTab => '新建文件标签页';
+
+  @override
   String get filePanelDetach => '浮动文件面板';
 
   @override

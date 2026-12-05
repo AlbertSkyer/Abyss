@@ -24793,6 +24793,12 @@ abstract class AppLocalizations {
   /// **'New File Window'**
   String get filePanelNewWindow;
 
+  /// No description provided for @filePanelNewTab.
+  ///
+  /// In en, this message translates to:
+  /// **'New Files Tab'**
+  String get filePanelNewTab;
+
   /// No description provided for @filePanelDetach.
   ///
   /// In en, this message translates to:

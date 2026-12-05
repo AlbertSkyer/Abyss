@@ -39,6 +39,9 @@ class SidePanelTab {
   /// it is in front once more; none once it is asked for again.
   Offset? diffScroll;
 
+  /// An independent files tab remembers its source/preview choice on remount.
+  bool? showSource;
+
   /// Its file's text as edited, once read: kept while the tab is open (see
   /// [AgentSidePanel.keepEdit]); none for changes.
   SidePanelFileEdit? edit;
@@ -55,7 +58,10 @@ class SidePanelTab {
   void _dropEdit(AgentSidePanel panel) {
     final edit = this.edit;
     this.edit = null;
-    if (edit != null) {
+    if (edit == null) return;
+    if (panel._disposed) {
+      edit.dispose();
+    } else {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         // Its editor, gone, left its view in the controller.
         panel._keepViewState(path, edit.controller);
@@ -181,7 +187,12 @@ class SidePanelTabs {
 /// changes are listed are the window's, kept between runs ([toJson]); the
 /// tabs open are each conversation's own.
 class AgentSidePanel extends ChangeNotifier {
-  AgentSidePanel({Map<String, Object?>? state, this.onSave, this.settings}) {
+  AgentSidePanel({
+    Map<String, Object?>? state,
+    this.onSave,
+    this.settings,
+    bool ownTabs = false,
+  }) : _ownedTabs = ownTabs ? {} : null {
     IdeDiffOptions.instance.attach(settings);
     _read(state);
   }
@@ -399,6 +410,18 @@ class AgentSidePanel extends ChangeNotifier {
 
   final Expando<SidePanelTabs> _tabs = Expando();
 
+  // A dedicated dock panel owns its editors, including those hidden while it
+  // follows another conversation. Keep them enumerable for close/disposal.
+  final Map<Object, SidePanelTabs>? _ownedTabs;
+
+  Iterable<SidePanelTab> get ownedTabs sync* {
+    for (final tabs in _ownedTabs?.values ?? const <SidePanelTabs>[]) {
+      yield* tabs.files;
+      yield* tabs.diffs;
+      if (tabs.plan case final plan?) yield plan;
+    }
+  }
+
   /// Has the focus while it is anywhere in the panel: its keys (Close Tab)
   /// hold there. Of agents side by side, each pane's has its own
   /// ([focusNodeOf]).
@@ -444,8 +467,12 @@ class AgentSidePanel extends ChangeNotifier {
   }
 
   /// The tabs open for [conversation] (its session).
-  SidePanelTabs tabsOf(Object conversation) =>
-      _tabs[conversation] ??= SidePanelTabs();
+  SidePanelTabs tabsOf(Object conversation) {
+    if (_ownedTabs case final tabs?) {
+      return tabs.putIfAbsent(conversation, SidePanelTabs.new);
+    }
+    return _tabs[conversation] ??= SidePanelTabs();
+  }
 
   /// [to] has [from]'s panel as it was, its tabs and its being shown: the
   /// same conversation read anew.
@@ -991,6 +1018,10 @@ class AgentSidePanel extends ChangeNotifier {
   @override
   void dispose() {
     _disposed = true;
+    for (final tab in ownedTabs) {
+      tab._dropEdit(this);
+    }
+    _ownedTabs?.clear();
     highlights.dispose();
     focusNode.dispose();
     for (final node in _focusNodes.values) {

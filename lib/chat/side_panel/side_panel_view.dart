@@ -547,6 +547,7 @@ class AgentSidePanelView extends StatelessWidget {
     this.leading,
     this.windowTitleBar = true,
     this.section,
+    this.tabsKey,
     this.fileRoot,
     this.filePreviewsReadOnly = false,
     this.onOpenInFileWindow,
@@ -561,6 +562,11 @@ class AgentSidePanelView extends StatelessWidget {
   final SidePanelSection? section;
   final AgentSidePanel panel;
   final ChatSession session;
+
+  /// An independent files panel can retain its editors when the underlying
+  /// session is reloaded. File services and actions still use [session].
+  final Object? tabsKey;
+  Object get _tabsKey => tabsKey ?? session;
 
   /// Room kept at the left of its tabs: for the traffic lights, where it
   /// is at the window's top left.
@@ -695,7 +701,7 @@ class AgentSidePanelView extends StatelessWidget {
       UsageLedger.current,
     ]),
     builder: (context, _) {
-      final tabs = panel.tabsOf(session);
+      final tabs = panel.tabsOf(_tabsKey);
       if (section case final page?) return _page(context, tabs, page);
       // Its pages' tabs on the window's color, along its top as the
       // conversation's title bar is; the page on a card under them.
@@ -796,7 +802,7 @@ class AgentSidePanelView extends StatelessWidget {
               // Searching alone: a replace would write into a project this
               // panel only looks at.
               onOpen: (path, range, {required focusEditor}) async => panel.open(
-                session,
+                _tabsKey,
                 FileOpenRequest(
                   path,
                   range: FileLineRange(
@@ -860,7 +866,7 @@ class AgentSidePanelView extends StatelessWidget {
                               ? WindowControls.moveToTrash
                               : null,
                           onOpen: (path, _) =>
-                              panel.open(session, FileOpenRequest(path)),
+                              panel.open(_tabsKey, FileOpenRequest(path)),
                           // A paste, rename or delete that failed.
                           onError: (error) => _showFileError(context, error),
                           onOpenInTerminal: terminals == null
@@ -1097,7 +1103,7 @@ class AgentSidePanelView extends StatelessWidget {
       roots: roots,
       paths: _paths,
     );
-    panel.showSection(session, SidePanelSection.files);
+    panel.showSection(_tabsKey, SidePanelSection.files);
     unawaited(explorer.reveal(path));
   }
 
@@ -1226,7 +1232,7 @@ class AgentSidePanelView extends StatelessWidget {
   /// Closes [tabs], asking first whether to save those with unsaved
   /// changes.
   Future<void> _close(BuildContext context, List<SidePanelTab> tabs) =>
-      closeSidePanelTabs(context, panel, session, tabs);
+      closeSidePanelTabs(context, panel, _tabsKey, tabs);
 
   /// A tab's Close, Close Others, Close to the Right and Close All, for
   /// the tab [id] at [index] of [count]; [close] closes those it picks of
@@ -1285,7 +1291,7 @@ class AgentSidePanelView extends StatelessWidget {
       selected: active,
       leading: leading,
       onMove: (tab, index) =>
-          panel.moveTab(session, tab as SidePanelTab, index),
+          panel.moveTab(_tabsKey, tab as SidePanelTab, index),
       entries: [
         for (final (i, tab) in list.indexed)
           (
@@ -1302,7 +1308,7 @@ class AgentSidePanelView extends StatelessWidget {
                 status: tab.diff ? statuses[tab.path] : null,
                 dirty: tab.dirty,
                 preview: tab.preview,
-                onTap: () => panel.activate(session, tab),
+                onTap: () => panel.activate(_tabsKey, tab),
                 onDoubleTap: tab.preview ? () => panel.pin(tab) : null,
                 onClose: () => unawaited(_close(context, [tab])),
                 menu: () => _fileTabMenu(context, list, tab),
@@ -1412,7 +1418,7 @@ class AgentSidePanelView extends StatelessWidget {
     SidePanelTab tab, {
     bool plan = false,
   }) => FilePreview(
-    key: fileRoot != null
+    key: fileRoot != null || tabsKey != null
         ? ObjectKey(tab)
         : ValueKey((session, tab.path, tab.diff)),
     request: filePreviewsReadOnly
@@ -1428,6 +1434,8 @@ class AgentSidePanelView extends StatelessWidget {
     onEdit: (edit) => panel.keepEdit(tab, edit),
     diffScroll: tab.diffScroll,
     onDiffScrolled: (offset) => tab.diffScroll = offset,
+    showSource: tab.showSource,
+    onSourceChanged: tabsKey == null ? null : (value) => tab.showSource = value,
     // Where the file's tab was left before.
     viewState: tab.diff ? IdeViewState.empty : panel.viewStateOf(tab.path),
     onPreviewLeft: tab.diff
@@ -1445,7 +1453,7 @@ class AgentSidePanelView extends StatelessWidget {
         : IdeAgentEdit.inSession(session, tab.path),
     // In the tab of what was looked at last: one done, the next in its place.
     onOpenAgentChange: (path) => panel.open(
-      session,
+      _tabsKey,
       FileOpenRequest(path, agentChange: true, preview: true),
     ),
     highlights: panel.highlights,
@@ -1462,7 +1470,7 @@ class AgentSidePanelView extends StatelessWidget {
       if (root == null) return;
       final path = FileLink.resolvePath(request.path, root, paths: paths);
       if (path != null) {
-        panel.open(session, FileOpenRequest(path, range: request.range));
+        panel.open(_tabsKey, FileOpenRequest(path, range: request.range));
       }
     },
     language: !plan,

@@ -15292,6 +15292,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get filePanelNewWindow => 'New File Window';
 
   @override
+  String get filePanelNewTab => 'New Files Tab';
+
+  @override
   String get filePanelDetach => 'Float Files Panel';
 
   @override

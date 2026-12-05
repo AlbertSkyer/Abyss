@@ -83,6 +83,8 @@ class FilePreview extends StatefulWidget {
     this.onDiffScrolled,
     this.viewState = IdeViewState.empty,
     this.onPreviewLeft,
+    this.showSource,
+    this.onSourceChanged,
     this.watchDirectory,
     this.tailPollInterval,
   });
@@ -108,6 +110,10 @@ class FilePreview extends StatefulWidget {
 
   /// Told the line at the top of its markdown preview as that goes.
   final ValueChanged<int>? onPreviewLeft;
+
+  /// The source/preview choice kept by the tab, if it owns that state.
+  final bool? showSource;
+  final ValueChanged<bool>? onSourceChanged;
 
   /// The file's text as edited already (its tab's), to go on with: read
   /// anew in it where it is not changed.
@@ -207,7 +213,7 @@ class _FilePreviewState extends State<FilePreview> {
   List<List<TextSpan>?> _colors = const [];
 
   /// A markdown file's text rather than it rendered.
-  bool _source = false;
+  late bool _source = widget.showSource ?? false;
 
   /// A markdown file's text, rendered: its edit's, as it is edited.
   EditorDocumentModel? _markdown;
@@ -852,6 +858,7 @@ class _FilePreviewState extends State<FilePreview> {
                   : l10n.sidePanelSource,
               onPressed: () => setState(() {
                 _source = !_source;
+                widget.onSourceChanged?.call(_source);
                 if (!_source && _tailing) {
                   _stopTailWatch();
                   _tailing = false;

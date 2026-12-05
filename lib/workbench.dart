@@ -578,13 +578,19 @@ class _WorkbenchState extends State<Workbench>
 
   void _keepDock() {
     if (!_dockRestoring && AppEdition.isAbyss && _workspace.dockReady) {
-      _workspace.keepWorkbenchView({
+      final view = <String, Object?>{
         ...?_workspace.workbenchView,
         'shown': _docked,
         'width': _width.value,
         'dock': _dock.toJson(),
         'dockPresets': {..._dockPresets},
-      });
+      };
+      if (_main) {
+        view
+          ..remove('fixedFilesOwner')
+          ..['filesBindings'] = {..._filesBindings};
+      }
+      _workspace.keepWorkbenchView(view);
     }
   }
 
@@ -935,6 +941,9 @@ class _WorkbenchState extends State<Workbench>
     _restoreWorkbench();
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
+    if (_main && AppEdition.isAbyss) {
+      _workspace.addListener(_refreshFilesOwnerIds);
+    }
   }
 
   /// A conversation read anew elsewhere in the workspace (its session
@@ -1021,8 +1030,18 @@ class _WorkbenchState extends State<Workbench>
     if (_workspace.workbenchView case final view?) {
       _workspace.removeListener(_restoreWorkbench);
       if (_main && AppEdition.isAbyss) {
-        if (view['fixedFilesOwner'] case final String owner) {
-          _fixedFilesId = owner;
+        if (view['filesBindings'] case final Map bindings) {
+          for (final MapEntry(:key, :value) in bindings.entries) {
+            if (key is! String || !isFilesPanelId(key)) continue;
+            switch (value) {
+              case final String owner when owner.isNotEmpty:
+                _filesBindings[key] = owner;
+              case {'new': final String path, 'slot': final String slot}:
+                _filesBindings[key] = {'new': path, 'slot': slot};
+            }
+          }
+        } else if (view['fixedFilesOwner'] case final String owner) {
+          _filesBindings[dockFilesPanelId] = owner;
         }
       }
       if (view['dockPresets'] case final Map presets) {
@@ -1246,10 +1265,15 @@ class _WorkbenchState extends State<Workbench>
     _workspace.removeListener(_restoreWorkbench);
     _workspace.removeListener(_syncWorkspaceFolders);
     _workspace.removeListener(_reloadedElsewhere);
+    _workspace.removeListener(_refreshFilesOwnerIds);
     _givingWayTimer?.cancel();
     _sidePanel
       ..removeListener(_sidePanelChanged)
       ..dispose();
+    for (final panel in _filesPanels.values) {
+      panel.dispose();
+    }
+    _filesPanels.clear();
     for (final git in _sidePanelGits.values) {
       git.dispose();
     }
@@ -4489,21 +4513,127 @@ class _WorkbenchState extends State<Workbench>
   ChatSession? _detachedSession;
   final Set<ChatSession> _detachedFileSessions = {};
   bool _seedingDetachedFiles = false;
-  String? _fixedFilesId;
-  AgentThread? _fixedFilesDraftOwner;
-  AgentThread? get _fixedFilesOwner => _fixedFilesId == null
-      ? _fixedFilesDraftOwner
-      : _workspace.threads.where((t) => t.id == _fixedFilesId).firstOrNull;
+  final _filesBindings = <String, Object>{};
+  final _liveFilesOwners = <String, AgentThread>{};
+  final _filesPanels = <String, AgentSidePanel>{};
+  final _closingFilesPanels = <String>{};
+  int _filesPanelSerial = 1;
 
-  void _fixFilesTo(AgentThread? owner) {
+  AgentThread? _fixedFilesOwner(String id) {
+    final live = _liveFilesOwners[id];
+    if (live != null && !live.archived && _workspace.threads.contains(live)) {
+      return live;
+    }
+    final reference = _filesBindings[id];
+    if (reference == null) return null;
+    return _workspace.threads.where((thread) {
+      if (thread.archived) return false;
+      return switch (reference) {
+        final String owner => thread.id == owner,
+        final Map draft when thread.id == null =>
+          thread.project.path == draft['new'] &&
+              mapEquals(draft, _workspace.referenceOfThread(thread) as Map),
+        _ => false,
+      };
+    }).firstOrNull;
+  }
+
+  void _refreshFilesOwnerIds() {
+    var changed = false;
+    for (final id in _filesBindings.keys.toList()) {
+      final owner = _fixedFilesOwner(id);
+      if (owner == null) continue;
+      _liveFilesOwners[id] = owner;
+      if (owner.id case final sessionId? when _filesBindings[id] != sessionId) {
+        _filesBindings[id] = sessionId;
+        changed = true;
+      }
+    }
+    if (changed) _keepDock();
+  }
+
+  void _fixFilesTo(String id, AgentThread? owner) {
     setState(() {
-      _fixedFilesId = owner?.id;
-      _fixedFilesDraftOwner = _fixedFilesId == null ? owner : null;
+      if (owner == null) {
+        _filesBindings.remove(id);
+        _liveFilesOwners.remove(id);
+      } else {
+        _filesBindings[id] = _workspace.referenceOfThread(owner);
+        _liveFilesOwners[id] = owner;
+      }
     });
-    _workspace.keepWorkbenchView({
-      ...?_workspace.workbenchView,
-      'fixedFilesOwner': _fixedFilesId,
-    });
+    _keepDock();
+  }
+
+  AgentSidePanel _filesPanel(String id) => id == dockFilesPanelId
+      ? _sidePanel
+      : _filesPanels.putIfAbsent(
+          id,
+          () => AgentSidePanel(
+            settings: widget.settings?.files?.settings,
+            ownTabs: true,
+          ),
+        );
+
+  Object _filesTabsKey(String id, AgentThread owner) =>
+      id == dockFilesPanelId ? owner.session : owner;
+
+  String get _focusedFilesPanelId => switch (_dock.focusedGroup?.active) {
+    final id? when isFilesPanelId(id) => id,
+    _ => dockFilesPanelId,
+  };
+
+  void _newFilesPanel({String? beside}) {
+    final placement = beside == null ? null : _dock.panelPlacement(beside);
+    String id;
+    do {
+      id =
+          'files:${DateTime.now().microsecondsSinceEpoch}:${++_filesPanelSerial}';
+    } while (_dock.availablePanelIds.contains(id));
+    _dock.registerPanel(id);
+    if (placement == null ||
+        !_dock.insertPanel(
+          id,
+          groupId: placement.groupId,
+          index: placement.index + 1,
+        )) {
+      _dock.open(id);
+    }
+  }
+
+  Future<void> _closeFilesPanel(String id) async {
+    if (id == dockFilesPanelId) {
+      _dock.close(id);
+      return;
+    }
+    if (!_dock.openPanelIds.contains(id) ||
+        _transferringTabs.contains(id) ||
+        !_closingFilesPanels.add(id)) {
+      return;
+    }
+    try {
+      if (!await _confirmFileEdits([...?_filesPanels[id]?.ownedTabs]) ||
+          !mounted) {
+        return;
+      }
+      _forgetFilesPanel(id);
+    } finally {
+      _closingFilesPanels.remove(id);
+    }
+  }
+
+  // A preset only hides panels; explicit close releases state and bindings.
+  void _forgetFilesPanel(String id) {
+    _filesBindings.remove(id);
+    _liveFilesOwners.remove(id);
+    _dockKeys.remove(id);
+    final panel = _filesPanels.remove(id);
+    _dock.unregisterPanel(id);
+    // Editors are still mounted until the dock has rebuilt.
+    if (panel != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) => panel.dispose());
+    }
+    _keepDock();
   }
 
   bool _openingFilePanel = false;
@@ -4512,9 +4642,7 @@ class _WorkbenchState extends State<Workbench>
     final window = widget.window!;
     final spec = window.panel!;
     final anchor = _floatingOwner(spec);
-    final owner = spec.filesLocked
-        ? anchor
-        : _workspace.current ?? anchor;
+    final owner = spec.filesLocked ? anchor : _workspace.current ?? anchor;
     if (owner == null) {
       // Keep the last session long enough to offer to save its edits.
       if (_detachedOwner != null && mounted) {
@@ -4581,17 +4709,19 @@ class _WorkbenchState extends State<Workbench>
   }
 
   void _openPanelTabs(
-    ChatSession session,
+    Object tabsKey,
     List<FileOpenRequest> files,
-    String? activeFile,
-  ) {
+    String? activeFile, {
+    AgentSidePanel? panel,
+  }) {
+    final target = panel ?? _sidePanel;
     for (final file in files) {
-      _sidePanel.open(session, file);
+      target.open(tabsKey, file);
     }
-    final tabs = _sidePanel.tabsOf(session);
+    final tabs = target.tabsOf(tabsKey);
     if (tabs.files.where((tab) => tab.path == activeFile).firstOrNull
         case final active?) {
-      _sidePanel.activate(session, active);
+      target.activate(tabsKey, active);
     }
   }
 
@@ -4678,33 +4808,40 @@ class _WorkbenchState extends State<Workbench>
       }
       return;
     }
-    if (panel.kind == PanelKind.files) {
-      _fixFilesTo(panel.filesLocked ? owner : null);
+    final id = panel.tabId ?? panel.kind.name;
+    if (panel.kind == PanelKind.files && isFilesPanelId(id)) {
+      _dock.registerPanel(id);
+      _fixFilesTo(id, panel.filesLocked ? owner : null);
       if (owner != null) {
-        _openPanelTabs(owner.session, panel.tabs, panel.activeFile);
+        _openPanelTabs(
+          _filesTabsKey(id, owner),
+          panel.tabs,
+          panel.activeFile,
+          panel: _filesPanel(id),
+        );
       }
     }
-    final id = panel.tabId ?? panel.kind.name;
     if (panel.kind != PanelKind.files && owner != null) {
       _returnedToolOwners[id] = owner;
     }
     _dock.unblockPanel(id, groupId: panel.dockGroup, index: panel.dockIndex);
+    if (panel.dockGroup case final group? when panel.kind == PanelKind.files) {
+      _dock.restorePanelSplit(id, group, panel.state['dockReturnSplit']);
+    }
     _dock.open(id);
   }
 
-  AgentThread? get _filesOwner {
-    final fixed = _fixedFilesOwner;
-    if (fixed != null && _workspace.threads.contains(fixed)) return fixed;
-    return _agentThread ?? _workspace.current;
-  }
+  AgentThread? _filesOwner(String id) =>
+      _fixedFilesOwner(id) ?? _agentThread ?? _workspace.current;
 
-  void _toggleFilesLock(AgentThread owner) {
-    _fixFilesTo(identical(_fixedFilesOwner, owner) ? null : owner);
+  void _toggleFilesLock(String id) {
+    _fixFilesTo(id, _fixedFilesOwner(id) == null ? _filesOwner(id) : null);
   }
 
   Future<void> _openFloatingFiles(
     AgentThread owner, {
     FileOpenRequest? file,
+    String? filesPanelId,
   }) async {
     final windows = _windows;
     final id = owner.id;
@@ -4716,7 +4853,10 @@ class _WorkbenchState extends State<Workbench>
     }
     _openingFilePanel = true;
     try {
-      final tabs = _sidePanel.tabsOf(owner.session);
+      final tabs = filesPanelId == null
+          ? _sidePanel.tabsOf(owner.session)
+          : _filesPanel(filesPanelId)
+                .tabsOf(_filesTabsKey(filesPanelId, owner));
       final result = await windows.openFilePanel(
         id,
         projectPath: _detachedFiles
@@ -4826,8 +4966,11 @@ class _WorkbenchState extends State<Workbench>
       if (!identical(owner, moved) || !_workspace.isChatDetached(owner)) {
         return false;
       }
-    } else if (tab != null && !_dock.blockPanel(tab)) {
-      return false;
+    } else if (tab != null) {
+      if (spec.kind == PanelKind.files && isFilesPanelId(tab)) {
+        _dock.registerPanel(tab);
+      }
+      if (!_dock.blockPanel(tab)) return false;
     }
     if (owner != null) _floatingOwners[spec.id] = owner;
     if (spec.kind == PanelKind.scratch) {
@@ -4854,7 +4997,13 @@ class _WorkbenchState extends State<Workbench>
     if (!mounted || _windows?.panelFor(spec.id) != null) return;
     final owner = _floatingOwners.remove(spec.id);
     if (spec.tabId case final tab? when spec.kind != PanelKind.chat) {
-      _dock.unblockPanel(tab);
+      if (spec.kind == PanelKind.files &&
+          tab != dockFilesPanelId &&
+          !_dock.openPanelIds.contains(tab)) {
+        _forgetFilesPanel(tab);
+      } else {
+        _dock.unblockPanel(tab);
+      }
     }
     if (spec.kind == PanelKind.chat &&
         owner != null &&
@@ -4923,7 +5072,10 @@ class _WorkbenchState extends State<Workbench>
 
   Future<void> _floatDockTab(String id, Offset release) async {
     final windows = _windows;
-    if (windows == null || !windows.started || _transferringTabs.contains(id)) {
+    if (windows == null ||
+        !windows.started ||
+        _transferringTabs.contains(id) ||
+        _closingFilesPanels.contains(id)) {
       return;
     }
     if (windows.windowForTab(id) case final existing?) {
@@ -4935,18 +5087,23 @@ class _WorkbenchState extends State<Workbench>
     final chat = _workspace.chatDock.threadFor(id);
     final kind = chat != null
         ? PanelKind.chat
+        : isFilesPanelId(id)
+        ? PanelKind.files
         : PanelKind.values.asNameMap()[id];
     if (kind == null || (kind == PanelKind.scratch && _scratchOpening)) return;
-    AgentThread? sourceOfTool() => kind == PanelKind.files
-        ? _filesOwner
+    final isFiles = kind == PanelKind.files;
+    AgentThread? sourceOfTool() => isFiles
+        ? _filesOwner(id)
         : _returnedToolOwner(id) ?? _agentThread ?? _workspace.current;
     final owner = chat ?? sourceOfTool();
     _transferringTabs.add(id);
     final session = owner?.session;
-    final fileTabs = kind == PanelKind.files && session != null
-        ? _sidePanel.tabsOf(session)
-        : null;
+    final filesPanel = isFiles ? _filesPanel(id) : null;
+    final tabsKey = isFiles && owner != null ? _filesTabsKey(id, owner) : null;
+    final fileTabs = tabsKey == null ? null : filesPanel!.tabsOf(tabsKey);
     final original = [...?fileTabs?.files];
+    final filesLocked = isFiles && _fixedFilesOwner(id) != null;
+    final returnSplit = isFiles ? _dock.panelReturnSplit(id) : null;
     try {
       if (!await _confirmFileEdits(original) || !mounted) return;
       final approved = {
@@ -4984,13 +5141,18 @@ class _WorkbenchState extends State<Workbench>
             : _workspace.referenceOfThread(owner),
         dockGroup: placement.groupId,
         dockIndex: placement.index,
-        state: _panelRuntimeState(kind, owner),
+        state: {
+          ..._panelRuntimeState(kind, owner),
+          if (isFiles) 'filesLocked': filesLocked,
+          'dockReturnSplit': ?returnSplit,
+        },
         frame: frame,
         tabs: requests,
         activeFile: fileTabs?.active?.path,
         commit: () {
           if (!mounted ||
               _dock.panelPlacement(id) != placement ||
+              (isFiles && filesLocked != (_fixedFilesOwner(id) != null)) ||
               (owner != null &&
                   (!_workspace.threads.contains(owner) ||
                       !identical(owner.session, session))) ||
@@ -5014,9 +5176,9 @@ class _WorkbenchState extends State<Workbench>
           if (!moved) return false;
           if (owner != null) _floatingOwners[instance] = owner;
           if (kind == PanelKind.scratch) _holdFloatingScratch();
-          if (kind == PanelKind.files && session != null) {
+          if (tabsKey != null) {
             for (final tab in original) {
-              _sidePanel.close(session, tab);
+              filesPanel!.close(tabsKey, tab);
             }
           }
           return true;
@@ -5179,10 +5341,12 @@ class _WorkbenchState extends State<Workbench>
           },
           onClosePanel: (id) {
             final thread = _workspace.chatDock.threadFor(id);
-            if (thread == null) {
-              _dock.close(id);
-            } else {
+            if (thread != null) {
               _workspace.closeChatTab(thread);
+            } else if (isFilesPanelId(id)) {
+              unawaited(_closeFilesPanel(id));
+            } else {
+              _dock.close(id);
             }
           },
           onPanelMenu: _dockPanelMenu,
@@ -5246,7 +5410,7 @@ class _WorkbenchState extends State<Workbench>
   }
 
   void _dockPanelMenu(String id, Offset position) {
-    if ((id == 'files' && _main ? _filesOwner : null) case final owner?) {
+    if (_main && isFilesPanelId(id)) {
       final l10n = context.l10n;
       unawaited(
         showIdeMenu(
@@ -5254,10 +5418,19 @@ class _WorkbenchState extends State<Workbench>
           position: position,
           entries: [
             IdeMenuAction(
-              identical(_fixedFilesOwner, owner)
-                  ? l10n.filePanelUnlock
-                  : l10n.filePanelLock,
-              onSelected: () => _toggleFilesLock(owner),
+              l10n.filePanelNewTab,
+              onSelected: () => _newFilesPanel(beside: id),
+            ),
+            if (_filesOwner(id) != null)
+              IdeMenuAction(
+                _fixedFilesOwner(id) == null
+                    ? l10n.filePanelLock
+                    : l10n.filePanelUnlock,
+                onSelected: () => _toggleFilesLock(id),
+              ),
+            IdeMenuAction(
+              l10n.tabClose,
+              onSelected: () => unawaited(_closeFilesPanel(id)),
             ),
           ],
         ),
@@ -5298,63 +5471,75 @@ class _WorkbenchState extends State<Workbench>
     );
   }
 
-  List<HeaderMenuItem> _dockWindowItems() => [
-    for (final id in dockDefaultPanelIds.where((id) => id != dockMainPanelId))
-      HeaderMenuItem(
-        _dockTitle(id),
-        checked:
-            _dock.openPanelIds.contains(id) ||
-            _windows?.windowForTab(id) != null,
-        onSelected: () => _showDockTool(id),
-      ),
-    if ((_main && _windows?.started == true ? _filesOwner : null)
-        case final owner? when owner.id != null)
-      HeaderMenuItem(
-        context.l10n.filePanelNewWindow,
-        onSelected: () => unawaited(_openFloatingFiles(owner)),
-      ),
-    if (_main && _windows != null)
-      for (final window in _windows!.panelWindows)
+  List<HeaderMenuItem> _dockWindowItems() {
+    final filesPanelId = _focusedFilesPanelId;
+    return [
+      for (final id in dockDefaultPanelIds.where((id) => id != dockMainPanelId))
         HeaderMenuItem(
-          window.label(context.l10n),
-          onSelected: () => _windows!.focus(window),
+          id == dockFilesPanelId ? context.l10n.sidePanelFiles : _dockTitle(id),
+          checked:
+              _dock.openPanelIds.contains(id) ||
+              _windows?.windowForTab(id) != null,
+          onSelected: () => _showDockTool(id),
         ),
-    const HeaderMenuItem.rule(),
-    HeaderMenuItem(
-      context.l10n.dockFocusLayout,
-      onSelected: () => _applyDockPreset('focus'),
-    ),
-    HeaderMenuItem(
-      context.l10n.dockTeamLayout,
-      onSelected: () => _applyDockPreset('team'),
-    ),
-    HeaderMenuItem(
-      context.l10n.dockDevelopLayout,
-      onSelected: () => _applyDockPreset('development'),
-    ),
-    HeaderMenuItem(
-      context.l10n.dockResetLayout,
-      onSelected: () {
-        final defaults = DockController();
-        _workspace.chatDock.applyPreset(defaults.toJson());
-        defaults.dispose();
-      },
-    ),
-    HeaderMenuItem(
-      context.l10n.dockSaveLayout,
-      onSelected: () => unawaited(_saveDockPreset()),
-    ),
-    if (_dockPresets.isNotEmpty)
+      if (_main)
+        HeaderMenuItem(
+          context.l10n.filePanelNewTab,
+          onSelected: _newFilesPanel,
+        ),
+      if ((_main && _windows?.started == true
+              ? _filesOwner(filesPanelId)
+              : null)
+          case final owner? when owner.id != null)
+        HeaderMenuItem(
+          context.l10n.filePanelNewWindow,
+          onSelected: () =>
+              unawaited(_openFloatingFiles(owner, filesPanelId: filesPanelId)),
+        ),
+      if (_main && _windows != null)
+        for (final window in _windows!.panelWindows)
+          HeaderMenuItem(
+            window.label(context.l10n),
+            onSelected: () => _windows!.focus(window),
+          ),
+      const HeaderMenuItem.rule(),
       HeaderMenuItem(
-        context.l10n.dockManageLayouts,
-        onSelected: () => unawaited(_manageDockPresets()),
+        context.l10n.dockFocusLayout,
+        onSelected: () => _applyDockPreset('focus'),
       ),
-    for (final name in _dockPresets.keys)
       HeaderMenuItem(
-        name,
-        onSelected: () => _workspace.chatDock.applyPreset(_dockPresets[name]!),
+        context.l10n.dockTeamLayout,
+        onSelected: () => _applyDockPreset('team'),
       ),
-  ];
+      HeaderMenuItem(
+        context.l10n.dockDevelopLayout,
+        onSelected: () => _applyDockPreset('development'),
+      ),
+      HeaderMenuItem(
+        context.l10n.dockResetLayout,
+        onSelected: () {
+          final defaults = DockController();
+          _workspace.chatDock.applyPreset(defaults.toJson());
+          defaults.dispose();
+        },
+      ),
+      HeaderMenuItem(
+        context.l10n.dockSaveLayout,
+        onSelected: () => unawaited(_saveDockPreset()),
+      ),
+      if (_dockPresets.isNotEmpty)
+        HeaderMenuItem(
+          context.l10n.dockManageLayouts,
+          onSelected: () => unawaited(_manageDockPresets()),
+        ),
+      for (final name in _dockPresets.keys)
+        HeaderMenuItem(
+          name,
+          onSelected: () =>
+              _workspace.chatDock.applyPreset(_dockPresets[name]!),
+        ),
+    ];
+  }
 
   void _applyDockPreset(String preset) {
     final next = DockController(
@@ -5432,6 +5617,11 @@ class _WorkbenchState extends State<Workbench>
   String _dockTitle(String id) =>
       _workspace.chatDock.threadFor(id)?.localizedTitle(context.l10n) ??
       switch (id) {
+        _ when isFilesPanelId(id) => switch (_fixedFilesOwner(id)) {
+          final owner? =>
+            '${context.l10n.sidePanelFiles} · ${owner.localizedTitle(context.l10n)}',
+          null => context.l10n.sidePanelFiles,
+        },
         'main-chat' => context.l10n.dockMainChat,
         'team' => context.l10n.dockTeam,
         'scratch' => context.l10n.dockScratch,
@@ -5453,53 +5643,65 @@ class _WorkbenchState extends State<Workbench>
         child: _buildChat(showToggle: false, pane: chat, docked: true),
       );
     }
-    final thread = id == 'files'
-        ? _filesOwner
+    final thread = isFilesPanelId(id)
+        ? _filesOwner(id)
         : _returnedToolOwner(id) ?? _agentThread ?? _workspace.current;
+    if (isFilesPanelId(id) && _main) return _buildDockFiles(id, thread);
     if (id == 'scratch') return _buildScratchPanel(thread);
     if (thread == null) return const SizedBox.shrink();
     if (id == 'team') return _buildTeamPanel(thread);
-    if (id == 'files' && _main) {
-      final l10n = context.l10n;
-      final locked = identical(_fixedFilesOwner, thread);
-      return Column(
-        children: [
-          Row(
-            children: [
-              const SizedBox(width: 8),
-              Expanded(
-                child: Text(
-                  thread.localizedTitle(l10n),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                ),
-              ),
-              IdeActionButton(
-                key: const ValueKey('file-panel-lock'),
-                icon: locked ? Codicons.lock : Codicons.unlock,
-                checked: locked,
-                tooltip: locked ? l10n.filePanelUnlock : l10n.filePanelLock,
-                onPressed: () => _toggleFilesLock(thread),
-              ),
-              const SizedBox(width: 8),
-            ],
-          ),
-          Expanded(
-            child: _buildSidePanel(
-              thread,
-              section: SidePanelSection.files,
-              windowTitleBar: false,
-            ),
-          ),
-        ],
-      );
-    }
     final section = SidePanelSection.values
         .where((s) => s.name == id)
         .firstOrNull;
     return section == null
         ? const SizedBox.shrink()
         : _buildSidePanel(thread, section: section, windowTitleBar: false);
+  }
+
+  Widget _buildDockFiles(String id, AgentThread? owner) {
+    final l10n = context.l10n;
+    final locked = _fixedFilesOwner(id) != null;
+    return Column(
+      children: [
+        Row(
+          children: [
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                owner?.localizedTitle(l10n) ?? l10n.sidePanelFiles,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+              ),
+            ),
+            IdeActionButton(
+              key: id == dockFilesPanelId
+                  ? const ValueKey('file-panel-lock')
+                  : ValueKey('file-panel-lock:$id'),
+              icon: locked ? Codicons.lock : Codicons.unlock,
+              checked: locked,
+              tooltip: locked ? l10n.filePanelUnlock : l10n.filePanelLock,
+              onPressed: owner == null ? null : () => _toggleFilesLock(id),
+            ),
+            IdeActionButton(
+              icon: Codicons.add,
+              tooltip: l10n.filePanelNewTab,
+              onPressed: () => _newFilesPanel(beside: id),
+            ),
+            const SizedBox(width: 8),
+          ],
+        ),
+        Expanded(
+          child: owner == null
+              ? Center(child: Text(l10n.sidePanelNoFolder))
+              : _buildSidePanel(
+                  owner,
+                  section: SidePanelSection.files,
+                  windowTitleBar: false,
+                  filesPanelId: id,
+                ),
+        ),
+      ],
+    );
   }
 
   Widget _buildTeamPanel(AgentThread thread) => ListenableBuilder(
@@ -5885,6 +6087,7 @@ class _WorkbenchState extends State<Workbench>
     Widget? leading,
     bool windowTitleBar = true,
     SidePanelSection? section,
+    String? filesPanelId,
   }) {
     final location = thread.project.path;
     final multi = _workspace.multiRootAt(location);
@@ -5899,6 +6102,7 @@ class _WorkbenchState extends State<Workbench>
           leading: leading,
           windowTitleBar: windowTitleBar,
           section: section,
+          filesPanelId: filesPanelId,
         ),
       );
     }
@@ -5908,6 +6112,7 @@ class _WorkbenchState extends State<Workbench>
       leading: leading,
       windowTitleBar: windowTitleBar,
       section: section,
+      filesPanelId: filesPanelId,
     );
   }
 
@@ -5917,6 +6122,7 @@ class _WorkbenchState extends State<Workbench>
     Widget? leading,
     bool windowTitleBar = true,
     SidePanelSection? section,
+    String? filesPanelId,
   }) => ListenableBuilder(
     listenable: _worktreeSignals(thread),
     builder: (context, _) => _sidePanelViewOf(
@@ -5925,6 +6131,7 @@ class _WorkbenchState extends State<Workbench>
       leading: leading,
       windowTitleBar: windowTitleBar,
       section: section,
+      filesPanelId: filesPanelId,
     ),
   );
 
@@ -5934,6 +6141,7 @@ class _WorkbenchState extends State<Workbench>
     Widget? leading,
     bool windowTitleBar = true,
     SidePanelSection? section,
+    String? filesPanelId,
   }) {
     final spec = _detachedFiles ? widget.window?.panel : null;
     final location = widget.window?.panel?.projectPath ?? thread.project.path;
@@ -5941,8 +6149,11 @@ class _WorkbenchState extends State<Workbench>
     final multi = _workspace.multiRootAt(location);
     return AgentSidePanelView(
       section: section,
-      panel: _sidePanel,
+      panel: filesPanelId == null ? _sidePanel : _filesPanel(filesPanelId),
       session: thread.session,
+      tabsKey: filesPanelId == null
+          ? null
+          : _filesTabsKey(filesPanelId, thread),
       fileRoot: spec == null ? null : ProjectHost.of(location).pathOf(location),
       filePreviewsReadOnly: spec?.readOnly ?? false,
       onOpenInFileWindow:
@@ -6268,8 +6479,8 @@ class _WorkbenchState extends State<Workbench>
     }
     if (kind == 'files' &&
         (floating != null ||
-            (main._fixedFilesOwner != null &&
-                !identical(main._filesOwner, thread)))) {
+            (main._fixedFilesOwner(dockFilesPanelId) != null &&
+                !identical(main._filesOwner(dockFilesPanelId), thread)))) {
       unawaited(main._openFloatingFiles(thread, file: request));
       return;
     }

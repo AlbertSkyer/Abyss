@@ -23,6 +23,7 @@ import '../platform/local_paths.dart'
     if (dart.library.io) '../platform/local_paths_io.dart'
     as local;
 import '../theme/codicons.dart';
+import '../workspace/dock_layout.dart';
 import '../workspace/main_window.dart';
 import '../workspace/preference_store.dart';
 import '../workspace/quit_confirmation.dart';
@@ -223,6 +224,8 @@ class PanelSpec {
         (tab != null &&
             (kind == PanelKind.chat
                 ? !tab.startsWith('chat:')
+                : kind == PanelKind.files && AppEdition.isAbyss
+                ? !isFilesPanelId(tab)
                 : tab != kind.name))) {
       return null;
     }

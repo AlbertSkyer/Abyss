@@ -4,10 +4,11 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 const dockMainPanelId = 'main-chat';
+const dockFilesPanelId = 'files';
 const dockLayoutVersion = 1;
 const dockDefaultPanelIds = <String>[
   dockMainPanelId,
-  'files',
+  dockFilesPanelId,
   'changes',
   'terminal',
   'usage',
@@ -17,6 +18,15 @@ const dockDefaultPanelIds = <String>[
   'team',
   'scratch',
 ];
+
+bool isFilesPanelId(String id) =>
+    id == dockFilesPanelId || (id.startsWith('files:') && id.length > 6);
+
+Iterable<String> filesPanelIdsInLayout(Object? node) {
+  final ids = <String>{};
+  DockNode._collectPanelIds(node, ids);
+  return ids.where(isFilesPanelId);
+}
 
 enum DockAxis { horizontal, vertical }
 
@@ -239,6 +249,94 @@ class DockController extends ChangeNotifier {
       groupId: group.groupId,
       index: group.orderedPanelIds.indexOf(panelId),
     );
+  }
+
+  /// Captures the split that disappears when a floating panel alone in its
+  /// group leaves the dock. Its sibling group IDs anchor the return placement.
+  Map<String, Object?>? panelReturnSplit(String panelId) {
+    final group = _groupForPanel(_root, panelId);
+    if (group == null || group.orderedPanelIds.length != 1) return null;
+    Map<String, Object?>? find(DockNode node) {
+      if (node is! DockSplit) return null;
+      final first = identical(node.first, group);
+      if (first || identical(node.second, group)) {
+        return {
+          'axis': node.axis.name,
+          'ratio': node.ratio,
+          'first': first,
+          'anchors': _groupIds(first ? node.second : node.first).toList(),
+        };
+      }
+      return find(node.first) ?? find(node.second);
+    }
+
+    return find(_root);
+  }
+
+  static Iterable<String> _groupIds(DockNode node) sync* {
+    switch (node) {
+      case DockTabs():
+        yield node.groupId;
+      case DockSplit():
+        yield* _groupIds(node.first);
+        yield* _groupIds(node.second);
+    }
+  }
+
+  /// Recreates a former split beside its retained sibling. If the sibling's
+  /// structure changed while the panel was away, anchor to a surviving group.
+  bool restorePanelSplit(String panelId, String groupId, Object? placement) {
+    if (!_availablePanelIds.contains(panelId) ||
+        isPanelBlocked(panelId) ||
+        openPanelIds.contains(panelId) ||
+        _groupById(_root, groupId) != null ||
+        placement is! Map ||
+        placement['anchors'] is! List ||
+        placement['ratio'] is! num ||
+        placement['first'] is! bool) {
+      return false;
+    }
+    final axis = DockAxis.values.asNameMap()[placement['axis']];
+    if (axis == null) return false;
+    final anchors = (placement['anchors'] as List).whereType<String>().toSet();
+    if (anchors.isEmpty) return false;
+    DockNode? match(DockNode node) {
+      if (setEquals(_groupIds(node).toSet(), anchors)) return node;
+      return node is DockSplit ? match(node.first) ?? match(node.second) : null;
+    }
+
+    final sibling =
+        match(_root) ??
+        anchors.map((id) => _groupById(_root, id)).nonNulls.firstOrNull;
+    if (sibling == null) return false;
+    final restored = DockTabs(
+      groupId: groupId,
+      orderedPanelIds: [panelId],
+      active: panelId,
+    );
+    final first = placement['first'] == true;
+    DockNode replace(DockNode node) {
+      if (identical(node, sibling)) {
+        return DockSplit(
+          axis: axis,
+          ratio: (placement['ratio'] as num).toDouble(),
+          first: first ? restored : node,
+          second: first ? node : restored,
+        );
+      }
+      return node is DockSplit
+          ? node.copyWith(
+              first: replace(node.first),
+              second: replace(node.second),
+            )
+          : node;
+    }
+
+    _root = replace(_root);
+    _focusedGroupId = groupId;
+    if (_maximizedPanelId != null) _maximizedPanelId = panelId;
+    notifyListeners();
+    return true;
   }
 
   /// Takes [panelId] out of the tree while a window holds it and blocks every
@@ -747,8 +845,8 @@ class DockController extends ChangeNotifier {
   };
 
   /// Loads a map or encoded JSON string. Version 1 remains the wire format.
-  /// Valid `chat:` IDs are registered first so dynamic panels can restore.
-  /// Other IDs retain the available-panel whitelist and legacy sanitization.
+  /// Valid `chat:` IDs are registered before sanitizing. The workbench's
+  /// files IDs are registered by ChatDock before restoring its tree.
   /// Maximize state is deliberately not persisted.
   void loadJson(Object? json) {
     Object? value = json;

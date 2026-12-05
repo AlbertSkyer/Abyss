@@ -11059,6 +11059,7 @@
   "dockDevelopLayout": "Development",
   "filePanelDockBack": "Dock Back to Main Window",
   "filePanelNewWindow": "New File Window",
+  "filePanelNewTab": "New Files Tab",
   "filePanelDetach": "Float Files Panel",
   "filePanelLock": "Lock to Current Conversation",
   "filePanelUnlock": "Follow Active Conversation",
