@@ -4424,7 +4424,7 @@ class ClaudeCodeKernel
   @override
   String? get usageAccount {
     if (!_onAgy) return null;
-    final raw = AgyRuntime.local.signedInAccount?.trim();
+    final raw = _localAgyRuntime.signedInAccount?.trim();
     if (raw == null || raw.isEmpty) return null;
     return maskEmail(raw);
   }
