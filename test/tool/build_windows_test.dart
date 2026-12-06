@@ -3,9 +3,26 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
-import '../../tool/build_windows.dart' show mergeBuildEnvironment;
+import '../../tool/build_windows.dart'
+    show checkWindowsIrohAbi, mergeBuildEnvironment;
 
 void main() {
+  test('rejects a loadable DLL missing the screen transport export', () {
+    final dll = File(
+      '${Platform.environment['SystemRoot']}\\System32\\kernel32.dll',
+    );
+    expect(
+      () => checkWindowsIrohAbi(dll),
+      throwsA(
+        isA<ArgumentError>().having(
+          (error) => error.message,
+          'message',
+          contains('is missing bi_stream_send_raw'),
+        ),
+      ),
+    );
+  }, skip: !Platform.isWindows);
+
   test('Abyss installer packages its own independent browser host', () {
     final installer = File('tool/baocode.iss').readAsStringSync();
     expect(installer, contains('#define BinaryName "Abyss.exe"'));

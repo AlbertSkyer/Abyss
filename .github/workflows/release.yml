@@ -626,7 +626,10 @@ jobs:
           flutter-version: ${{ env.FLUTTER_VERSION }}
       # For `dart run tool/release_manifest.dart`: bao_iroh's build hook
       # runs for it too.
-      - uses: ./.github/actions/bao-iroh-prebuilt
+      - id: iroh
+        uses: ./.github/actions/bao-iroh-prebuilt
+      - if: steps.iroh.outputs.hit != 'true'
+        uses: ./.github/actions/setup-rust
       - uses: actions/download-artifact@v7
         with:
           path: dist

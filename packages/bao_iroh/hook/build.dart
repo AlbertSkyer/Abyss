@@ -4,18 +4,22 @@ import 'package:code_assets/code_assets.dart';
 import 'package:hooks/hooks.dart';
 import 'package:native_toolchain_rust/native_toolchain_rust.dart';
 
+import 'prebuilt.dart';
+
 /// Builds rust/ (iroh, and the C interface lib/src/ffi.dart binds) for
 /// the app's platform, for an app and for `dart test` alike. rustup has to
 /// be there: it fetches the version rust/rust-toolchain.toml names. The
 /// web has none.
 ///
-/// A library already built, at `build/prebuilt/<target>/`, is taken as it
-/// is: CI's, from the cache bao_iroh.yml fills for the sources as they are
-/// (release.yml and mobile.yml restore it). Nowhere else is there one.
+/// CI may provide a library at `build/prebuilt/<target>/`. Only use it if
+/// its source manifest matches this checkout; otherwise build with Cargo.
 void main(List<String> arguments) async {
   await build(arguments, (input, output) async {
     if (!input.config.buildCodeAssets) return;
-    final prebuilt = _prebuilt(input);
+    final root = Directory.fromUri(input.packageRoot);
+    final sources = rustBuildInputs(root);
+    output.dependencies.addAll(sources.map((file) => file.uri));
+    final prebuilt = _prebuilt(input, output, root, sources);
     if (prebuilt != null) {
       output.assets.code.add(
         CodeAsset(
@@ -25,7 +29,6 @@ void main(List<String> arguments) async {
           file: prebuilt.uri,
         ),
       );
-      output.dependencies.add(prebuilt.uri);
       return;
     }
     await const RustBuilder(assetName: 'src/ffi.dart')
@@ -33,7 +36,12 @@ void main(List<String> arguments) async {
   });
 }
 
-File? _prebuilt(BuildInput input) {
+File? _prebuilt(
+  BuildInput input,
+  BuildOutputBuilder output,
+  Directory root,
+  List<File> sources,
+) {
   final code = input.config.code;
   if (code.linkModePreference == LinkModePreference.static ||
       code.linkModePreference == LinkModePreference.preferStatic) {
@@ -62,8 +70,14 @@ File? _prebuilt(BuildInput input) {
     'bao_iroh',
     DynamicLoadingBundled(),
   );
-  final file = File.fromUri(
-    input.packageRoot.resolve('build/prebuilt/$triple/$name'),
-  );
-  return file.existsSync() ? file : null;
+  final dir = input.packageRoot.resolve('build/prebuilt/$triple/');
+  final file = File.fromUri(dir.resolve(name));
+  final stamp = File.fromUri(dir.resolve('checksums.sha256'));
+  // Watch the cache files when present without making an absent optional
+  // cache an always-dirty input to Flutter's build system.
+  output.dependencies.addAll([
+    if (file.existsSync()) file.uri,
+    if (stamp.existsSync()) stamp.uri,
+  ]);
+  return prebuiltMatches(root, sources, file, stamp) ? file : null;
 }

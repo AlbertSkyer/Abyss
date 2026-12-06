@@ -61,7 +61,7 @@
 // carrying them (tool/build_remote_server.dart), to upload with the
 // release.
 import 'dart:convert' show ascii, jsonDecode, jsonEncode;
-import 'dart:ffi' show Abi;
+import 'dart:ffi' show Abi, DynamicLibrary;
 import 'dart:io';
 
 import 'package:crypto/crypto.dart';
@@ -280,6 +280,16 @@ Future<void> main(List<String> arguments) async {
   }
   _step('Checking the bundle');
   _checkBundle(bundle, _required(product));
+  try {
+    checkWindowsIrohAbi(File('${bundle.path}\\bao_iroh.dll'));
+  } on ArgumentError catch (error) {
+    _fail(
+      '$error\n'
+      'Rebuild bao_iroh from the current Rust sources. If a stale DLL is in '
+      'packages/bao_iroh/build/prebuilt, remove or refresh it before rebuilding '
+      'the Windows bundle without --skip-build.',
+    );
+  }
   if (abyss) {
     _checkIndependentIdentity(bundle);
     for (final foreign in [
@@ -506,6 +516,18 @@ Map<String, String> mergeBuildEnvironment(
     ),
   )
   ..addAll(overrides);
+
+/// Rejects a transport DLL that could pair but cannot send screen packets.
+void checkWindowsIrohAbi(File dll) {
+  final library = DynamicLibrary.open(dll.absolute.path);
+  try {
+    if (!library.providesSymbol('bi_stream_send_raw')) {
+      throw ArgumentError('${dll.path} is missing bi_stream_send_raw.');
+    }
+  } finally {
+    library.close();
+  }
+}
 
 /// Stops unless [directory] holds every one of [required].
 void _checkBundle(Directory directory, List<String> required) {

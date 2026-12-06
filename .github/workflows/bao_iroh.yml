@@ -91,11 +91,16 @@ jobs:
           TARGETS: ${{ matrix.targets }}
           LIB: ${{ matrix.lib }}
         run: |
+          checksum=(sha256sum -b)
+          if [[ "$RUNNER_OS" == macOS ]]; then checksum=(shasum -b -a 256); fi
           for target in $TARGETS; do
             cargo build --release --locked --package bao_iroh --target "$target" \
               --target-dir "$RUNNER_TEMP/target"
-            mkdir -p "../build/prebuilt/$target"
-            cp "$RUNNER_TEMP/target/$target/release/$LIB" "../build/prebuilt/$target/"
+            bundle="build/prebuilt/$target"
+            mkdir -p "../$bundle"
+            cp "$RUNNER_TEMP/target/$target/release/$LIB" "../$bundle/"
+            (cd .. && git ls-files -z -- rust | xargs -0 "${checksum[@]}") > "../$bundle/checksums.sha256"
+            (cd .. && "${checksum[@]}" "$bundle/$LIB") >> "../$bundle/checksums.sha256"
           done
           ls -lR ../build/prebuilt
       - if: steps.cached.outputs.hit != 'true'
@@ -165,16 +170,22 @@ jobs:
           done
       - name: Build
         if: steps.cached.outputs.hit != 'true'
+        shell: bash
         working-directory: monad/packages/bao_iroh/rust
         env:
           TARGETS: ${{ matrix.targets }}
           LIB: ${{ matrix.lib }}
         run: |
+          checksum=(sha256sum -b)
+          if [[ "$RUNNER_OS" == macOS ]]; then checksum=(shasum -b -a 256); fi
           for target in $TARGETS; do
             cargo build --release --locked --package bao_iroh --target "$target" \
               --target-dir "$RUNNER_TEMP/target"
-            mkdir -p "../build/prebuilt/$target"
-            cp "$RUNNER_TEMP/target/$target/release/$LIB" "../build/prebuilt/$target/"
+            bundle="build/prebuilt/$target"
+            mkdir -p "../$bundle"
+            cp "$RUNNER_TEMP/target/$target/release/$LIB" "../$bundle/"
+            (cd .. && git ls-files -z -- rust | xargs -0 "${checksum[@]}") > "../$bundle/checksums.sha256"
+            (cd .. && "${checksum[@]}" "$bundle/$LIB") >> "../$bundle/checksums.sha256"
           done
           ls -lR ../build/prebuilt
       - if: steps.cached.outputs.hit != 'true'
