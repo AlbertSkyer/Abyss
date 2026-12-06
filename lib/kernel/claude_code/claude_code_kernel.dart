@@ -3783,7 +3783,7 @@ class ClaudeCodeKernel
     final request = (message['request'] as Map?)?.cast<String, Object?>();
     final control = _control;
     if (id == null || request == null || control == null) return;
-    if (_usingGuardedAcp || _usingAcpPreview) {
+    if (_usingGuardedAcp) {
       control.refuse(id, 'This ACP session does not expose host control tools');
       return;
     }
