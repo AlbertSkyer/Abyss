@@ -11143,6 +11143,57 @@ class AppLocalizationsEn extends AppLocalizations {
   String get browserSettingsOpen => 'Browser Settings';
 
   @override
+  String get browserDockTitle => 'Browser';
+
+  @override
+  String get browserDockNewTab => 'New Tab';
+
+  @override
+  String get browserDockAddressHint => 'Enter a URL';
+
+  @override
+  String get browserDockOpenExternal => 'Open in System Browser';
+
+  @override
+  String get browserDockAgentActive => 'An agent is using this tab';
+
+  @override
+  String get browserDockEmpty => 'No page open';
+
+  @override
+  String get browserDockEmptyDetail =>
+      'Open a tab to browse in Abyss\'s built-in browser.';
+
+  @override
+  String get browserDockRuntimeMissing => 'WebView2 Runtime is missing';
+
+  @override
+  String get browserDockRuntimeMissingDetail =>
+      'The built-in browser needs Microsoft Edge WebView2 Runtime. Install it, then reopen Abyss.';
+
+  @override
+  String get browserDockDownload => 'Download Runtime';
+
+  @override
+  String get browserDockInitializing => 'Starting the browser…';
+
+  @override
+  String get browserDockUnsupported =>
+      'The built-in browser is only available on Windows.';
+
+  @override
+  String get browserDockBack => 'Back';
+
+  @override
+  String get browserDockForward => 'Forward';
+
+  @override
+  String get browserDockReload => 'Reload';
+
+  @override
+  String get browserDockStop => 'Stop';
+
+  @override
   String get browserHistoryTitle => 'Debugging history';
 
   @override

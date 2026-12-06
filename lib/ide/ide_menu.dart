@@ -24,6 +24,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../browser/embedded_browser.dart';
 import '../chat/composer/composer_mock_data.dart' show fuzzyMatch;
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
@@ -159,10 +160,15 @@ Future<void> showIdeMenu(
   for (final scope in scopes) {
     scope.onMenu(true);
   }
+  final releaseOverlay = EmbeddedBrowserService.suspendOverlayIfSupported();
   final VoidCallback? chosen;
   try {
     chosen = await navigator.push(route);
+    // Keep the native child window suspended until the popup's reverse
+    // animation has finished, otherwise it can paint over the closing menu.
+    await route.completed;
   } finally {
+    releaseOverlay();
     for (final scope in scopes) {
       scope.onMenu(false);
     }
@@ -171,7 +177,6 @@ Future<void> showIdeMenu(
   // As VS Code runs a menu's action once the menu has hidden: after the
   // route has gone and given the focus back, so an action that takes the
   // focus (the Command Palette) keeps it.
-  await route.completed;
   await WidgetsBinding.instance.endOfFrame;
   chosen();
 }

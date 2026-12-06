@@ -5,6 +5,8 @@
 #include <optional>
 #include <utility>
 
+#include <abyss_webview/abyss_web_view_plugin_c_api.h>
+
 #include "flutter/generated_plugin_registrant.h"
 #include "hang_watchdog.h"
 #include "log_folder.h"
@@ -107,6 +109,9 @@ bool FlutterWindow::OnCreate() {
 }
 
 void FlutterWindow::OnDestroy() {
+  // Any embedded browser tab shown in the main view goes back to its own
+  // hidden host window before the view's HWND is destroyed.
+  AbyssWebViewPluginDetachView(0);
   // The IDE's windows first: their views are this engine's, which goes with
   // the controller below.
   SetObserver(nullptr, 0);

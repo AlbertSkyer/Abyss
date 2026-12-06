@@ -198,16 +198,41 @@ class BrowserBridge extends ChangeNotifier {
 
   final List<BrowserConnection> _connections = [];
 
-  /// The browsers whose extension is connected, the last to come first.
+  /// The browsers in this process: the embedded WebView (see
+  /// embedded_browser.dart), registered while its runtime is there.
+  final List<BrowserConnection> _embedded = [];
+
+  /// Registers a browser running in this process (the embedded one) as a
+  /// connection: the agents' tools then see it among [browsers], [active]
+  /// and [used] while [enabled].
+  void registerEmbedded(BrowserConnection connection) {
+    if (_embedded.any((other) => identical(other, connection))) return;
+    _embedded.add(connection);
+    _connected();
+  }
+
+  /// Lets a browser of this process go: its tabs are no longer the agents'.
+  void unregisterEmbedded(BrowserConnection connection) {
+    if (!_embedded.remove(connection)) return;
+    notifyListeners();
+  }
+
+  /// The browsers the agents may use: the embedded one first (Abyss's own,
+  /// unless [preferred] says otherwise), then the extensions, the last to
+  /// come first.
   List<BrowserConnection> get browsers => [
+    for (final connection in _embedded)
+      if (connection.compatible) connection,
     for (final connection in _connections.reversed)
       if (connection.browser != null && connection.compatible) connection,
   ];
 
   /// The browser the agents use: [preferred]'s while it is connected, the
   /// last connected otherwise (none chosen, or the one chosen closed);
-  /// null when none is.
+  /// null when none is, or while [enabled] is off (the built-in browser may
+  /// still be used by hand).
   BrowserConnection? get active {
+    if (!enabled) return null;
     final browsers = this.browsers;
     if (browsers.isEmpty) return null;
     if (chosen case final chosen?) return chosen;
@@ -246,6 +271,16 @@ class BrowserBridge extends ChangeNotifier {
   /// What the browsers tell, each with its connection.
   Stream<BrowserEvent> get events => _events.stream;
   final _events = StreamController<BrowserEvent>.broadcast();
+
+  /// Puts [message] in [events] from a browser of this process (the
+  /// embedded one): its events do not come from a host's socket.
+  void emit(
+    BrowserConnection connection,
+    String event,
+    Map<String, Object?> message,
+  ) {
+    _events.add(BrowserEvent(connection, event, message));
+  }
 
   /// Listens for the browsers' hosts, and tells the browsers where the host
   /// is: once a run.
@@ -396,7 +431,7 @@ class BrowserBridge extends ChangeNotifier {
     final server = _server;
     _server = null;
     for (final connection in [..._connections]) {
-      connection._close();
+      connection.close();
     }
     // Ours alone: another BaoCode's is left to it. Before the close, which
     // ends later: by then a start again may have bound it anew.
@@ -416,7 +451,7 @@ class BrowserBridge extends ChangeNotifier {
   }
 
   void _accept(Socket socket) {
-    final connection = BrowserConnection._(this, socket, token: _token);
+    final connection = _SocketBrowserConnection(this, socket, token: _token);
     _connections.add(connection);
   }
 
@@ -596,29 +631,18 @@ class BrowserEvent {
   int? get tabId => message['tabId'] as int?;
 }
 
-/// A browser's extension, through its host.
-class BrowserConnection {
-  BrowserConnection._(this._bridge, this._socket, {String? token})
-    : _token = token {
-    _socket.listen(
-      _read,
-      onDone: _close,
-      onError: (Object _) => _close(),
-      cancelOnError: true,
-    );
-    if (token != null) _unproven = Timer(const Duration(seconds: 5), _close);
-  }
+/// A browser the agents use: the user's own through its extension (its
+/// socket side, [_SocketBrowserConnection]), or the one in this process
+/// (embedded_browser.dart).
+abstract class BrowserConnection {
+  BrowserConnection(this._bridge);
 
   final BrowserBridge _bridge;
-  final Socket _socket;
 
-  /// Over loopback, the token its host has yet to say, in its hello, before
-  /// anything is taken from it: let go in a while without it ([_unproven]).
-  String? _token;
-  Timer? _unproven;
-
-  /// The most an unproven host's message may be: its hello's.
-  static const _helloLimit = 4096;
+  /// The bridge this browser is used through: [BrowserBridge.enabled] and
+  /// [BrowserBridge.emit].
+  @protected
+  BrowserBridge get bridge => _bridge;
 
   /// The extension's origin, as the browser told its host.
   String? origin;
@@ -630,13 +654,13 @@ class BrowserConnection {
   /// The extension's version.
   String? version;
 
-  /// The [BrowserBridge.protocol] the extension speaks: 1 for one from
+  /// The [BrowserBridge.protocol] the browser speaks: 1 for one from
   /// before it said.
   int protocol = 1;
 
   bool get compatible => protocol == BrowserBridge.protocol;
 
-  /// What the extension may be asked beyond the first methods (its
+  /// What the browser may be asked beyond the first methods (its
   /// CAPABILITIES): `cdp.session`, `call`, `subscribe`, `configure`. A new
   /// one comes with a new version of the extension, the protocol the same:
   /// what uses it asks [can] first.
@@ -703,33 +727,13 @@ class BrowserConnection {
       'turn on "Allow access to file URLs" (then try again; the extension '
       'reloads).';
 
-  int _lastId = 0;
-  final Map<int, Completer<Object?>> _pending = {};
-  final BytesBuilder _buffer = BytesBuilder(copy: false);
-  bool _closed = false;
-
-  /// Asks the extension [method] (see background.js): its result, or an
-  /// error thrown with what it said.
+  /// Asks the browser [method]: its result, or an error thrown with what
+  /// it said.
   Future<Object?> request(
     String method, [
     Map<String, Object?> params = const {},
     Duration timeout = const Duration(seconds: 30),
-  ]) {
-    if (_closed) {
-      return Future.error(StateError('The browser is no longer connected.'));
-    }
-    final id = ++_lastId;
-    final completer = Completer<Object?>();
-    _pending[id] = completer;
-    _write({'id': id, 'method': method, 'params': params});
-    return completer.future.timeout(
-      timeout,
-      onTimeout: () {
-        _pending.remove(id);
-        throw TimeoutException('The browser did not answer $method.');
-      },
-    );
-  }
+  ]);
 
   /// Asks a shared tab's page [method] of the DevTools protocol; with
   /// [sessionId], a session of the tab's (a frame's or a worker's, attached
@@ -763,10 +767,65 @@ class BrowserConnection {
       '$event',
   ];
 
-  /// Tells the extension how BaoCode wants it ([can] `configure`):
+  /// Tells the browser how BaoCode wants it ([can] `configure`):
   /// `followOpeners`, whether a tab a shared one opens is shared (on).
   Future<void> configure(Map<String, Object?> config) =>
       request('configure', config);
+
+  /// Stops using this browser: the host is let go, or its tabs closed.
+  void close();
+}
+
+/// A browser's extension, through its host: over the socket [BrowserBridge]
+/// listens on.
+class _SocketBrowserConnection extends BrowserConnection {
+  _SocketBrowserConnection(super._bridge, this._socket, {String? token})
+    : _token = token {
+    _socket.listen(
+      _read,
+      onDone: _close,
+      onError: (Object _) => _close(),
+      cancelOnError: true,
+    );
+    if (token != null) _unproven = Timer(const Duration(seconds: 5), _close);
+  }
+
+  final Socket _socket;
+
+  /// Over loopback, the token its host has yet to say, in its hello, before
+  /// anything is taken from it: let go in a while without it ([_unproven]).
+  String? _token;
+  Timer? _unproven;
+
+  /// The most an unproven host's message may be: its hello's.
+  static const _helloLimit = 4096;
+
+  int _lastId = 0;
+  final Map<int, Completer<Object?>> _pending = {};
+  final BytesBuilder _buffer = BytesBuilder(copy: false);
+  bool _closed = false;
+
+  @override
+  Future<Object?> request(
+    String method, [
+    Map<String, Object?> params = const {},
+    Duration timeout = const Duration(seconds: 30),
+  ]) {
+    if (_closed) {
+      return Future.error(StateError('The browser is no longer connected.'));
+    }
+    final id = ++_lastId;
+    final completer = Completer<Object?>();
+    _pending[id] = completer;
+    _write({'id': id, 'method': method, 'params': params});
+    return completer.future.timeout(
+      timeout,
+      onTimeout: () {
+        _pending.remove(id);
+        throw TimeoutException('The browser did not answer $method.');
+      },
+    );
+  }
 
   void _write(Map<String, Object?> message) {
     final body = utf8.encode(jsonEncode(message));
@@ -875,6 +934,9 @@ class BrowserConnection {
         _bridge._events.add(BrowserEvent(this, event, message));
     }
   }
+
+  @override
+  void close() => _close();
 
   void _close() {
     if (_closed) return;

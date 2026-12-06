@@ -10571,6 +10571,55 @@ class AppLocalizationsZh extends AppLocalizations {
   String get browserSettingsOpen => '浏览器设置';
 
   @override
+  String get browserDockTitle => '浏览器';
+
+  @override
+  String get browserDockNewTab => '新建标签页';
+
+  @override
+  String get browserDockAddressHint => '输入网址';
+
+  @override
+  String get browserDockOpenExternal => '在系统浏览器中打开';
+
+  @override
+  String get browserDockAgentActive => 'agent 正在使用此标签页';
+
+  @override
+  String get browserDockEmpty => '还没有打开页面';
+
+  @override
+  String get browserDockEmptyDetail => '新建一个标签页，在 Abyss 内置浏览器里浏览。';
+
+  @override
+  String get browserDockRuntimeMissing => '缺少 WebView2 运行时';
+
+  @override
+  String get browserDockRuntimeMissingDetail =>
+      '内置浏览器需要 Microsoft Edge WebView2 运行时。安装后重新打开 Abyss。';
+
+  @override
+  String get browserDockDownload => '下载运行时';
+
+  @override
+  String get browserDockInitializing => '正在启动浏览器…';
+
+  @override
+  String get browserDockUnsupported => '内置浏览器仅在 Windows 上可用。';
+
+  @override
+  String get browserDockBack => '后退';
+
+  @override
+  String get browserDockForward => '前进';
+
+  @override
+  String get browserDockReload => '重新加载';
+
+  @override
+  String get browserDockStop => '停止';
+
+  @override
   String get browserHistoryTitle => '调试记录';
 
   @override

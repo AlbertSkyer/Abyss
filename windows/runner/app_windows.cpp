@@ -6,6 +6,8 @@
 #include <algorithm>
 #include <utility>
 
+#include <abyss_webview/abyss_web_view_plugin_c_api.h>
+
 #include "attention.h"
 #include "utils.h"
 
@@ -240,6 +242,9 @@ bool IdeWindow::OnCreate() {
 }
 
 void IdeWindow::OnDestroy() {
+  // Any embedded browser tab shown in this view goes back to its own hidden
+  // host window before the view's HWND is destroyed (see AbyssWebViewPlugin).
+  AbyssWebViewPluginDetachView(view_id_);
   SetObserver(nullptr, 0);
   ReleaseView();
   if (controller_ != nullptr) {

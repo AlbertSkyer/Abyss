@@ -17,6 +17,7 @@ const dockDefaultPanelIds = <String>[
   'ports',
   'team',
   'scratch',
+  'browser',
 ];
 
 bool isFilesPanelId(String id) =>

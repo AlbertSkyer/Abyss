@@ -24,6 +24,7 @@ import '../remote/ssh_host.dart';
 import 'browser_analysis.dart';
 import 'browser_bridge.dart';
 import 'browser_records.dart';
+import 'embedded_browser.dart';
 import 'browser_steps.dart';
 import 'source_map.dart';
 
@@ -44,13 +45,25 @@ abstract final class BrowserTools {
 
   /// Starts the bridge to the user's browsers; gives the agents the tools
   /// while one has connected and the user lets them ([BrowserBridge.used]).
+  ///
+  /// In Abyss on Windows, its built-in WebView2 browser is started too: it
+  /// connects in process, and is registered with the bridge when its
+  /// runtime is there, so the tools are available without the extension.
+  /// Turning the tools off in Settings → Browser still stops them from
+  /// reaching its tabs, though the user may keep browsing by hand.
   static Future<void> start() async {
     final bridge = BrowserBridge.instance;
     // Not an app's test's: the socket and the browsers are the user's.
-    if (!bridge.supported || Platform.environment.containsKey('FLUTTER_TEST')) {
+    if (Platform.environment.containsKey('FLUTTER_TEST')) {
       return;
     }
-    void sync() => bridge.used ? register() : unregister();
+    if (EmbeddedBrowserService.supported) {
+      // Its registration notifies the bridge, which gives the tools then.
+      unawaited(EmbeddedBrowserService.autoStart());
+    }
+    if (!bridge.supported) return;
+    void sync() =>
+        bridge.used ? register(embeddedOnly: _onlyEmbedded) : unregister();
     sync();
     bridge.addListener(sync);
     // What the shared tabs do, kept from the moment they are shared.
@@ -69,22 +82,42 @@ abstract final class BrowserTools {
     _historyTool,
   ];
 
+  /// Whether the only browser the agents may use is the built-in one: then
+  /// just its ordinary page tools are given them ([EmbeddedBrowserConnection
+  /// .allowedTools]), the extension's debugging ones left out.
+  static bool get _onlyEmbedded {
+    final browsers = BrowserBridge.instance.browsers;
+    return browsers.isNotEmpty &&
+        browsers.every((browser) => browser is EmbeddedBrowserConnection);
+  }
+
+  /// Whether the tools were given for the built-in browser alone.
+  static bool _embeddedOnly = false;
+
   /// Takes the tools from the agents (Settings → Browser turned off).
   static void unregister() {
     if (!_registered) return;
     _registered = false;
+    _embeddedOnly = false;
     for (final tool in _all) {
       ClaudeSdkTools.unregister(tool.name);
     }
     ClaudeSdkTools.instruct('browser', null);
   }
 
-  /// Gives the agents the tools.
-  static void register() {
-    if (_registered) return;
+  /// Gives the agents the tools; with [embeddedOnly], the built-in
+  /// browser's ordinary page tools alone.
+  static void register({bool embeddedOnly = false}) {
+    if (_registered && _embeddedOnly == embeddedOnly) return;
+    if (_registered) unregister();
     _registered = true;
+    _embeddedOnly = embeddedOnly;
     ClaudeSdkTools.instruct('browser', rules);
     for (final tool in _all) {
+      if (embeddedOnly &&
+          !EmbeddedBrowserConnection.allowedTools.contains(tool.name)) {
+        continue;
+      }
       ClaudeSdkTools.register(
         ClaudeSdkTool(
           name: tool.name,
@@ -101,6 +134,10 @@ abstract final class BrowserTools {
               browserStepSummary(tool.name, input, output),
           files: tool.files,
           run: (raw, call) async {
+            // Refused even if a tool remains registered while both kinds
+            // of browser are connected: the built-in one must not take
+            // the extension's debugging, interception or evaluation work.
+            _checkEmbedded(tool.name);
             final input = numbersAsSchemaSays(tool.inputSchema, raw);
             final tabId = input['tabId'];
             if (tabId is! int) return tool.run(input, call);
@@ -117,6 +154,22 @@ abstract final class BrowserTools {
             return answer;
           },
         ),
+      );
+    }
+  }
+
+  /// Refuses [tool] when the agents' browser is the built-in one and the
+  /// tool is not one of its ordinary page tools.
+  static void _checkEmbedded(String tool) {
+    final browser = BrowserBridge.instance.active;
+    if (browser is EmbeddedBrowserConnection &&
+        !EmbeddedBrowserConnection.allowedTools.contains(tool)) {
+      throw BrowserError(
+        '$tool is not available with the built-in browser '
+        '(${browser.displayName}): it serves the ordinary page tools only '
+        '(tabs, open, navigate, snapshot, screenshot, click, type, press, '
+        'scroll). Its debugging and inspection tools need the browser '
+        'extension.',
       );
     }
   }
@@ -350,6 +403,12 @@ Do not use the browser tools to scrape or bulk-collect data from government, hea
     final bridge = BrowserBridge.instance;
     final browser = bridge.active;
     if (browser != null) return browser;
+    if (!bridge.enabled) {
+      throw StateError(
+        'The browser tools are turned off: the user can turn them on in '
+        'Settings → Browser.',
+      );
+    }
     if (bridge.otherApp) {
       throw StateError(
         'Another ${AppEdition.name} is connected to the browser: quit it first.',

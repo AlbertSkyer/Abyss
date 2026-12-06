@@ -20,6 +20,7 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
+import '../browser/embedded_browser.dart';
 import '../l10n/l10n.dart';
 import '../theme/codicons.dart';
 import '../theme/workbench_theme.dart' show themeColors;
@@ -86,35 +87,45 @@ Future<IdeDialogResult?> showIdeInputDialog(
   String? cancel = ideDialogCancel,
   IdeDialogType type = IdeDialogType.warning,
   Future<void>? dismiss,
-}) => showGeneralDialog<IdeDialogResult>(
-  context: context,
-  barrierDismissible: true,
-  barrierLabel: context.l10n.commonDismiss,
-  // `.monaco-dialog-modal-block.dimmed`: the same in every theme.
-  barrierColor: const Color(0x80000000),
-  // At once, as VS Code's; grown in where the motion is lively (the
-  // stash's panel).
-  transitionDuration: IdeMotion.livelyOf(context)
-      ? IdeMotion.enterDuration
-      : Duration.zero,
-  transitionBuilder: IdeMotion.livelyOf(context)
-      ? (context, animation, _, child) => IdeMotion.enter(animation, child)
-      : null,
-  pageBuilder: (context, _, _) => _IdeDialog(
-    message: message,
-    detail: detail,
-    buttons: [
-      ...buttons,
-      ?(cancel == ideDialogCancel ? context.l10n.commonCancel : cancel),
-    ],
-    cancels: cancel != null,
-    type: type,
-    inputs: inputs,
-    checkbox: checkbox,
-    checked: checked,
-    dismiss: dismiss,
-  ),
-);
+}) async {
+  final navigator = Navigator.of(context, rootNavigator: true);
+  final route = RawDialogRoute<IdeDialogResult>(
+    barrierDismissible: true,
+    barrierLabel: context.l10n.commonDismiss,
+    // `.monaco-dialog-modal-block.dimmed`: the same in every theme.
+    barrierColor: const Color(0x80000000),
+    // At once, as VS Code's; grown in where the motion is lively (the
+    // stash's panel).
+    transitionDuration: IdeMotion.livelyOf(context)
+        ? IdeMotion.enterDuration
+        : Duration.zero,
+    transitionBuilder: IdeMotion.livelyOf(context)
+        ? (context, animation, _, child) => IdeMotion.enter(animation, child)
+        : null,
+    pageBuilder: (context, _, _) => _IdeDialog(
+      message: message,
+      detail: detail,
+      buttons: [
+        ...buttons,
+        ?(cancel == ideDialogCancel ? context.l10n.commonCancel : cancel),
+      ],
+      cancels: cancel != null,
+      type: type,
+      inputs: inputs,
+      checkbox: checkbox,
+      checked: checked,
+      dismiss: dismiss,
+    ),
+  );
+  final releaseOverlay = EmbeddedBrowserService.suspendOverlayIfSupported();
+  try {
+    final result = await navigator.push(route);
+    await route.completed;
+    return result;
+  } finally {
+    releaseOverlay();
+  }
+}
 
 class _IdeDialog extends StatefulWidget {
   const _IdeDialog({

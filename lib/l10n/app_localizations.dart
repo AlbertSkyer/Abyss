@@ -18121,6 +18121,102 @@ abstract class AppLocalizations {
   /// **'Browser Settings'**
   String get browserSettingsOpen;
 
+  /// No description provided for @browserDockTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Browser'**
+  String get browserDockTitle;
+
+  /// No description provided for @browserDockNewTab.
+  ///
+  /// In en, this message translates to:
+  /// **'New Tab'**
+  String get browserDockNewTab;
+
+  /// No description provided for @browserDockAddressHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a URL'**
+  String get browserDockAddressHint;
+
+  /// No description provided for @browserDockOpenExternal.
+  ///
+  /// In en, this message translates to:
+  /// **'Open in System Browser'**
+  String get browserDockOpenExternal;
+
+  /// No description provided for @browserDockAgentActive.
+  ///
+  /// In en, this message translates to:
+  /// **'An agent is using this tab'**
+  String get browserDockAgentActive;
+
+  /// No description provided for @browserDockEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No page open'**
+  String get browserDockEmpty;
+
+  /// No description provided for @browserDockEmptyDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Open a tab to browse in Abyss\'s built-in browser.'**
+  String get browserDockEmptyDetail;
+
+  /// No description provided for @browserDockRuntimeMissing.
+  ///
+  /// In en, this message translates to:
+  /// **'WebView2 Runtime is missing'**
+  String get browserDockRuntimeMissing;
+
+  /// No description provided for @browserDockRuntimeMissingDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'The built-in browser needs Microsoft Edge WebView2 Runtime. Install it, then reopen Abyss.'**
+  String get browserDockRuntimeMissingDetail;
+
+  /// No description provided for @browserDockDownload.
+  ///
+  /// In en, this message translates to:
+  /// **'Download Runtime'**
+  String get browserDockDownload;
+
+  /// No description provided for @browserDockInitializing.
+  ///
+  /// In en, this message translates to:
+  /// **'Starting the browser…'**
+  String get browserDockInitializing;
+
+  /// No description provided for @browserDockUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'The built-in browser is only available on Windows.'**
+  String get browserDockUnsupported;
+
+  /// No description provided for @browserDockBack.
+  ///
+  /// In en, this message translates to:
+  /// **'Back'**
+  String get browserDockBack;
+
+  /// No description provided for @browserDockForward.
+  ///
+  /// In en, this message translates to:
+  /// **'Forward'**
+  String get browserDockForward;
+
+  /// No description provided for @browserDockReload.
+  ///
+  /// In en, this message translates to:
+  /// **'Reload'**
+  String get browserDockReload;
+
+  /// No description provided for @browserDockStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop'**
+  String get browserDockStop;
+
   /// No description provided for @browserHistoryTitle.
   ///
   /// In en, this message translates to:

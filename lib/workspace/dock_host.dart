@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/gestures.dart' show kMiddleMouseButton;
 import 'package:flutter/material.dart';
 
+import '../browser/embedded_browser.dart';
 import '../ide/ide_hover.dart';
 import '../theme/app_theme.dart';
 import '../theme/workbench_theme.dart';
@@ -617,11 +618,10 @@ class DockTab extends StatelessWidget {
       ),
     );
     if (groupId == null) return tab;
-    return Draggable<_DockDrag>(
+    return _DockDraggable(
       data: _DockDrag(panelId, groupId!),
       onDragStarted: onDragStarted,
       onDragEnd: onDragEnd,
-      dragAnchorStrategy: pointerDragAnchorStrategy,
       feedback: Material(
         color: Colors.transparent,
         child: DecoratedBox(
@@ -651,6 +651,76 @@ class DockTab extends StatelessWidget {
       child: tab,
     );
   }
+}
+
+/// Suspends the native WebView2 child window for the complete lifetime of a
+/// dock-tab drag. The state fallback also covers a drag whose source is
+/// removed while Flutter is disposing the gesture arena.
+class _DockDraggable extends StatefulWidget {
+  const _DockDraggable({
+    required this.data,
+    required this.feedback,
+    required this.childWhenDragging,
+    required this.child,
+    this.onDragStarted,
+    this.onDragEnd,
+  });
+
+  final _DockDrag data;
+  final Widget feedback;
+  final Widget childWhenDragging;
+  final Widget child;
+  final VoidCallback? onDragStarted;
+  final ValueChanged<DraggableDetails>? onDragEnd;
+
+  @override
+  State<_DockDraggable> createState() => _DockDraggableState();
+}
+
+class _DockDraggableState extends State<_DockDraggable> {
+  VoidCallback? _releaseOverlay;
+
+  void _start() {
+    if (_releaseOverlay != null) return;
+    _releaseOverlay = EmbeddedBrowserService.suspendOverlayIfSupported();
+    try {
+      widget.onDragStarted?.call();
+    } catch (_) {
+      _release();
+      rethrow;
+    }
+  }
+
+  void _release() {
+    final release = _releaseOverlay;
+    _releaseOverlay = null;
+    release?.call();
+  }
+
+  void _end(DraggableDetails details) {
+    try {
+      widget.onDragEnd?.call(details);
+    } finally {
+      _release();
+    }
+  }
+
+  @override
+  void dispose() {
+    _release();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Draggable<_DockDrag>(
+    data: widget.data,
+    onDragStarted: _start,
+    onDragEnd: _end,
+    dragAnchorStrategy: pointerDragAnchorStrategy,
+    feedback: widget.feedback,
+    childWhenDragging: widget.childWhenDragging,
+    child: widget.child,
+  );
 }
 
 class _DockGroupView extends StatefulWidget {
@@ -766,7 +836,16 @@ class _DockGroupViewState extends State<_DockGroupView> {
                 KeyedSubtree(
                   key: ValueKey('dock-panel-$panelId'),
                   child: Builder(
-                    builder: (context) => host.panelBuilder(context, panelId),
+                    builder: (context) => TickerMode(
+                      // IndexedStack keeps inactive panels mounted. Make the
+                      // active state observable to native child views as well
+                      // as to Flutter tickers, while retaining the ancestor's
+                      // hidden/maximized state.
+                      enabled:
+                          panelId == group.active &&
+                          TickerMode.valuesOf(context).enabled,
+                      child: host.panelBuilder(context, panelId),
+                    ),
                   ),
                 ),
             ],

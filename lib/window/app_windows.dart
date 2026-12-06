@@ -56,6 +56,7 @@ enum PanelKind {
   team,
   scratch,
   chat,
+  browser,
 }
 
 /// A panel: a window of its own, opened by [ownerId] (an agent's session,
@@ -509,6 +510,7 @@ class AppWindow {
       PanelKind.ports => l10n.sidePanelPorts,
       PanelKind.team => l10n.dockTeam,
       PanelKind.scratch => l10n.dockScratch,
+      PanelKind.browser => l10n.browserDockTitle,
       PanelKind.chat => switch (panel.state['title']) {
         final String title when title.isNotEmpty => title,
         _ => l10n.windowChatTitle,

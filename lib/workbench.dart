@@ -13,7 +13,9 @@ import 'package:path/path.dart' as p;
 
 import 'base/mouse_navigation.dart';
 import 'browser/browser_bridge.dart';
+import 'browser/browser_dock_panel.dart';
 import 'browser/browser_tools.dart';
+import 'browser/embedded_browser.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
 import 'usage/usage_tools.dart';
@@ -570,6 +572,7 @@ class _WorkbenchState extends State<Workbench>
   bool _scratchFocused = false;
 
   Timer? _dockSaveTimer;
+  StreamSubscription<void>? _embeddedRevealSubscription;
   void _dockChanged() {
     _dockSaveTimer?.cancel();
     _dockSaveTimer = Timer(const Duration(milliseconds: 200), _keepDock);
@@ -898,6 +901,7 @@ class _WorkbenchState extends State<Workbench>
       FileViews.registerOpener(webPageOpener);
       // The user's browsers, for agents (see browser_bridge.dart).
       unawaited(BrowserTools.start());
+      unawaited(EmbeddedBrowserService.autoStart());
       // Pictures, for agents, while an image model is turned on.
       ImageTools.start();
       // The calls kept and the models' prices, for agents.
@@ -908,6 +912,11 @@ class _WorkbenchState extends State<Workbench>
       PortForwards.instance.watch();
       OpenRequests.listen((paths) => unawaited(_openPaths(paths)));
       _workspace.addListener(_syncRecentMenu);
+      _embeddedRevealSubscription = EmbeddedBrowserService.instance
+          .revealRequests
+          .listen((_) {
+            if (mounted && AppEdition.isAbyss) _showDockTool('browser');
+          });
       _syncRecentMenu();
       _lifecycle = AppLifecycleListener(
         onResume: () => unawaited(_workspace.refresh()),
@@ -1239,6 +1248,7 @@ class _WorkbenchState extends State<Workbench>
       }
     }
     _dockSaveTimer?.cancel();
+    unawaited(_embeddedRevealSubscription?.cancel());
     if (AppEdition.isAbyss) _keepDock();
     _dock.removeListener(_dockChanged);
     if (!AppEdition.isAbyss) _dock.dispose();
@@ -4583,7 +4593,7 @@ class _WorkbenchState extends State<Workbench>
     _ => dockFilesPanelId,
   };
 
-  void _newFilesPanel({String? beside}) {
+  String _newFilesPanel({String? beside}) {
     final placement = beside == null ? null : _dock.panelPlacement(beside);
     String id;
     do {
@@ -4599,6 +4609,7 @@ class _WorkbenchState extends State<Workbench>
         )) {
       _dock.open(id);
     }
+    return id;
   }
 
   Future<void> _closeFilesPanel(String id) async {
@@ -4953,7 +4964,8 @@ class _WorkbenchState extends State<Workbench>
     final owner = _savedFloatingOwner(spec);
     if (owner == null &&
         spec.ownerReference != 'empty-workspace' &&
-        spec.kind != PanelKind.scratch) {
+        spec.kind != PanelKind.scratch &&
+        spec.kind != PanelKind.browser) {
       return false;
     }
     final tab = spec.tabId;
@@ -5213,6 +5225,9 @@ class _WorkbenchState extends State<Workbench>
     final section = SidePanelSection.values.asNameMap()[kind.name];
     final content = switch (kind) {
       PanelKind.scratch => _buildScratchPanel(owner),
+      PanelKind.browser => BrowserDockPanel(
+        service: EmbeddedBrowserService.instance,
+      ),
       _ when owner == null => Center(
         child: Text(
           spec.ownerReference == 'empty-workspace'
@@ -5617,6 +5632,7 @@ class _WorkbenchState extends State<Workbench>
   String _dockTitle(String id) =>
       _workspace.chatDock.threadFor(id)?.localizedTitle(context.l10n) ??
       switch (id) {
+        'browser' => context.l10n.browserDockTitle,
         _ when isFilesPanelId(id) => switch (_fixedFilesOwner(id)) {
           final owner? =>
             '${context.l10n.sidePanelFiles} · ${owner.localizedTitle(context.l10n)}',
@@ -5643,6 +5659,7 @@ class _WorkbenchState extends State<Workbench>
         child: _buildChat(showToggle: false, pane: chat, docked: true),
       );
     }
+    if (id == 'browser') return BrowserDockPanel(service: EmbeddedBrowserService.instance);
     final thread = isFilesPanelId(id)
         ? _filesOwner(id)
         : _returnedToolOwner(id) ?? _agentThread ?? _workspace.current;
@@ -6475,6 +6492,20 @@ class _WorkbenchState extends State<Workbench>
         when identical(view._detachedOwner, thread)) {
       view._sidePanel.open(thread.session, request, listAway: true);
       main._windows!.focus(floating!);
+      return;
+    }
+    if (kind == 'files' && AppEdition.isAbyss && main._main) {
+      final beside = main._dock.openPanelIds.any(isFilesPanelId)
+          ? main._dock.openPanelIds.where(isFilesPanelId).last
+          : null;
+      final panelId = main._newFilesPanel(beside: beside);
+      final filesPanel = main._filesPanel(panelId);
+      filesPanel.open(
+        main._filesTabsKey(panelId, thread),
+        request,
+        listAway: true,
+      );
+      if (_panelWindow) main._windows?.showChat();
       return;
     }
     if (kind == 'files' &&
