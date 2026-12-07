@@ -24877,6 +24877,12 @@ abstract class AppLocalizations {
   /// **'Development'**
   String get dockDevelopLayout;
 
+  /// No description provided for @dockDispatchLayout.
+  ///
+  /// In en, this message translates to:
+  /// **'Dispatch hub'**
+  String get dockDispatchLayout;
+
   /// No description provided for @filePanelDockBack.
   ///
   /// In en, this message translates to:

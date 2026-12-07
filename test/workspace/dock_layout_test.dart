@@ -430,4 +430,122 @@ void main() {
     }) as DockTabs;
     expect(node.orderedPanelIds, ['main-chat', 'files']);
   });
+
+  group('built-in dock presets', () {
+    test('focus preset keeps only the main conversation', () {
+      final root = buildDockPreset('focus');
+      expect(root, isA<DockTabs>());
+      final tabs = root as DockTabs;
+      expect(tabs.orderedPanelIds, ['main-chat']);
+      expect(tabs.active, 'main-chat');
+    });
+
+    test('team preset keeps agents above scratch beside the main chat', () {
+      final root = buildDockPreset('team');
+      final mainSplit = root as DockSplit;
+      expect(mainSplit.axis, DockAxis.horizontal);
+      expect((mainSplit.first as DockTabs).orderedPanelIds, ['main-chat']);
+
+      final right = mainSplit.second as DockSplit;
+      expect(right.axis, DockAxis.vertical);
+      final top = right.first as DockTabs;
+      expect(top.orderedPanelIds, ['team', 'agents']);
+      expect(top.active, 'agents');
+      final bottom = right.second as DockTabs;
+      expect(bottom.orderedPanelIds, ['scratch']);
+      expect(bottom.active, 'scratch');
+    });
+
+    test('development preset keeps files+changes left of main+terminal', () {
+      final root = buildDockPreset('development');
+      final mainSplit = root as DockSplit;
+      expect(mainSplit.axis, DockAxis.horizontal);
+      final left = mainSplit.first as DockTabs;
+      expect(left.orderedPanelIds, ['files', 'changes']);
+      expect(left.active, 'changes');
+
+      final right = mainSplit.second as DockSplit;
+      expect(right.axis, DockAxis.vertical);
+      expect((right.first as DockTabs).orderedPanelIds, ['main-chat']);
+      final bottom = right.second as DockTabs;
+      expect(bottom.orderedPanelIds, ['terminal']);
+      expect(bottom.active, 'terminal');
+    });
+
+    test('dispatch preset builds main + top-right + bottom-right groups', () {
+      final root = buildDockPreset('dispatch');
+      expect(root, isA<DockSplit>());
+      final mainSplit = root as DockSplit;
+      expect(mainSplit.axis, DockAxis.horizontal);
+
+      final main = mainSplit.first as DockTabs;
+      expect(main.orderedPanelIds, ['main-chat']);
+      expect(main.active, 'main-chat');
+
+      final right = mainSplit.second as DockSplit;
+      expect(right.axis, DockAxis.vertical);
+
+      final top = right.first as DockTabs;
+      expect(top.orderedPanelIds, ['agents', 'stash', 'changes']);
+      expect(top.active, 'agents');
+
+      final bottom = right.second as DockTabs;
+      expect(bottom.orderedPanelIds, ['usage', 'team']);
+      expect(bottom.active, 'usage');
+    });
+
+    test(
+      'stash is available as a standard panel without opening by default',
+      () {
+        expect(dockDefaultPanelIds, contains('stash'));
+        final controller = DockController();
+        addTearDown(controller.dispose);
+        expect(controller.openPanelIds, isNot(contains('stash')));
+        expect(controller.open('stash'), isTrue);
+      },
+    );
+
+    test('dispatch preset reuses only default panel IDs', () {
+      final controller = DockController(
+        availablePanelIds: dockDefaultPanelIds,
+        root: buildDockPreset('dispatch'),
+      );
+      addTearDown(controller.dispose);
+      expect(controller.openPanelIds, {
+        'main-chat',
+        'agents',
+        'stash',
+        'changes',
+        'usage',
+        'team',
+      });
+      expect(
+        controller.openPanelIds.every(dockDefaultPanelIds.contains),
+        isTrue,
+      );
+    });
+
+    test('dispatch preset round trips through JSON without loss', () {
+      final controller = DockController(
+        availablePanelIds: dockDefaultPanelIds,
+        root: buildDockPreset('dispatch'),
+      );
+      addTearDown(controller.dispose);
+      final node = DockNode.fromJson(buildDispatchDockPreset().toJson());
+      expect(node.toJson(), buildDispatchDockPreset().toJson());
+
+      final restored = DockController.fromJson(jsonEncode(controller.toJson()));
+      addTearDown(restored.dispose);
+      expect(restored.toJson(), controller.toJson());
+      expect(restored.openPanelIds, controller.openPanelIds);
+      expect(_group(restored.root, 'stash').orderedPanelIds, [
+        'agents',
+        'stash',
+        'changes',
+      ]);
+      expect(_group(restored.root, 'stash').active, 'agents');
+      expect(_group(restored.root, 'usage').active, 'usage');
+      expect(_group(restored.root, 'main-chat').active, 'main-chat');
+    });
+  });
 }

@@ -57,6 +57,7 @@ enum PanelKind {
   scratch,
   chat,
   browser,
+  stash,
 }
 
 /// A panel: a window of its own, opened by [ownerId] (an agent's session,
@@ -511,6 +512,7 @@ class AppWindow {
       PanelKind.team => l10n.dockTeam,
       PanelKind.scratch => l10n.dockScratch,
       PanelKind.browser => l10n.browserDockTitle,
+      PanelKind.stash => l10n.stashTitle,
       PanelKind.chat => switch (panel.state['title']) {
         final String title when title.isNotEmpty => title,
         _ => l10n.windowChatTitle,

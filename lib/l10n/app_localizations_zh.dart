@@ -14503,6 +14503,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get dockDevelopLayout => '开发工作区';
 
   @override
+  String get dockDispatchLayout => '工单调度';
+
+  @override
   String get filePanelDockBack => '停靠回主窗口';
 
   @override

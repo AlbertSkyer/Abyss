@@ -16,9 +16,11 @@ import 'package:baocode/sidebar/sidebar.dart' show SidebarIconButton;
 import 'package:baocode/stash/stash_thread_view.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/stash/stash_view.dart';
+import 'package:baocode/stash/stash_welcome.dart';
 import 'package:baocode/chat/chat_session.dart' show ComposerMessage;
 import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/codicons.dart';
+import 'package:baocode/workspace/title_bar_double_click.dart';
 import 'package:baocode/workspace/workspace.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
@@ -168,21 +170,29 @@ void main() {
   Future<void> pumpView(
     WidgetTester tester, {
     int? open,
+    Size? dockSize,
     ValueChanged<AgentThread>? onOpenAgent,
   }) async {
     tester.view.physicalSize = const Size(1400, 800);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
+    final view = StashView(
+      controller: controller,
+      onClose: dockSize == null ? _noop : null,
+      onOpenAgent: onOpenAgent ?? (_) {},
+      initial: open,
+      embedded: dockSize != null,
+    );
     await tester.pumpWidget(
       MaterialApp(
         localizationsDelegates: const [AppLocalizations.delegate],
         home: Material(
-          child: StashView(
-            controller: controller,
-            onClose: () {},
-            onOpenAgent: onOpenAgent ?? (_) {},
-            initial: open,
-          ),
+          child: dockSize == null
+              ? view
+              : Align(
+                  alignment: Alignment.topRight,
+                  child: SizedBox.fromSize(size: dockSize, child: view),
+                ),
         ),
       ),
     );
@@ -324,6 +334,146 @@ void main() {
     expect(id, blank.id);
     expect(store.byId(id)!.project, '/p/app');
     expect(store.byId(id)!.isDraft, isTrue);
+  });
+
+  testWidgets(
+    'a mounted but inactive Stash dock tab leaves welcome to the page',
+    (tester) async {
+      controller.welcomed = false;
+      const agents = Text('Agents');
+      await tester.pumpWidget(
+        MaterialApp(
+          localizationsDelegates: const [AppLocalizations.delegate],
+          home: Material(
+            child: IndexedStack(
+              children: [
+                agents,
+                StashView(
+                  controller: controller,
+                  embedded: true,
+                  onOpenAgent: (_) {},
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(StashView, skipOffstage: false), findsOneWidget);
+      expect(find.byWidget(agents).hitTestable(), findsOneWidget);
+      expect(find.byType(StashWelcome), findsNothing);
+      expect(controller.welcomed, isFalse);
+
+      await unmount(tester);
+      await pumpView(tester);
+      expect(find.byType(StashWelcome), findsOneWidget);
+      expect(controller.welcomed, isTrue);
+      await unmount(tester);
+    },
+  );
+
+  Finder stashButton(String label) => find.byWidgetPredicate(
+    (widget) => widget is SidebarIconButton && widget.tooltip == label,
+  );
+
+  testWidgets('embedded right pane can search, filter and work on a stash', (
+    tester,
+  ) async {
+    final l10n = englishLocalizations;
+    final note = (await tester.runAsync(() async {
+      await store.create(body: 'Keep another note');
+      final note = await store.create(body: 'Retry uploads\n\nOn 503');
+      await store.update(note.id, (note) {
+        note.status = StashStatus.requirement;
+        note.suggestedProject =
+            '/some/very-long-project-name-for-a-narrow-pane';
+        note.threads.add(
+          const StashThreadLink(
+            session: 'not-listed',
+            project: '/elsewhere',
+            title: 'A very long conversation title about retrying uploads',
+          ),
+        );
+      });
+      return note;
+    }))!;
+    await pumpView(tester, dockSize: const Size(320, 350));
+    expect(find.byType(TitleBarDoubleClick), findsNothing);
+    expect(stashButton(l10n.stashClose), findsNothing);
+    await tester.tap(stashButton(l10n.stashMore));
+    await tester.pumpAndSettle();
+    expect(find.text(l10n.revealInFileManager), findsOneWidget);
+    expect(find.text(l10n.stashClose), findsNothing);
+    await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    final search = find.byType(TextField);
+    await tester.enterText(search, 'Retry');
+    await tester.pumpAndSettle();
+    expect(find.text('Keep another note'), findsNothing);
+    expect(find.text(l10n.stashAiSearch), findsOneWidget);
+
+    await tester.tap(find.text(l10n.stashFilterOpen));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(l10n.stashFilterAnyStatus));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Retry uploads'));
+    await tester.pumpAndSettle();
+    expect(StashNoteEditorState.showing(note.id)?.markdown, contains('On 503'));
+    final done = find.text(l10n.stashMarkDone);
+    await tester.ensureVisible(done);
+    await tester.pumpAndSettle();
+    await tester.tap(done);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(store.byId(note.id)!.status, StashStatus.done);
+    await tester.tap(stashButton(l10n.stashCloseDetail));
+    await tester.pumpAndSettle();
+    expect(find.byType(StashDetail), findsNothing);
+    expect(tester.widget<TextField>(search).controller!.text, 'Retry');
+    expect(find.text('Retry uploads'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await unmount(tester);
+  });
+
+  testWidgets('embedded minimum dock size keeps search and draft accessible', (
+    tester,
+  ) async {
+    final l10n = englishLocalizations;
+    // 120px split extent minus the 36px dock tab strip.
+    await pumpView(tester, dockSize: const Size(120, 84));
+    final search = find.byType(TextField);
+    await tester.enterText(search, 'narrow');
+    await tester.pumpAndSettle();
+    final aiSearch = find.text(l10n.stashAiSearch);
+    await tester.ensureVisible(aiSearch);
+    await tester.pumpAndSettle();
+    expect(aiSearch.hitTestable(), findsOneWidget);
+
+    await tester.tap(stashButton(l10n.stashNewTooltip));
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(
+        () => Future<void>.delayed(const Duration(milliseconds: 20)),
+      );
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    final draft = store.notes.single;
+    expect(draft.isDraft, isTrue);
+    final editor = find.byType(StashNoteEditor);
+    expect(tester.getSize(editor).height, greaterThan(20));
+    expect(tester.testTextInput.hasAnyClients, isTrue);
+    tester.testTextInput.enterText('A draft in the dock');
+    await tester.pump();
+    expect(
+      StashNoteEditorState.showing(draft.id)?.markdown,
+      'A draft in the dock',
+    );
+    await tester.tap(stashButton(l10n.stashCloseDetail));
+    await tester.pumpAndSettle();
+    expect(find.byType(StashDetail), findsNothing);
+    expect(stashButton(l10n.stashNewTooltip).hitTestable(), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await unmount(tester);
   });
 
   testWidgets('the line between the cards and the stash drags, the width '
@@ -593,9 +743,10 @@ void main() {
     Finder action(String tooltip) => find.byWidgetPredicate(
       (widget) => widget is IdeHover && widget.message == tooltip,
     );
-    expect(action('Implement in BaoCode'), findsOneWidget);
-    expect(action('More'), findsWidgets);
-    await tester.tap(action('Mark Done'));
+    final l10n = englishLocalizations;
+    expect(action(l10n.stashImplement), findsOneWidget);
+    expect(action(l10n.stashMore), findsWidgets);
+    await tester.tap(action(l10n.stashMarkDone));
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
     expect(store.byId(note.id)!.status, StashStatus.done);

@@ -14,6 +14,7 @@ const dockDefaultPanelIds = <String>[
   'usage',
   'plan',
   'agents',
+  'stash',
   'ports',
   'team',
   'scratch',
@@ -22,6 +23,71 @@ const dockDefaultPanelIds = <String>[
 
 bool isFilesPanelId(String id) =>
     id == dockFilesPanelId || (id.startsWith('files:') && id.length > 6);
+
+/// Builds the "dispatch hub" preset tree: [dockMainPanelId] on the left,
+/// `agents` + `stash` + `changes` (agents active) on the top right and
+/// `usage` + `team` (usage active) on the bottom right.
+DockNode buildDispatchDockPreset() {
+  return DockSplit(
+    axis: DockAxis.horizontal,
+    ratio: 0.68,
+    first: DockTabs(
+      groupId: 'dispatch-main',
+      orderedPanelIds: const [dockMainPanelId],
+      active: dockMainPanelId,
+    ),
+    second: DockSplit(
+      axis: DockAxis.vertical,
+      ratio: 0.5,
+      first: DockTabs(
+        groupId: 'dispatch-agents',
+        orderedPanelIds: const ['agents', 'stash', 'changes'],
+        active: 'agents',
+      ),
+      second: DockTabs(
+        groupId: 'dispatch-usage',
+        orderedPanelIds: const ['usage', 'team'],
+        active: 'usage',
+      ),
+    ),
+  );
+}
+
+/// Builds the dock tree for a named built-in layout preset. `focus`, `team`
+/// and `development` mirror the workbench presets; `dispatch` reuses only
+/// [dockDefaultPanelIds] panel IDs. Any other name falls back to `focus`
+/// (the lone [dockMainPanelId]). The result is geometry only: group IDs and
+/// ratios are stable, so callers can serialize it as a preset.
+DockNode buildDockPreset(String preset) {
+  if (preset == 'dispatch') return buildDispatchDockPreset();
+  final controller = DockController(
+    availablePanelIds: dockDefaultPanelIds,
+    root: DockTabs(
+      groupId: 'main',
+      orderedPanelIds: const [dockMainPanelId],
+      active: dockMainPanelId,
+    ),
+  );
+  try {
+    if (preset == 'team') {
+      controller
+        ..open('team')
+        ..open('agents')
+        ..open('scratch')
+        ..move('scratch', target: 'team', side: DockSide.bottom);
+    } else if (preset == 'development') {
+      controller
+        ..open('files')
+        ..move('files', target: dockMainPanelId, side: DockSide.left)
+        ..open('changes')
+        ..open('terminal')
+        ..move('terminal', target: dockMainPanelId, side: DockSide.bottom);
+    }
+    return controller.root;
+  } finally {
+    controller.dispose();
+  }
+}
 
 Iterable<String> filesPanelIdsInLayout(Object? node) {
   final ids = <String>{};

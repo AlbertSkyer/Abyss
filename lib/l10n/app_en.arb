@@ -11073,6 +11073,7 @@
   "dockFocusLayout": "Focus conversation",
   "dockTeamLayout": "Team collaboration",
   "dockDevelopLayout": "Development",
+  "dockDispatchLayout": "Dispatch hub",
   "filePanelDockBack": "Dock Back to Main Window",
   "filePanelNewWindow": "New File Window",
   "filePanelNewTab": "New Files Tab",

@@ -15337,6 +15337,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get dockDevelopLayout => 'Development';
 
   @override
+  String get dockDispatchLayout => 'Dispatch hub';
+
+  @override
   String get filePanelDockBack => 'Dock Back to Main Window';
 
   @override

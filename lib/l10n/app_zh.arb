@@ -4143,6 +4143,7 @@
   "dockFocusLayout": "专注对话",
   "dockTeamLayout": "多代理协作",
   "dockDevelopLayout": "开发工作区",
+  "dockDispatchLayout": "工单调度",
   "filePanelDockBack": "停靠回主窗口",
   "filePanelNewWindow": "新建文件窗口",
   "filePanelNewTab": "新建文件标签页",

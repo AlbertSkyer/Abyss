@@ -4965,7 +4965,8 @@ class _WorkbenchState extends State<Workbench>
     if (owner == null &&
         spec.ownerReference != 'empty-workspace' &&
         spec.kind != PanelKind.scratch &&
-        spec.kind != PanelKind.browser) {
+        spec.kind != PanelKind.browser &&
+        spec.kind != PanelKind.stash) {
       return false;
     }
     final tab = spec.tabId;
@@ -5104,9 +5105,11 @@ class _WorkbenchState extends State<Workbench>
         : PanelKind.values.asNameMap()[id];
     if (kind == null || (kind == PanelKind.scratch && _scratchOpening)) return;
     final isFiles = kind == PanelKind.files;
-    AgentThread? sourceOfTool() => isFiles
-        ? _filesOwner(id)
-        : _returnedToolOwner(id) ?? _agentThread ?? _workspace.current;
+    AgentThread? sourceOfTool() => switch (kind) {
+      PanelKind.stash => null,
+      PanelKind.files => _filesOwner(id),
+      _ => _returnedToolOwner(id) ?? _agentThread ?? _workspace.current,
+    };
     final owner = chat ?? sourceOfTool();
     _transferringTabs.add(id);
     final session = owner?.session;
@@ -5148,9 +5151,11 @@ class _WorkbenchState extends State<Workbench>
         id: instance,
         kind: kind,
         tabId: id,
-        ownerReference: owner == null
-            ? 'empty-workspace'
-            : _workspace.referenceOfThread(owner),
+        ownerReference: switch (owner) {
+          final thread? => _workspace.referenceOfThread(thread),
+          null when kind == PanelKind.stash => null,
+          null => 'empty-workspace',
+        },
         dockGroup: placement.groupId,
         dockIndex: placement.index,
         state: {
@@ -5227,6 +5232,10 @@ class _WorkbenchState extends State<Workbench>
       PanelKind.scratch => _buildScratchPanel(owner),
       PanelKind.browser => BrowserDockPanel(
         service: EmbeddedBrowserService.instance,
+      ),
+      PanelKind.stash => SettingsOpener(
+        open: (section) => unawaited(openSettings(section)),
+        child: _buildDockStash(),
       ),
       _ when owner == null => Center(
         child: Text(
@@ -5531,6 +5540,10 @@ class _WorkbenchState extends State<Workbench>
         onSelected: () => _applyDockPreset('development'),
       ),
       HeaderMenuItem(
+        context.l10n.dockDispatchLayout,
+        onSelected: () => _applyDockPreset('dispatch'),
+      ),
+      HeaderMenuItem(
         context.l10n.dockResetLayout,
         onSelected: () {
           final defaults = DockController();
@@ -5559,24 +5572,8 @@ class _WorkbenchState extends State<Workbench>
   void _applyDockPreset(String preset) {
     final next = DockController(
       availablePanelIds: dockDefaultPanelIds,
-      root: DockTabs(
-        groupId: 'main',
-        orderedPanelIds: const ['main-chat'],
-        active: 'main-chat',
-      ),
+      root: buildDockPreset(preset),
     );
-    if (preset == 'team') {
-      next.open('team');
-      next.open('agents');
-      next.open('scratch');
-      next.move('scratch', target: 'team', side: DockSide.bottom);
-    } else if (preset == 'development') {
-      next.open('files');
-      next.move('files', target: 'main-chat', side: DockSide.left);
-      next.open('changes');
-      next.open('terminal');
-      next.move('terminal', target: 'main-chat', side: DockSide.bottom);
-    }
     _workspace.chatDock.applyPreset(next.toJson());
     next.dispose();
   }
@@ -5641,6 +5638,7 @@ class _WorkbenchState extends State<Workbench>
         'main-chat' => context.l10n.dockMainChat,
         'team' => context.l10n.dockTeam,
         'scratch' => context.l10n.dockScratch,
+        'stash' => context.l10n.stashTitle,
         _ =>
           SidePanelSection.values
                   .where((s) => s.name == id)
@@ -5660,6 +5658,7 @@ class _WorkbenchState extends State<Workbench>
       );
     }
     if (id == 'browser') return BrowserDockPanel(service: EmbeddedBrowserService.instance);
+    if (id == 'stash') return _buildDockStash();
     final thread = isFilesPanelId(id)
         ? _filesOwner(id)
         : _returnedToolOwner(id) ?? _agentThread ?? _workspace.current;
@@ -5673,6 +5672,16 @@ class _WorkbenchState extends State<Workbench>
     return section == null
         ? const SizedBox.shrink()
         : _buildSidePanel(thread, section: section, windowTitleBar: false);
+  }
+
+  Widget _buildDockStash() {
+    final stash = StashController.current;
+    if (stash == null) return const SizedBox.shrink();
+    return StashView(
+      controller: stash,
+      embedded: true,
+      onOpenAgent: _windows?.showAgent ?? _openAgent,
+    );
   }
 
   Widget _buildDockFiles(String id, AgentThread? owner) {

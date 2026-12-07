@@ -3,6 +3,10 @@ import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/platform/app_edition.dart';
+import 'package:baocode/stash/stash_controller.dart';
+import 'package:baocode/stash/stash_disk.dart';
+import 'package:baocode/stash/stash_store.dart';
+import 'package:baocode/stash/stash_view.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/window/app_windows.dart';
 import 'package:baocode/workspace/dock_host.dart';
@@ -51,6 +55,19 @@ void main() {
         nextFrame: () => tester.binding.endOfFrame,
       );
       addTearDown(windows.dispose);
+      final previousStash = StashController.current;
+      final store = StashStore(MemoryStashDisk());
+      await store.create(body: 'Dispatch test ticket');
+      final stash = StashController.current = StashController(
+        store: store,
+        workspace: workspace,
+        windows: windows,
+      );
+      addTearDown(() {
+        StashController.current = previousStash;
+        stash.dispose();
+        store.dispose();
+      });
       await windows.start();
       final ptys = <FakePty>[];
       await tester.pumpWidget(
@@ -100,6 +117,11 @@ void main() {
           expect(windows.panelWindows, isEmpty);
           host.fail = false;
         }
+        final placement = dock().controller.panelPlacement(id);
+        if (id == 'stash') {
+          expect(inView(0, find.byType(StashView)), findsOneWidget);
+          expect(windows.stash, isNull);
+        }
         Object? service;
         if (id == 'terminal') {
           final deck = tester.widget<TerminalDeck>(
@@ -134,12 +156,36 @@ void main() {
         }
         workspace.select(other);
         await frames();
-        expect(window.panel!.ownerId, owner.id);
+        if (id == 'stash') {
+          final spec = PanelSpec.fromJson(window.panel!.toJson())!;
+          expect(spec.kind, PanelKind.stash);
+          expect(spec.tabId, 'stash');
+          expect(spec.ownerId, isEmpty);
+          expect(spec.ownerReference, isNull);
+          expect(spec.projectPath, isEmpty);
+          expect(spec.dockGroup, placement?.groupId);
+          expect(spec.dockIndex, placement?.index);
+          expect(
+            window.label(englishLocalizations),
+            englishLocalizations.stashTitle,
+          );
+          expect(inView(window.viewId, find.byType(StashView)), findsOneWidget);
+          expect(
+            inView(window.viewId, find.text('Dispatch test ticket')),
+            findsOneWidget,
+          );
+          expect(windows.stash, isNull);
+        } else {
+          expect(window.panel!.ownerId, owner.id);
+        }
         final back = windows.dockPanel(window.panel!.id);
         await frames();
         expect(await back, same(windows.chat));
         expect(windows.windowForTab(id), isNull);
         expect(dock().controller.openPanelIds, contains(id));
+        if (id == 'stash') {
+          expect(inView(0, find.byType(StashView)), findsOneWidget);
+        }
         if (id == 'terminal') {
           expect(
             tester
