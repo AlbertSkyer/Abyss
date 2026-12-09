@@ -11,6 +11,23 @@ import 'package:win32/win32.dart';
 Future<void> main(List<String> args) async {
   final mode = args[0];
   final directory = args[1];
+  if (mode == 'echo') {
+    // stdio probe: report the explicit environment, stdin lines echoed back
+    // on stdout; exit once stdin reaches end of file.
+    File('$directory/environment.json').writeAsStringSync(
+      jsonEncode(Platform.environment),
+    );
+    await for (final line in stdin
+        .transform(utf8.decoder)
+        .transform(const LineSplitter())) {
+      // Explicit UTF-8, not the console code page.
+      stdout.add(utf8.encode('got:$line\n'));
+      await stdout.flush();
+    }
+    stderr.writeln('echo done');
+    await stderr.flush();
+    exit(0);
+  }
   if (mode == 'child') {
     final member = using((arena) {
       final value = arena<Int32>();

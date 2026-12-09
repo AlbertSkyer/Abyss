@@ -11,6 +11,14 @@ abstract interface class DispatchWorkerAdapter {
   Future<void> start(DispatchTask task, DispatchReport report);
 }
 
+/// A Worker adapter that can end one bound attempt on request. Cancellation
+/// must prove the whole process tree is gone and must never produce a
+/// trusted result; the scheduler treats its terminal event as uncertain.
+abstract interface class CancellableDispatchWorker
+    implements DispatchWorkerAdapter {
+  Future<void> cancel(String taskId, String attemptId);
+}
+
 /// Separate adapter for a host-confirmed and resource-locked commit operation.
 /// It must not start a Worker and must preserve the hash on a known push failure.
 abstract interface class DispatchCommitAdapter {

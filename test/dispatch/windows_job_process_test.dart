@@ -202,6 +202,79 @@ void main() {
       throwsArgumentError,
     );
   });
+
+  test(
+    'captured stdio round-trips and the explicit environment is exact',
+    () async {
+      final job = WindowsJobProcess.start(
+        executable: dart,
+        arguments: ['echo', scratch.path],
+        environment: {
+          'SystemRoot': Platform.environment['SystemRoot'] ?? r'C:\Windows',
+          'TEMP': scratch.path,
+          'WINDOWS_JOB_PROBE': 'only this',
+        },
+        captureStandardIo: true,
+      );
+      jobs.add(job);
+      final out = StringBuffer();
+      final err = StringBuffer();
+      final outDone = job.standardOutput
+          .transform(utf8.decoder)
+          .forEach(out.write);
+      final errDone = job.standardError
+          .transform(utf8.decoder)
+          .forEach(err.write);
+      await job.writeStandardInput(utf8.encode('one\n空 格\n'));
+      await job.closeStandardInput();
+      await job.waitForTreeExit(timeout: const Duration(seconds: 10));
+      await outDone;
+      await errDone;
+      expect(out.toString().split('\n').where((l) => l.isNotEmpty), [
+        'got:one',
+        'got:空 格',
+      ]);
+      expect(err.toString(), contains('echo done'));
+      expect(job.rootExitCode, 0);
+      final environment = jsonDecode(
+        File(p.join(scratch.path, 'environment.json')).readAsStringSync(),
+      ) as Map<String, Object?>;
+      // CREATE_UNICODE_ENVIRONMENT replaced the block: no parent variables.
+      expect(environment['WINDOWS_JOB_PROBE'], 'only this');
+      expect(environment['TEMP'], scratch.path);
+      expect(environment.keys, isNot(contains('PATH')));
+      expect(environment.keys, isNot(contains('USERNAME')));
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
+
+  test(
+    'a full stdin pipe does not block the caller (write isolate)',
+    () async {
+      // The child never reads; more than a pipe buffer must still queue.
+      final job = WindowsJobProcess.start(
+        executable: dart,
+        arguments: ['grandchild', scratch.path, '30000'],
+        captureStandardIo: true,
+      );
+      jobs.add(job);
+      final chunk = List<int>.filled(1024 * 1024, 0x41);
+      var settled = false;
+      final write = job
+          .writeStandardInput(chunk)
+          .then((_) => settled = true, onError: (Object _) => settled = true);
+      // Let the event loop run while the pipe is full.
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(settled, isFalse, reason: 'the write is still blocked');
+      await job.terminateTree();
+      // Once the reader end is gone the blocking WriteFile fails, and the
+      // isolate reports it back instead of hanging the caller forever.
+      await write.timeout(const Duration(seconds: 15));
+      // Either outcome is fine; what must not happen is a silent hang.
+      expect(settled, isTrue);
+    },
+    timeout: const Timeout(Duration(seconds: 30)),
+  );
 }
 
 WindowsJobProcess _start(
