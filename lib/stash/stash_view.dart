@@ -1287,6 +1287,7 @@ class StashViewState extends State<StashView>
             onTap: () => _tap(note),
             onMenu: (position) => unawaited(_cardMenu(note, position)),
             onImplement: (anchor) => unawaited(_implementFromRow(note, anchor)),
+            onEnqueue: () => unawaited(_enqueueDispatch(note)),
             onToggleDone: () =>
                 unawaited(_setStatus([note.id], _toggledStatus(note))),
           );
@@ -1624,6 +1625,11 @@ mixin _StashActions<T extends StatefulWidget> on State<T> {
   /// Puts [ids]' stashes into one (several picked on the page).
   Future<void> _merge(List<int> ids) async {}
 
+  /// Adds [note] to the Dispatch queue: its project and text ready in the
+  /// enqueue dialog (see [enqueueStashInDispatch]), to be changed there.
+  Future<void> _enqueueDispatch(StashNote note) =>
+      enqueueStashInDispatch(context, _controller, note.id);
+
   /// Those a menu for [note] acts on: it, or all those picked with it.
   List<int> _idsFor(StashNote note) => [note.id];
 
@@ -1677,6 +1683,10 @@ mixin _StashActions<T extends StatefulWidget> on State<T> {
           IdeMenuAction(
             l10n.stashOpenInPanel,
             onSelected: () => unawaited(_controller.open(note.id)),
+          ),
+          IdeMenuAction(
+            stashEnqueueLabel,
+            onSelected: () => unawaited(_enqueueDispatch(note)),
           ),
         ],
         if (_controller.forge case final forge?)
@@ -1894,6 +1904,14 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
   Future<void> _clarify(StashNote note) async {
     await _editor.currentState?.flush();
     await _controller.clarify(note.id);
+  }
+
+  /// Adds [note] to the Dispatch queue, what it has written flushed
+  /// first, ready in the enqueue dialog.
+  Future<void> _enqueue(StashNote note) async {
+    await _editor.currentState?.flush();
+    if (!mounted) return;
+    await _enqueueDispatch(note);
   }
 
   Future<void> _implement(StashNote note, Rect anchor) async {
@@ -2157,6 +2175,14 @@ class _StashDetailState extends State<StashDetail> with _StashActions {
                 },
               ),
             ),
+            Builder(
+              builder: (context) => IdeButton(
+                label: stashEnqueueLabel,
+                icon: Codicons.listOrdered,
+                secondary: true,
+                onPressed: () => unawaited(_enqueue(note)),
+              ),
+            ),
             if (_controller.forge case final forge?)
               StashIssueButton(forge: forge, note: note),
             if (note.status != StashStatus.done)
@@ -2294,6 +2320,7 @@ class _StashRow extends StatelessWidget {
     required this.onTap,
     required this.onMenu,
     required this.onImplement,
+    required this.onEnqueue,
     required this.onToggleDone,
   });
 
@@ -2304,6 +2331,9 @@ class _StashRow extends StatelessWidget {
   /// Its hover's actions: carried out in BaoCode (its menus under the
   /// [Rect]), done or not.
   final ValueChanged<Rect> onImplement;
+
+  /// Adds it to the Dispatch queue (see `showDispatchEnqueueDialog`).
+  final VoidCallback onEnqueue;
   final VoidCallback onToggleDone;
 
   /// Whether it is selected, as [selection] says it may have changed: the
@@ -2532,6 +2562,11 @@ extension on _StashRow {
                 },
                 child: const BaoCodeLogo(size: 14),
               ),
+            ),
+            _RowAction(
+              tooltip: stashEnqueueLabel,
+              onTap: onEnqueue,
+              child: const Icon(Codicons.listOrdered, size: 15),
             ),
             _RowAction(
               tooltip: done ? l10n.stashReopen : l10n.stashMarkDone,

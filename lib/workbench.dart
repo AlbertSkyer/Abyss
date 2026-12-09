@@ -46,7 +46,7 @@ import 'chat/widgets/undo_toast.dart';
 import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
 import 'customize/customize_view.dart';
-import 'dispatch/dispatch_demo_panel.dart';
+import 'dispatch/dispatch_workbench_panel.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
@@ -5236,7 +5236,9 @@ class _WorkbenchState extends State<Workbench>
       PanelKind.browser => BrowserDockPanel(
         service: EmbeddedBrowserService.instance,
       ),
-      PanelKind.dispatch => const DispatchDemoPanel(),
+      PanelKind.dispatch => DispatchWorkbenchPanel(
+        projectPath: (_agentThread ?? _workspace.current)?.project.path,
+      ),
       PanelKind.stash => SettingsOpener(
         open: (section) => unawaited(openSettings(section)),
         child: _buildDockStash(),
@@ -5677,7 +5679,11 @@ class _WorkbenchState extends State<Workbench>
     }
     if (id == 'browser') return BrowserDockPanel(service: EmbeddedBrowserService.instance);
     if (id == 'stash') return _buildDockStash();
-    if (id == 'dispatch') return const DispatchDemoPanel();
+    if (id == 'dispatch') {
+      return DispatchWorkbenchPanel(
+        projectPath: (_agentThread ?? _workspace.current)?.project.path,
+      );
+    }
     final thread = isFilesPanelId(id)
         ? _filesOwner(id)
         : _returnedToolOwner(id) ?? _agentThread ?? _workspace.current;

@@ -567,7 +567,9 @@ final class _PipeReader {
       final chunk = available > _chunk ? _chunk : available;
       final read = ReadFile(_handle, _buffer, chunk, _read, nullptr);
       if (!read.value) {
-        _finish('ReadFile: ${read.error}');
+        _finish(
+          read.error == ERROR_BROKEN_PIPE ? null : 'ReadFile: ${read.error}',
+        );
         return;
       }
       final count = _read.value;

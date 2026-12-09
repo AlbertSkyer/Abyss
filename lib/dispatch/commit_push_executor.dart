@@ -4,6 +4,9 @@ import 'dart:io';
 
 import 'package:path/path.dart' as p;
 
+import 'dispatch_models.dart';
+import 'windows_job_process.dart';
+
 /// The point in the confirmed "commit and push" flow at which an error was
 /// detected.
 enum CommitPushStage { preflight, revalidate, stage, verifyIndex, commit, push }
@@ -21,6 +24,15 @@ enum CommitPushFailure {
   planChanged,
   gitFailed,
   timedOut,
+
+  /// The owned process tree could not be proven exited. The attempt must stay
+  /// unknown/leased for manual verification, even if Git printed a result.
+  treeExitUnproven,
+
+  /// New changes appeared after confirmation (or a strict task contract is
+  /// violated). Raised before any staging, so it is a known rejection and not
+  /// an uncertain execution.
+  scopeChanged,
   pushFailed,
   pushVerificationFailed,
 }
@@ -105,7 +117,11 @@ final class CommitPushPlan {
     required this.remoteUrl,
     required Iterable<String> paths,
     required this.message,
-  }) : paths = List<String>.unmodifiable(paths);
+    Iterable<String>? baselineChangedPaths,
+  }) : paths = List<String>.unmodifiable(paths),
+       baselineChangedPaths = baselineChangedPaths == null
+           ? null
+           : List<String>.unmodifiable(baselineChangedPaths);
 
   /// Builds a plan from a [preflight] snapshot and the files the human ticked.
   ///
@@ -153,6 +169,7 @@ final class CommitPushPlan {
       remoteUrl: preflight.remoteUrl,
       paths: selected,
       message: message,
+      baselineChangedPaths: preflight.changedPaths,
     );
   }
 
@@ -164,6 +181,36 @@ final class CommitPushPlan {
   final String remoteUrl;
   final List<String> paths;
   final String message;
+
+  /// Every path Git reported as changed when the human confirmed. [execute]
+  /// rejects any changed path that appears afterwards but is not selected, so
+  /// new work cannot be committed by a stale confirmation. Null for plans
+  /// built without a preflight snapshot (for example older persisted plans or
+  /// tests); the "newly appeared" guard is then skipped, but a strict
+  /// [DispatchTaskSpec] still applies.
+  final List<String>? baselineChangedPaths;
+}
+
+/// A read-only, bounded view of the pending changes in a work tree.
+///
+/// [changedPaths] is every changed, untracked or otherwise pending path Git
+/// reported (repository-wide); callers must not assume the task owns any of
+/// them. [patch] is a unified diff capped near the requested size (bytes in
+/// managed mode); [truncated] says whether more output was dropped.
+final class CommitPushDiffPreview {
+  const CommitPushDiffPreview({
+    required this.repoPath,
+    required this.headSha,
+    required this.changedPaths,
+    required this.patch,
+    required this.truncated,
+  });
+
+  final String repoPath;
+  final String headSha;
+  final List<String> changedPaths;
+  final String patch;
+  final bool truncated;
 }
 
 /// The result of a successful commit, and optionally push.
@@ -195,13 +242,40 @@ final class CommitPushResult {
 /// Server-side hooks, clean/smudge filters, credential helpers, signing
 /// programs and transport helpers can still start processes; Git exit status
 /// alone is not proof that such a process tree has exited.
+///
+/// With [managedWindows] every Git invocation, including its helpers, runs in
+/// an owned Windows Job Object. [execute], [retryPush] and [preflight] then
+/// return, or raise a known [CommitPushException], only after the whole tree
+/// exited. A timeout raises [CommitPushFailure.timedOut]; a tree that cannot be
+/// proven empty raises [CommitPushFailure.treeExitUnproven]. Callers must treat
+/// both as unknown and retain their lease.
 final class CommitPushExecutor {
   factory CommitPushExecutor({
     String gitExecutable = 'git',
     Duration timeout = const Duration(minutes: 2),
-  }) => CommitPushExecutor._(gitExecutable, timeout);
+    bool managedWindows = false,
+  }) {
+    if (managedWindows) {
+      if (!Platform.isWindows) {
+        throw UnsupportedError('managedWindows requires Windows');
+      }
+      if (!p.windows.isAbsolute(gitExecutable) ||
+          !gitExecutable.toLowerCase().endsWith('.exe')) {
+        throw ArgumentError.value(
+          gitExecutable,
+          'gitExecutable',
+          'Managed mode requires an absolute native git .exe path.',
+        );
+      }
+    }
+    return CommitPushExecutor._(gitExecutable, timeout, managedWindows);
+  }
 
-  CommitPushExecutor._(this._gitExecutable, this._timeout);
+  CommitPushExecutor._(
+    this._gitExecutable,
+    this._timeout,
+    this._managedWindows,
+  );
 
   /// The supported hook-suppression boundary, for callers that need to show
   /// the limitation in the confirmation UI or scheduler diagnostics.
@@ -225,8 +299,15 @@ final class CommitPushExecutor {
 
   static final RegExp _shaPattern = RegExp(r'^(?:[0-9a-f]{40}|[0-9a-f]{64})$');
 
+  static const Duration _terminateTimeout = Duration(seconds: 10);
+
   final String _gitExecutable;
   final Duration _timeout;
+  final bool _managedWindows;
+
+  /// Whether each Git invocation is owned by a Job Object whose whole-tree
+  /// exit is proven before a result or known error is reported.
+  bool get managedWindows => _managedWindows;
 
   /// Captures the branch, HEAD, upstream destination and changed files.
   ///
@@ -268,18 +349,72 @@ final class CommitPushExecutor {
     );
   }
 
+  /// Alias of [preflight] for callers that name this confirmation step.
+  Future<CommitPushPreflight> prepare({required String repoPath}) =>
+      preflight(repoPath: repoPath);
+
+  /// Returns the pending changes and a size-capped diff without writing
+  /// anything. Textconv and external diff drivers are disabled. In managed
+  /// mode the Git process (and any helper) is Job-Object owned and must exit
+  /// before the preview resolves.
+  Future<CommitPushDiffPreview> previewDiff({
+    required String repoPath,
+    int maxBytes = 64 * 1024,
+  }) async {
+    if (maxBytes <= 0) {
+      throw ArgumentError.value(maxBytes, 'maxBytes', 'Must be positive.');
+    }
+    final root = await _repoRoot(repoPath, CommitPushStage.preflight);
+    final head = await _tryHead(root, CommitPushStage.preflight);
+    if (head == null) {
+      throw const CommitPushException(
+        stage: CommitPushStage.preflight,
+        reason: CommitPushFailure.noCommit,
+        message: 'The repository has no commit at HEAD to diff against.',
+      );
+    }
+    final changed = await _changedPaths(root, CommitPushStage.preflight);
+    final patch = await _runGit(
+      root,
+      <String>[
+        'diff',
+        '--no-ext-diff',
+        '--no-textconv',
+        '--no-color',
+        '--no-renames',
+        'HEAD',
+        '--',
+      ],
+      stage: CommitPushStage.preflight,
+      maxBytes: maxBytes,
+    );
+    return CommitPushDiffPreview(
+      repoPath: root,
+      headSha: head,
+      changedPaths: List<String>.unmodifiable(changed),
+      patch: patch.stdout,
+      truncated: patch.truncated,
+    );
+  }
+
   /// Revalidates [plan], stages exactly [CommitPushPlan.paths], verifies the
   /// index, commits, and (when [push] is true) pushes the exact commit hash to
   /// the confirmed destination.
+  ///
+  /// Before any write, a changed path that appeared after [plan]'s confirmed
+  /// baseline and is not selected, or (with a strict [spec]) any changed path
+  /// outside the task contract, rejects with [CommitPushFailure.scopeChanged].
+  /// That rejection means nothing was staged or committed.
   ///
   /// A push failure leaves the local commit and branch unchanged and reports
   /// its hash in [CommitPushException.commitSha].
   Future<CommitPushResult> execute({
     required CommitPushPlan plan,
     bool push = true,
+    DispatchTaskSpec? spec,
   }) async {
     final root = await _repoRoot(plan.repoPath, CommitPushStage.revalidate);
-    await _revalidatePlan(root, plan);
+    await _revalidatePlan(root, plan, spec);
 
     final hooks = await Directory.systemTemp.createTemp(
       'abyss-dispatch-hooks-',
@@ -489,7 +624,11 @@ final class CommitPushExecutor {
     return actualRoot;
   }
 
-  Future<void> _revalidatePlan(String root, CommitPushPlan plan) async {
+  Future<void> _revalidatePlan(
+    String root,
+    CommitPushPlan plan,
+    DispatchTaskSpec? spec,
+  ) async {
     if (plan.message.trim().isEmpty || plan.message.contains('\u0000')) {
       throw const CommitPushException(
         stage: CommitPushStage.revalidate,
@@ -565,6 +704,57 @@ final class CommitPushExecutor {
           stage: CommitPushStage.revalidate,
           reason: CommitPushFailure.planChanged,
           message: 'The selected file is no longer changed: $path',
+        );
+      }
+    }
+    _guardScope(changed, plan, spec, CommitPushStage.revalidate);
+  }
+
+  /// Rejects, before any write, changes that appeared after the human
+  /// confirmed and, with a strict contract, any changed path outside it.
+  ///
+  /// This is a known rejection: no file was staged or committed, so a caller
+  /// may report a normal failure result and exit evidence.
+  void _guardScope(
+    List<String> changed,
+    CommitPushPlan plan,
+    DispatchTaskSpec? spec,
+    CommitPushStage stage,
+  ) {
+    final selected = {for (final path in plan.paths) _scopeKey(path)};
+    final baseline = plan.baselineChangedPaths;
+    final newPaths = <String>[];
+    if (baseline != null) {
+      final known = {for (final path in baseline) _scopeKey(path)};
+      for (final path in changed) {
+        final key = _scopeKey(path);
+        if (!selected.contains(key) && !known.contains(key)) {
+          newPaths.add(path);
+        }
+      }
+    }
+    if (newPaths.isNotEmpty) {
+      throw CommitPushException(
+        stage: stage,
+        reason: CommitPushFailure.scopeChanged,
+        message:
+            'Changes appeared after confirmation outside the selected files: '
+            '${newPaths.join(', ')}',
+      );
+    }
+
+    if (spec != null && spec.scopeMode == DispatchScopeMode.strict) {
+      final outside = <String>{
+        ...spec.checkScope(changed).outOfScope,
+        ...spec.checkScope(plan.paths).outOfScope,
+      };
+      if (outside.isNotEmpty) {
+        throw CommitPushException(
+          stage: stage,
+          reason: CommitPushFailure.scopeChanged,
+          message:
+              'Changed files violate the strict task contract: '
+              '${outside.join(', ')}',
         );
       }
     }
@@ -969,6 +1159,28 @@ final class CommitPushExecutor {
     List<String> args, {
     required CommitPushStage stage,
     bool allowFailure = false,
+    int? maxBytes,
+  }) async {
+    final run = _managedWindows
+        ? await _runManagedGit(root, args, stage: stage, maxBytes: maxBytes)
+        : await _runDirectGit(root, args, stage: stage, maxBytes: maxBytes);
+    if (!allowFailure && run.exitCode != 0) {
+      throw CommitPushException(
+        stage: stage,
+        reason: CommitPushFailure.gitFailed,
+        message: 'Git command failed: git ${args.join(' ')}',
+        exitCode: run.exitCode,
+        stderr: _clean(run.stderr),
+      );
+    }
+    return run;
+  }
+
+  Future<_RunResult> _runDirectGit(
+    String root,
+    List<String> args, {
+    required CommitPushStage stage,
+    int? maxBytes,
   }) async {
     final ProcessResult result;
     try {
@@ -1001,18 +1213,141 @@ final class CommitPushExecutor {
       );
     }
 
-    final run = _RunResult(
+    final stdout = result.stdout as String? ?? '';
+    final truncated = maxBytes != null && stdout.runes.length > maxBytes;
+    return _RunResult(
       result.exitCode,
-      result.stdout as String? ?? '',
+      truncated ? _truncateCharacters(stdout, maxBytes) : stdout,
       result.stderr as String? ?? '',
+      truncated: truncated,
     );
-    if (!allowFailure && run.exitCode != 0) {
+  }
+
+  /// Runs one Git command in an owned Job Object. Success means the root and
+  /// every descendant were observed gone before the result is returned; a
+  /// timeout or unproven exit is always an error, never a fabricated result.
+  Future<_RunResult> _runManagedGit(
+    String root,
+    List<String> args, {
+    required CommitPushStage stage,
+    int? maxBytes,
+  }) async {
+    final WindowsJobProcess process;
+    try {
+      process = WindowsJobProcess.start(
+        executable: _gitExecutable,
+        arguments: args,
+        workingDirectory: root,
+        environment: _gitEnvironment(),
+        captureStandardIo: true,
+      );
+    } on Object catch (error) {
       throw CommitPushException(
         stage: stage,
         reason: CommitPushFailure.gitFailed,
-        message: 'Git command failed: git ${args.join(' ')}',
-        exitCode: run.exitCode,
-        stderr: _clean(run.stderr),
+        message: 'Could not start managed Git: $error',
+      );
+    }
+
+    final stdoutBytes = _BoundedCapture(maxBytes);
+    final stderrBytes = _BoundedCapture(maxBytes);
+    var drainFailed = false;
+    final drained = () async {
+      try {
+        await Future.wait<void>([
+          process.standardOutput.forEach(stdoutBytes.add),
+          process.standardError.forEach(stderrBytes.add),
+        ]);
+      } on Object {
+        drainFailed = true;
+      }
+    }();
+
+    var timedOut = false;
+    var unproven = false;
+    _RunResult? run;
+    try {
+      try {
+        // Git is never given input; EOF prevents a helper from waiting on it.
+        await process.closeStandardInput();
+      } on Object {
+        // Closing stdin is best effort and does not affect exit evidence.
+      }
+      try {
+        await process.waitForTreeExit(timeout: _timeout);
+      } on TimeoutException {
+        timedOut = true;
+      } on Object {
+        unproven = true;
+      }
+      if (timedOut) {
+        try {
+          await process.terminateTree(timeout: _terminateTimeout);
+        } on Object {
+          unproven = true;
+        }
+      } else if (!unproven) {
+        try {
+          // The tree is empty, so the pipe must break; never wait forever.
+          await drained.timeout(_terminateTimeout);
+        } on TimeoutException {
+          unproven = true;
+        }
+        if (!unproven && drainFailed) {
+          unproven = true;
+        } else if (!unproven) {
+          int? code;
+          try {
+            code = process.rootExitCode;
+          } on Object {
+            unproven = true;
+          }
+          if (!unproven && code != null) {
+            try {
+              run = _RunResult(
+                code,
+                utf8.decode(
+                  stdoutBytes.bytes,
+                  allowMalformed: stdoutBytes.truncated,
+                ),
+                utf8.decode(
+                  stderrBytes.bytes,
+                  allowMalformed: stderrBytes.truncated,
+                ),
+                truncated: stdoutBytes.truncated,
+              );
+            } on FormatException catch (error) {
+              throw CommitPushException(
+                stage: stage,
+                reason: CommitPushFailure.gitFailed,
+                message: 'Could not decode Git output: ${error.message}',
+              );
+            }
+          }
+        }
+      }
+    } finally {
+      try {
+        await process.dispose();
+      } on Object {
+        // Dispose retains handles when the tree is not confirmed empty; the
+        // attempt must remain unproven rather than reported as exited.
+        if (!timedOut) unproven = true;
+      }
+    }
+
+    if (timedOut) {
+      throw CommitPushException(
+        stage: stage,
+        reason: CommitPushFailure.timedOut,
+        message: 'Git did not finish within $_timeout.',
+      );
+    }
+    if (unproven || run == null) {
+      throw CommitPushException(
+        stage: stage,
+        reason: CommitPushFailure.treeExitUnproven,
+        message: 'Could not prove the managed Git process tree exited.',
       );
     }
     return run;
@@ -1023,6 +1358,9 @@ final class CommitPushExecutor {
     for (final entry in Platform.environment.entries) {
       final upper = entry.key.toUpperCase();
       if (_redirectingGitVariables.contains(upper)) continue;
+      // Windows exposes per-drive hidden entries such as `=C:`; an explicit
+      // environment block cannot carry a name containing `=`.
+      if (entry.key.isEmpty || entry.key.contains('=')) continue;
       environment[entry.key] = entry.value;
     }
     _put(environment, 'GIT_TERMINAL_PROMPT', '0');
@@ -1069,11 +1407,55 @@ final class _Upstream {
 }
 
 final class _RunResult {
-  const _RunResult(this.exitCode, this.stdout, this.stderr);
+  const _RunResult(
+    this.exitCode,
+    this.stdout,
+    this.stderr, {
+    this.truncated = false,
+  });
 
   final int exitCode;
   final String stdout;
   final String stderr;
+  final bool truncated;
+}
+
+/// Collects at most [limit] bytes and keeps draining the pipe so the child is
+/// never blocked on a full buffer.
+final class _BoundedCapture {
+  _BoundedCapture(this.limit);
+
+  final int? limit;
+  final List<int> _bytes = [];
+  bool truncated = false;
+
+  List<int> get bytes => _bytes;
+
+  void add(List<int> chunk) {
+    final limit = this.limit;
+    if (limit == null) {
+      _bytes.addAll(chunk);
+      return;
+    }
+    final room = limit - _bytes.length;
+    if (room <= 0) {
+      truncated = true;
+      return;
+    }
+    if (chunk.length > room) {
+      _bytes.addAll(chunk.take(room));
+      truncated = true;
+    } else {
+      _bytes.addAll(chunk);
+    }
+  }
+}
+
+String _truncateCharacters(String text, int count) {
+  if (text.length <= count) return text;
+  final runes = text.runes;
+  if (runes.length <= count) return text;
+  return String.fromCharCodes(runes.take(count));
 }
 
 String _canonicalPath(String path) {
@@ -1085,6 +1467,10 @@ String _canonicalPath(String path) {
 }
 
 String _configPath(String path) => path.replaceAll('\\', '/');
+
+/// Case-insensitive, separator-normalized key for comparing changed paths.
+String _scopeKey(String path) =>
+    DispatchTaskSpec.normalizePath(path).toLowerCase();
 
 String? _pathProblem(String path) {
   if (path.isEmpty) return 'the path is empty';

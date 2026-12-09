@@ -4,7 +4,6 @@ import 'dispatch_models.dart';
 import 'dispatch_store.dart';
 import 'repo_identity.dart';
 
-/// Phase 3A only accepts fixture Workers. No session/CLI transport is wired.
 abstract interface class DispatchWorkerAdapter {
   /// Return after handing off to the Worker; the callback remains valid for
   /// separate result and exit evidence. A throw is ambiguous, not proof of exit.
@@ -48,6 +47,7 @@ class DispatchScheduler {
     required this.identity,
     required this.worker,
     this.commit,
+    this.onChanged,
     this.maxConcurrent = 2,
   }) {
     if (maxConcurrent < 1) {
@@ -59,6 +59,10 @@ class DispatchScheduler {
   final RepoIdentityResolver identity;
   final DispatchWorkerAdapter worker;
   final DispatchCommitAdapter? commit;
+
+  /// Called after each committed state change, including Worker reports, so a
+  /// view can refresh without polling the durable store itself.
+  final void Function()? onChanged;
   final int maxConcurrent;
   Future<void>? _opening;
   bool _ready = false;
@@ -381,7 +385,13 @@ class DispatchScheduler {
     }
   }
 
+  void stop() {
+    _ready = false;
+    _pending = false;
+  }
+
   void _wake() {
+    onChanged?.call();
     if (!_ready || _dispatchError != null) return;
     _pending = true;
     if (_pump != null) return;
@@ -393,6 +403,7 @@ class DispatchScheduler {
         }
       } catch (error) {
         _dispatchError = error;
+        onChanged?.call();
       } finally {
         _pump = null;
       }
@@ -446,11 +457,13 @@ class DispatchScheduler {
       _refreshWaiting(tx);
       return claims;
     });
+    if (ready.isNotEmpty) onChanged?.call();
     for (final task in ready) {
       late Future<void> handoff;
       handoff = _launch(task)
           .catchError((Object error) {
             _dispatchError = error;
+            onChanged?.call();
           })
           .whenComplete(() => _preparing.remove(handoff));
       _preparing.add(handoff);

@@ -28,7 +28,13 @@ import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/pin_window_button.dart';
 import '../workspace/window_controls.dart';
 import 'stash_actions.dart'
-    show implementStash, stashReferenceOf, stashProjectIcon, stashProjectLabel;
+    show
+        enqueueStashInDispatch,
+        implementStash,
+        stashEnqueueLabel,
+        stashProjectIcon,
+        stashProjectLabel,
+        stashReferenceOf;
 import 'stash_controller.dart';
 import 'stash_editor.dart' show StashAttachment, StashAttachmentIcon, StashRefs;
 import 'stash_note.dart';
@@ -175,6 +181,15 @@ class _StashPanelViewState extends State<StashPanelView> {
     _controller.windows?.showAgent(thread);
   }
 
+  /// Adds the stash to the Dispatch queue (see
+  /// [enqueueStashInDispatch]): what it has written flushed first, its
+  /// project and text ready there to be changed.
+  Future<void> _enqueue(int id) async {
+    await _flush();
+    if (!mounted) return;
+    await enqueueStashInDispatch(context, _controller, id);
+  }
+
   /// The panel's own keys (StashPanel.swift sends them, ahead of the app's
   /// menu), Esc among them.
   void _menuCommand(String command) {
@@ -297,6 +312,12 @@ class _StashPanelViewState extends State<StashPanelView> {
                       ),
                       _ => null,
                     },
+                    enqueue: switch (note) {
+                      final note? when !note.isBlank => () => unawaited(
+                        _enqueue(note.id),
+                      ),
+                      _ => null,
+                    },
                   ),
                   Expanded(child: editor),
                   _Footer(
@@ -391,6 +412,7 @@ class _TopBar extends StatelessWidget {
     required this.onPinned,
     this.clarify,
     this.implement,
+    this.enqueue,
   });
 
   /// Says the stash clearly, [compact] its icon alone; none while there is
@@ -400,6 +422,10 @@ class _TopBar extends StatelessWidget {
   /// Carries it out in BaoCode, its menus under [Rect]; none while there
   /// is nothing written (its pill there, faint).
   final void Function(Rect anchor)? implement;
+
+  /// Adds it to the Dispatch queue; none while there is nothing written
+  /// (its pill there, faint).
+  final VoidCallback? enqueue;
 
   /// Whether the panel stays over other apps' windows; the pin changes it.
   final bool pinned;
@@ -444,6 +470,14 @@ class _TopBar extends StatelessWidget {
     );
     // Always there: faint till something is written to carry out.
     final implement = this.implement;
+    final enqueue = this.enqueue;
+    Widget enqueuePill({required bool compact}) => _PillButton(
+      icon: Codicons.listOrdered,
+      label: compact ? null : stashEnqueueLabel,
+      tooltip: stashEnqueueLabel,
+      faint: enqueue == null,
+      onTap: enqueue,
+    );
     Widget implementPill({required bool compact}) => Builder(
       builder: (context) => _PillButton(
         leading: const BaoCodeLogo(size: 13),
@@ -566,6 +600,17 @@ class _TopBar extends StatelessWidget {
               Padding(
                 padding: const EdgeInsets.only(right: 6),
                 child: implementPill(compact: false),
+              ),
+            ),
+            GiveWay(
+              priority: 4,
+              compact: Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: enqueuePill(compact: true),
+              ),
+              Padding(
+                padding: const EdgeInsets.only(right: 6),
+                child: enqueuePill(compact: false),
               ),
             ),
             GiveWay(
@@ -748,6 +793,14 @@ class _AllStashesState extends State<_AllStashes> {
       _anchor = id;
     });
     widget.onPick(id);
+  }
+
+  /// Adds [id]'s stash to the Dispatch queue (see
+  /// [enqueueStashInDispatch]), what is typed flushed first.
+  Future<void> _enqueue(int id) async {
+    await widget.flush();
+    if (!mounted) return;
+    await enqueueStashInDispatch(context, widget.controller, id);
   }
 
   void _selectRange(List<StashNote> notes, int id) {
@@ -1048,6 +1101,10 @@ class _AllStashesState extends State<_AllStashes> {
             note.pinned ? l10n.stashUnpin : l10n.stashPin,
             onSelected: () =>
                 unawaited(_each(ids, (n) => n.pinned = !note.pinned)),
+          ),
+          IdeMenuAction(
+            stashEnqueueLabel,
+            onSelected: () => unawaited(_enqueue(note.id)),
           ),
         ],
         IdeMenuAction(

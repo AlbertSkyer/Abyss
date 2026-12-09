@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import 'commit_push_executor.dart';
@@ -503,6 +505,7 @@ Future<DispatchCommitSelection?> showCommitPushConfirmDialog(
   DispatchTaskSpec? spec,
   required String initialMessage,
   bool isDemo = false,
+  bool repositoryWide = false,
 }) => showDialog<DispatchCommitSelection>(
   context: context,
   builder: (_) => _CommitDialog(
@@ -511,6 +514,7 @@ Future<DispatchCommitSelection?> showCommitPushConfirmDialog(
     spec: spec,
     initialMessage: initialMessage,
     isDemo: isDemo,
+    repositoryWide: repositoryWide,
   ),
 );
 
@@ -521,6 +525,7 @@ class _CommitDialog extends StatefulWidget {
     required this.spec,
     required this.initialMessage,
     required this.isDemo,
+    required this.repositoryWide,
   });
 
   final DispatchCommitPreview? preview;
@@ -528,6 +533,10 @@ class _CommitDialog extends StatefulWidget {
   final DispatchTaskSpec? spec;
   final String initialMessage;
   final bool isDemo;
+
+  /// The preview covers the repository, not only the task's paths: nothing is
+  /// preselected, and the human must choose the files this commit carries.
+  final bool repositoryWide;
 
   @override
   State<_CommitDialog> createState() => _CommitDialogState();
@@ -538,10 +547,23 @@ class _CommitDialogState extends State<_CommitDialog> {
     widget.preview?.taskPaths ?? const [],
   );
   late final _selected = <String>{
-    ...?(_scope?.inScope ?? widget.preview?.taskPaths),
+    if (!widget.repositoryWide)
+      ...?(_scope?.inScope ?? widget.preview?.taskPaths),
   };
   late final _message = TextEditingController(text: widget.initialMessage);
   bool _push = true;
+  Timer? _guard;
+  bool _guardElapsed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.repositoryWide && widget.preview != null) {
+      _guard = Timer(const Duration(seconds: 1), () {
+        setState(() => _guardElapsed = true);
+      });
+    }
+  }
 
   Widget _fileTile(
     String path,
@@ -576,6 +598,7 @@ class _CommitDialogState extends State<_CommitDialog> {
 
   @override
   void dispose() {
+    _guard?.cancel();
     _message.dispose();
     super.dispose();
   }
@@ -601,6 +624,7 @@ class _CommitDialogState extends State<_CommitDialog> {
     final allowed =
         warning == null &&
         !strictBlocked &&
+        (!widget.repositoryWide || _guardElapsed) &&
         _selected.isNotEmpty &&
         _message.text.trim().isNotEmpty &&
         !_message.text.contains('\u0000');
@@ -618,6 +642,8 @@ class _CommitDialogState extends State<_CommitDialog> {
               const SizedBox(height: 6),
             ],
             if (preview != null) ...[
+              if (widget.repositoryWide)
+                const Text('以下为仓库改动，不代表属于本工单。请核对后手动勾选。'),
               Text('分支：${preview.branch}'),
               Text('远端：${preview.remote}'),
               SelectableText('HEAD：${preview.head}'),

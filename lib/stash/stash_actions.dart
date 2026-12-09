@@ -6,6 +6,7 @@ import 'package:path/path.dart' as p;
 import '../chat/chat_models.dart' show ImageAttachment;
 import '../chat/composer/composer_files.dart';
 import '../chat/composer/composer_mock_data.dart' show Suggestion;
+import '../dispatch/dispatch_workbench_panel.dart';
 import '../icons/project_icon_view.dart';
 import '../ide/ide_dialog.dart';
 import '../ide/ide_menu.dart';
@@ -19,6 +20,28 @@ import 'stash_controller.dart';
 import 'stash_io_stub.dart' if (dart.library.io) 'stash_io.dart' as io;
 import 'stash_note.dart';
 import 'stash_store.dart';
+
+/// The Stash's explicit entry that adds it to the Dispatch queue (see
+/// `showDispatchEnqueueDialog`): beside the one carrying it out in Abyss.
+const stashEnqueueLabel = '加入执行队列…';
+
+/// Adds [id]'s stash to the Dispatch queue: the dialog it opens has its
+/// project and text ready to be changed (see `showDispatchEnqueueDialog`).
+/// Nothing is added while the stash is missing or blank.
+Future<void> enqueueStashInDispatch(
+  BuildContext context,
+  StashController controller,
+  int id,
+) async {
+  final note = controller.store.byId(id);
+  if (note == null || note.isBlank) return;
+  await showDispatchEnqueueDialog(
+    context,
+    projectPath: note.project ?? controller.workspace.current?.project.path,
+    title: note.displayTitle,
+    prompt: note.body,
+  );
+}
 
 /// [note] as a message carries it: `[Stash #12]`, its text after the
 /// message's, its pictures and files by their absolute paths (an agent
