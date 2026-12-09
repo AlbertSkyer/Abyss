@@ -15,6 +15,7 @@ const dockDefaultPanelIds = <String>[
   'plan',
   'agents',
   'stash',
+  'dispatch',
   'ports',
   'team',
   'scratch',
@@ -24,30 +25,40 @@ const dockDefaultPanelIds = <String>[
 bool isFilesPanelId(String id) =>
     id == dockFilesPanelId || (id.startsWith('files:') && id.length > 6);
 
-/// Builds the "dispatch hub" preset tree: [dockMainPanelId] on the left,
-/// `agents` + `stash` + `changes` (agents active) on the top right and
-/// `usage` + `team` (usage active) on the bottom right.
+/// Builds the "dispatch hub" preset as a three-column layout: a narrow left
+/// column with `dispatch` + `stash` + `agents` (task queue active),
+/// [dockMainPanelId] as the dominant middle column, and `changes` above
+/// `usage` + `team` (usage active) on the right.
 DockNode buildDispatchDockPreset() {
   return DockSplit(
     axis: DockAxis.horizontal,
-    ratio: 0.68,
+    ratio: 0.24,
     first: DockTabs(
-      groupId: 'dispatch-main',
-      orderedPanelIds: const [dockMainPanelId],
-      active: dockMainPanelId,
+      groupId: 'dispatch-left',
+      orderedPanelIds: const ['dispatch', 'stash', 'agents'],
+      active: 'dispatch',
     ),
     second: DockSplit(
-      axis: DockAxis.vertical,
-      ratio: 0.5,
+      axis: DockAxis.horizontal,
+      ratio: 0.62,
       first: DockTabs(
-        groupId: 'dispatch-agents',
-        orderedPanelIds: const ['agents', 'stash', 'changes'],
-        active: 'agents',
+        groupId: 'dispatch-main',
+        orderedPanelIds: const [dockMainPanelId],
+        active: dockMainPanelId,
       ),
-      second: DockTabs(
-        groupId: 'dispatch-usage',
-        orderedPanelIds: const ['usage', 'team'],
-        active: 'usage',
+      second: DockSplit(
+        axis: DockAxis.vertical,
+        ratio: 0.55,
+        first: DockTabs(
+          groupId: 'dispatch-changes',
+          orderedPanelIds: const ['changes'],
+          active: 'changes',
+        ),
+        second: DockTabs(
+          groupId: 'dispatch-usage',
+          orderedPanelIds: const ['usage', 'team'],
+          active: 'usage',
+        ),
       ),
     ),
   );

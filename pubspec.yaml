@@ -70,6 +70,8 @@ dependencies:
   clock: ^1.1.2
   crypto: ^3.0.6
   csslib: ^1.0.2
+  ffi: ^2.2.0
+  win32: ^6.4.0
   flutter:
     sdk: flutter
   flutter_localizations:

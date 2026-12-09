@@ -472,24 +472,38 @@ void main() {
       expect(bottom.active, 'terminal');
     });
 
-    test('dispatch preset builds main + top-right + bottom-right groups', () {
+    test('dispatch preset builds a centered three-column layout', () {
       final root = buildDockPreset('dispatch');
       expect(root, isA<DockSplit>());
-      final mainSplit = root as DockSplit;
-      expect(mainSplit.axis, DockAxis.horizontal);
+      final leftSplit = root as DockSplit;
+      expect(leftSplit.axis, DockAxis.horizontal);
+      expect(leftSplit.ratio, 0.24);
+      expect((leftSplit.first as DockTabs).groupId, 'dispatch-left');
 
-      final main = mainSplit.first as DockTabs;
+      final left = leftSplit.first as DockTabs;
+      expect(left.orderedPanelIds, ['dispatch', 'stash', 'agents']);
+      expect(left.active, 'dispatch');
+
+      final middle = leftSplit.second as DockSplit;
+      expect(middle.axis, DockAxis.horizontal);
+      expect(middle.ratio, 0.62);
+
+      final main = middle.first as DockTabs;
+      expect(main.groupId, 'dispatch-main');
       expect(main.orderedPanelIds, ['main-chat']);
       expect(main.active, 'main-chat');
 
-      final right = mainSplit.second as DockSplit;
+      final right = middle.second as DockSplit;
       expect(right.axis, DockAxis.vertical);
+      expect(right.ratio, 0.55);
 
       final top = right.first as DockTabs;
-      expect(top.orderedPanelIds, ['agents', 'stash', 'changes']);
-      expect(top.active, 'agents');
+      expect(top.groupId, 'dispatch-changes');
+      expect(top.orderedPanelIds, ['changes']);
+      expect(top.active, 'changes');
 
       final bottom = right.second as DockTabs;
+      expect(bottom.groupId, 'dispatch-usage');
       expect(bottom.orderedPanelIds, ['usage', 'team']);
       expect(bottom.active, 'usage');
     });
@@ -515,6 +529,7 @@ void main() {
         'main-chat',
         'agents',
         'stash',
+        'dispatch',
         'changes',
         'usage',
         'team',
@@ -538,14 +553,25 @@ void main() {
       addTearDown(restored.dispose);
       expect(restored.toJson(), controller.toJson());
       expect(restored.openPanelIds, controller.openPanelIds);
-      expect(_group(restored.root, 'stash').orderedPanelIds, [
-        'agents',
+      expect(_group(restored.root, 'dispatch').orderedPanelIds, [
+        'dispatch',
         'stash',
-        'changes',
+        'agents',
       ]);
-      expect(_group(restored.root, 'stash').active, 'agents');
+      expect(_group(restored.root, 'dispatch').active, 'dispatch');
+      expect(_group(restored.root, 'changes').active, 'changes');
       expect(_group(restored.root, 'usage').active, 'usage');
       expect(_group(restored.root, 'main-chat').active, 'main-chat');
+
+      final restoredLeft = restored.root as DockSplit;
+      expect(restoredLeft.axis, DockAxis.horizontal);
+      expect(restoredLeft.ratio, 0.24);
+      final restoredMiddle = restoredLeft.second as DockSplit;
+      expect(restoredMiddle.axis, DockAxis.horizontal);
+      expect(restoredMiddle.ratio, 0.62);
+      final restoredRight = restoredMiddle.second as DockSplit;
+      expect(restoredRight.axis, DockAxis.vertical);
+      expect(restoredRight.ratio, 0.55);
     });
   });
 }

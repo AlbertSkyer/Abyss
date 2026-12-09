@@ -46,6 +46,7 @@ import 'chat/widgets/undo_toast.dart';
 import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
 import 'customize/customize_view.dart';
+import 'dispatch/dispatch_demo_panel.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
 import 'ide/editor_word_wrap.dart';
@@ -4966,7 +4967,8 @@ class _WorkbenchState extends State<Workbench>
         spec.ownerReference != 'empty-workspace' &&
         spec.kind != PanelKind.scratch &&
         spec.kind != PanelKind.browser &&
-        spec.kind != PanelKind.stash) {
+        spec.kind != PanelKind.stash &&
+        spec.kind != PanelKind.dispatch) {
       return false;
     }
     final tab = spec.tabId;
@@ -5106,7 +5108,7 @@ class _WorkbenchState extends State<Workbench>
     if (kind == null || (kind == PanelKind.scratch && _scratchOpening)) return;
     final isFiles = kind == PanelKind.files;
     AgentThread? sourceOfTool() => switch (kind) {
-      PanelKind.stash => null,
+      PanelKind.stash || PanelKind.dispatch => null,
       PanelKind.files => _filesOwner(id),
       _ => _returnedToolOwner(id) ?? _agentThread ?? _workspace.current,
     };
@@ -5153,7 +5155,8 @@ class _WorkbenchState extends State<Workbench>
         tabId: id,
         ownerReference: switch (owner) {
           final thread? => _workspace.referenceOfThread(thread),
-          null when kind == PanelKind.stash => null,
+          null when kind == PanelKind.stash || kind == PanelKind.dispatch =>
+            null,
           null => 'empty-workspace',
         },
         dockGroup: placement.groupId,
@@ -5233,6 +5236,7 @@ class _WorkbenchState extends State<Workbench>
       PanelKind.browser => BrowserDockPanel(
         service: EmbeddedBrowserService.instance,
       ),
+      PanelKind.dispatch => const DispatchDemoPanel(),
       PanelKind.stash => SettingsOpener(
         open: (section) => unawaited(openSettings(section)),
         child: _buildDockStash(),
@@ -5639,6 +5643,7 @@ class _WorkbenchState extends State<Workbench>
         'team' => context.l10n.dockTeam,
         'scratch' => context.l10n.dockScratch,
         'stash' => context.l10n.stashTitle,
+        'dispatch' => context.l10n.dockDispatch,
         _ =>
           SidePanelSection.values
                   .where((s) => s.name == id)
@@ -5657,8 +5662,22 @@ class _WorkbenchState extends State<Workbench>
         child: _buildChat(showToggle: false, pane: chat, docked: true),
       );
     }
+    if (id == dockMainPanelId) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            context.l10n.dockMainChat,
+            style: Theme.of(context).textTheme.bodyMedium?.copyWith(
+              color: Theme.of(context).colorScheme.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    }
     if (id == 'browser') return BrowserDockPanel(service: EmbeddedBrowserService.instance);
     if (id == 'stash') return _buildDockStash();
+    if (id == 'dispatch') return const DispatchDemoPanel();
     final thread = isFilesPanelId(id)
         ? _filesOwner(id)
         : _returnedToolOwner(id) ?? _agentThread ?? _workspace.current;

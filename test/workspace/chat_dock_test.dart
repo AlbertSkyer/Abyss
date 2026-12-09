@@ -454,5 +454,19 @@ void main() {
       expect(chats.controller.removePanel('files'), isFalse);
       expect(chats.controller.isPanelBlocked('files'), isTrue);
     });
+    test(
+      'dispatch preset keeps centered main slot when empty and seats first chat there',
+      () {
+        final chats = dock();
+        expect(chats.openChats, isEmpty);
+        expect(chats.applyPreset(buildDispatchDockPreset().toJson()), isTrue);
+        final placeholderGroup = chats.groupFor(dockMainPanelId);
+        expect(placeholderGroup, isNotNull);
+
+        expect(chats.open('first-chat'), isTrue);
+        expect(chats.groupFor(dockMainPanelId), isNull);
+        expect(chats.groupOf('first-chat')!.groupId, placeholderGroup!.groupId);
+      },
+    );
   });
 }

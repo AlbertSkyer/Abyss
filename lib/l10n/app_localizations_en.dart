@@ -15340,6 +15340,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get dockDispatchLayout => 'Dispatch hub';
 
   @override
+  String get dockDispatch => 'Task queue';
+
+  @override
   String get filePanelDockBack => 'Dock Back to Main Window';
 
   @override

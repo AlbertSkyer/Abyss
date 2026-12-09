@@ -1,4 +1,5 @@
 import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/dispatch/dispatch_panel_view.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/l10n/l10n.dart';
 import 'package:baocode/main.dart';
@@ -122,6 +123,9 @@ void main() {
           expect(inView(0, find.byType(StashView)), findsOneWidget);
           expect(windows.stash, isNull);
         }
+        if (id == 'dispatch') {
+          expect(inView(0, find.byType(DispatchPanelView)), findsOneWidget);
+        }
         Object? service;
         if (id == 'terminal') {
           final deck = tester.widget<TerminalDeck>(
@@ -175,6 +179,21 @@ void main() {
             findsOneWidget,
           );
           expect(windows.stash, isNull);
+        } else if (id == 'dispatch') {
+          final spec = PanelSpec.fromJson(window.panel!.toJson())!;
+          expect(spec.kind, PanelKind.dispatch);
+          expect(spec.tabId, id);
+          expect(spec.ownerId, isEmpty);
+          expect(spec.ownerReference, isNull);
+          expect(spec.projectPath, isEmpty);
+          expect(
+            window.label(englishLocalizations),
+            englishLocalizations.dockDispatch,
+          );
+          expect(
+            inView(window.viewId, find.byType(DispatchPanelView)),
+            findsOneWidget,
+          );
         } else {
           expect(window.panel!.ownerId, owner.id);
         }

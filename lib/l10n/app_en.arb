@@ -11074,6 +11074,7 @@
   "dockTeamLayout": "Team collaboration",
   "dockDevelopLayout": "Development",
   "dockDispatchLayout": "Dispatch hub",
+  "dockDispatch": "Task queue",
   "filePanelDockBack": "Dock Back to Main Window",
   "filePanelNewWindow": "New File Window",
   "filePanelNewTab": "New Files Tab",

@@ -139,9 +139,16 @@ class ChatDock<T extends Object> {
       return false;
     }
     if (side == null) {
-      final destinationGroup = _targetGroup(target);
+      final placeholderGroup = target == null
+          ? groupFor(dockMainPanelId)
+          : null;
+      final destinationGroup = placeholderGroup ?? _targetGroup(target);
       if (destinationGroup != null) {
         controller.move(panel, target: destinationGroup.groupId);
+      }
+      if (placeholderGroup != null) {
+        controller.close(dockMainPanelId);
+        controller.unregisterPanel(dockMainPanelId);
       }
     }
     if (preview && !_hasThreadDraft(thread)) {
@@ -994,9 +1001,11 @@ class ChatDock<T extends Object> {
       return false;
     }
 
+    final rootPanels = _treePanels(root);
     controller.registerPanels([
       ..._threads.keys,
-      ..._treePanels(root).where(isFilesPanelId),
+      if (rootPanels.contains(dockMainPanelId)) dockMainPanelId,
+      ...rootPanels.where(isFilesPanelId),
     ]);
     final active = _selectedPanel;
     if (!_replaceRoot(root)) return false;
@@ -1048,6 +1057,9 @@ class ChatDock<T extends Object> {
               : <String>[];
           chatGroups.add(chats);
           panels.insertAll(0, chats);
+          if (panels.isEmpty && raw['groupId'] == 'dispatch-main') {
+            panels.add(dockMainPanelId);
+          }
         }
         if (panels.isEmpty) return null;
         final requestedActive = raw['active'];
