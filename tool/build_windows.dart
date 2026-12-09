@@ -97,6 +97,9 @@ List<String> _required(String product) => [
   'vcruntime140_1.dll',
   // The phones' link: iroh (bao_iroh's hook/build.dart builds it).
   'bao_iroh.dll',
+  // The Dispatch queue's database (the sqlite3 package's hook downloads it
+  // into build/native_assets/windows and windows/CMakeLists.txt copies it).
+  'sqlite3.dll',
   r'data\app.so',
   r'data\icudtl.dat',
   r'data\flutter_assets',
@@ -289,6 +292,11 @@ Future<void> main(List<String> arguments) async {
       'packages/bao_iroh/build/prebuilt, remove or refresh it before rebuilding '
       'the Windows bundle without --skip-build.',
     );
+  }
+  try {
+    checkWindowsSqlite(File('${bundle.path}\\sqlite3.dll'), arch);
+  } on ArgumentError catch (error) {
+    _fail('$error');
   }
   if (abyss) {
     _checkIndependentIdentity(bundle);
@@ -526,6 +534,23 @@ void checkWindowsIrohAbi(File dll) {
     }
   } finally {
     library.close();
+  }
+}
+
+/// Verifies the bundled code asset against sqlite3 3.9.3's hook hashes.
+/// Works with --skip-build when only the bundle is available.
+void checkWindowsSqlite(File dll, String arch) {
+  const hashes = {
+    'x64': '61c94505a71d0517cc4ad2739419b2392fd9c0300e8d00a6e7435fe9368df292',
+    'arm64': '7a3835966cb35cc707bc03b01027ed83822da48d434cffd2f58ee3f8bb224e9e',
+  };
+  if (!dll.existsSync()) {
+    throw ArgumentError('${dll.path} is missing from the bundle.');
+  }
+  if (sha256.convert(dll.readAsBytesSync()).toString() != hashes[arch]) {
+    throw ArgumentError(
+      '${dll.path} does not match the pinned SQLite for $arch.',
+    );
   }
 }
 

@@ -94,6 +94,10 @@ dependencies:
   qr: ^4.0.0
   # A web page copied, as HTML (WindowControls.readPasteboardHtml).
   quill_native_bridge: ^11.0.0
+  # The Dispatch queue's cross-process store (lib/dispatch/sqlite_dispatch_store.dart).
+  # Pinned to one version; its Dart build hook supplies the native library as a
+  # code asset (no sqlite3_flutter_libs, no system or PATH lookup).
+  sqlite3: 3.9.3
   super_sliver_list: ^0.4.1
   xml: ^7.0.1
   image: ^4.13.1

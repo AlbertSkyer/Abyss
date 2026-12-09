@@ -1,10 +1,11 @@
 import 'dart:convert';
+import 'dart:ffi';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../tool/build_windows.dart'
-    show checkWindowsIrohAbi, mergeBuildEnvironment;
+    show checkWindowsIrohAbi, checkWindowsSqlite, mergeBuildEnvironment;
 
 void main() {
   test('rejects a loadable DLL missing the screen transport export', () {
@@ -20,6 +21,25 @@ void main() {
           contains('is missing bi_stream_send_raw'),
         ),
       ),
+    );
+  }, skip: !Platform.isWindows);
+
+  test('rejects missing and altered SQLite assets', () async {
+    final scratch = await Directory.systemTemp.createTemp('sqlite-seam-');
+    addTearDown(() => scratch.delete(recursive: true));
+    final bundled = File('${scratch.path}/sqlite3.dll');
+    expect(() => checkWindowsSqlite(bundled, 'x64'), throwsArgumentError);
+    bundled.writeAsBytesSync([1, 2, 3]);
+    expect(() => checkWindowsSqlite(bundled, 'x64'), throwsArgumentError);
+  });
+
+  test('accepts the pinned Windows SQLite native asset', () {
+    final arch = Abi.current() == Abi.windowsArm64 ? 'arm64' : 'x64';
+    final dll = File('build/native_assets/windows/sqlite3.dll');
+    checkWindowsSqlite(dll, arch);
+    expect(
+      () => checkWindowsSqlite(dll, arch == 'x64' ? 'arm64' : 'x64'),
+      throwsArgumentError,
     );
   }, skip: !Platform.isWindows);
 

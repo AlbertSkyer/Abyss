@@ -91,6 +91,61 @@ abstract interface class DispatchTransaction {
   bool release(String resourceKey, String taskId, String attemptId);
 }
 
+/// Checks the invariants every dispatch state must hold, whatever store it
+/// lives in: request ids and queue numbers are unique, a task's stage belongs
+/// to its own stage template, a task holds its repository exactly when it has
+/// an active attempt, every held attempt owns the lease of its repository,
+/// and the persisted counters cover every queue number and attempt id.
+///
+/// Throws [StateError] for any violation; callers must not commit then.
+void validateDispatchState({
+  required Iterable<DispatchTask> tasks,
+  required Map<String, DispatchLease> leases,
+  required int sequence,
+  required int attempt,
+}) {
+  final requests = <String>{};
+  final sequences = <int>{};
+  final attempts = <String>{};
+  bool owns(String key, String taskId, String attemptId) {
+    final owner = leases[key];
+    return owner?.taskId == taskId && owner?.attemptId == attemptId;
+  }
+
+  for (final task in tasks) {
+    final held = switch (task.runState) {
+      DispatchRunState.claimed ||
+      DispatchRunState.running ||
+      DispatchRunState.waitingUser ||
+      DispatchRunState.finalizing ||
+      DispatchRunState.unknown => true,
+      _ => false,
+    };
+    final id = task.activeAttemptId;
+    if (!requests.add(task.requestId) ||
+        !sequences.add(task.enqueueSeq) ||
+        task.enqueueSeq <= 0 ||
+        task.enqueueSeq > sequence ||
+        !task.stages.contains(task.stage) ||
+        held != (id != null) ||
+        (id != null &&
+            (!attempts.add(id) || !owns(task.resourceKey, task.taskId, id)))) {
+      throw StateError('Invalid dispatch snapshot: ${task.taskId}');
+    }
+  }
+  if (sequence < 0 ||
+      attempt < 0 ||
+      attempts.length != leases.length ||
+      attempts.any((id) {
+        final number = id.startsWith('attempt-')
+            ? int.tryParse(id.substring(8))
+            : null;
+        return number == null || number <= 0 || number > attempt;
+      })) {
+    throw StateError('Invalid dispatch lease or counter');
+  }
+}
+
 class _Snapshot implements DispatchTransaction {
   _Snapshot({
     Map<String, DispatchTask>? tasks,
@@ -166,44 +221,12 @@ class _Snapshot implements DispatchTransaction {
     return true;
   }
 
-  void validate() {
-    final requests = <String>{};
-    final sequences = <int>{};
-    final attempts = <String>{};
-    for (final task in _tasks.values) {
-      final held = switch (task.runState) {
-        DispatchRunState.claimed ||
-        DispatchRunState.running ||
-        DispatchRunState.waitingUser ||
-        DispatchRunState.finalizing ||
-        DispatchRunState.unknown => true,
-        _ => false,
-      };
-      final id = task.activeAttemptId;
-      if (!requests.add(task.requestId) ||
-          !sequences.add(task.enqueueSeq) ||
-          task.enqueueSeq <= 0 ||
-          task.enqueueSeq > seq ||
-          !task.stages.contains(task.stage) ||
-          held != (id != null) ||
-          (id != null &&
-              (!attempts.add(id) ||
-                  !_owns(task.resourceKey, task.taskId, id)))) {
-        throw StateError('Invalid dispatch snapshot: ${task.taskId}');
-      }
-    }
-    if (seq < 0 ||
-        attempt < 0 ||
-        attempts.length != _leases.length ||
-        attempts.any((id) {
-          final number = id.startsWith('attempt-')
-              ? int.tryParse(id.substring(8))
-              : null;
-          return number == null || number <= 0 || number > attempt;
-        })) {
-      throw StateError('Invalid dispatch lease or counter');
-    }
-  }
+  void validate() => validateDispatchState(
+    tasks: _tasks.values,
+    leases: _leases,
+    sequence: seq,
+    attempt: attempt,
+  );
 
   Map<String, Object?> toJson() => {
     'version': 1,
