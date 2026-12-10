@@ -1,6 +1,6 @@
 # Dispatch 任务交接文档（2026-12-10）
 
-> 供新会话直接接手继续推进。Dispatch V1 全部四个阶段的代码已合入主工作区 `D:\AIStudio\Abyss`（分支 `edition/abyss`），已完成绝大部分 Windows Release 真机 GUI 验收并同步推送至远端；仅剩「隔离环境真实 Claude CLI 凭据下的多任务自动接棒与 `usage` 验证」及后续发版打包待收口。
+> 供新会话直接接手继续推进。Dispatch V1 全部四个阶段及上游凭据接线（`9042d001`）已合入主工作区 `D:\AIStudio\Abyss`（分支 `edition/abyss`）并推送远端；已安装最新版 Abyss 实机验收跑通了窄窗换行、真实 LLM Worker 执行、自动接棒、两次受锁 Git 交付与调用统计落账，当前正收口实测暴露的 2 处细节（同仓未交付工单提前接棒、调用统计 `dispatch:<taskId>` 显示截断）。
 
 ---
 
@@ -29,9 +29,12 @@
    - 落地 `lib/dispatch/claude_worker_adapter.dart`，接入 `WindowsJobProcess` 管控整树退出与宿主机崩溃回收。
 4. **真实入口、真实调度与受锁 Git 接通（`c009de8e`）**
    - 落地 `lib/dispatch/dispatch_controller.dart` 与 `lib/dispatch/dispatch_workbench_panel.dart`，在工作台与 Stash 接入「新建工单 / 加入执行队列…」显式确认入口并切入真实 SQLite + 受锁 Git 执行。
-5. **真机验收发现的窄窗 UI 缺陷修复（本次收口提交）**
+5. **真机验收发现的窄窗 UI 缺陷修复（`9ab50765`）**
    - 修复 1100×650 三栏窄窗下右侧「变更」面板顶部筛选栏（`所有分支`/`路径`/`用户`/`日期`）裁切问题（`lib/ide/git/ide_git_log_view.dart` 紧凑模式改为 `Wrap` 自动换行并补齐 `test/chat/side_panel/side_panel_test.dart` 窄窗回归单测）。
    - 核实测试期间观察到的 `WM_CLOSE` 窗口隐藏后进程驻留现象：查验 `windows/runner/attention.cpp` 确认为托盘启用时的预期行为（`SW_HIDE` 隐藏至托盘，#1107），非退出泄漏。
+6. **Dispatch Worker 接入 Abyss 模型上游与用量统计（`9042d001`）**
+   - `lib/dispatch/dispatch_controller.dart` 优先从 `ModelProviders.current` 解析默认/首个已连接可用自定义模型上游，走 `providerLaunchEnvironment` + 本地 `ModelProxy` 并按 `dispatch:<taskId>` 归集 `UsageLedger`；无自定义上游时平滑回退 `Platform.environment`。
+   - `lib/dispatch/claude_worker_adapter.dart` 扩展安全环境变量白名单（含 `NO_PROXY`/`no_proxy`、`UsageHeaders.gatewayHintsVariable` 与云开关清零校验），保持空白 `CLAUDE_CONFIG_DIR` 与 Job Object 进程树隔离。
 
 ---
 
@@ -48,9 +51,15 @@
 - **Worker 失败闭锁保护**：隔离环境拉起真实 Claude CLI 子进程返回退出码 1 后，正确闭锁为「状态未知 / 需人工核验」，未误标成功（`34-worker.png`、`35b-verify-dialog.png`）。
 - **软/硬越界拦截、非空暂存区与受锁 Git 提交推送**（基于独立备份库预置的提交阶段夹具走真实 GUI、调度器与本地 bare remote）：软约束红框高亮越界且不默认勾选（`41-commit-confirm.png`）、硬约束禁选越界并锁死确认按钮（`44-strict-blocked.png`）、非空暂存区阻断保护（`45-dirty-index.png`）、软约束确认后仅提交范围内文件并推送至远端且释放租约（`47-delivered.png`）。
 
-### 未验证边界（V1 上线前唯一剩余项）
-- **真实 Claude Code CLI Worker 成功执行 → 无 Router 自动接棒 → 多工单 `usage` 成本统计**：阻塞于隔离测试环境无独立 CLI 认证凭据（严禁借用原版 BaoCode 凭据）。
-- 本次新增的「变更栏窄窗筛选换行修复」已完成 Widget 回归测试，尚未重新执行 Windows Release 增量构建与二次截图。
+### 已通过（已安装版 `9042d001` 实机全链路验收，留证于 `.smoke-artifacts/dispatch-installed-e2e-20261210/`）
+- **1100×650 窄窗右侧「变更」栏换行**：实机确认 `所有分支`、`路径`、`用户`、`日期` 自动排为三行、完整可读无裁切（`09-opened-project.png`、`B08-enqueue2.png`）。
+- **真实 LLM Worker 执行与受锁 Git 交付**：通过 `9042d001` 上游接线真实调用 SkyLink `gpt-6.2-sol`（6 次调用全 HTTP 200），连续两张无害工单分别修改 `note1.txt` / `note2.txt` 并经 GUI 受锁提交推送至测试远端（`e7d0c994`、`46ea2ac5`），最终工作区干净、无残留 lease（`B34-task2-delivered.png`、`B35-git-verification.txt`）。
+- **用量与缓存落账**：`设置 → 调用统计` 与只读账本完整记录两单调用：`dispatch:task-1` 3 次调用 8,217 token（缓存读 4,608）、`dispatch:task-2` 3 次调用 8,125 token（`B29-usage-calls-first.png`、`B20-usage-ledger.json`）。
+
+### 实测发现的待修细节与未验证项
+- **同仓未交付工单提前接棒**：当前调度器为阶段级 lease，工单 1 Worker 退出进入「人工审查」后即释放租约，导致工单 2 在工单 1 尚未提交推送前提前写入同一工作区。需改为同仓写独占持续到前单交付或终结。
+- **调用统计 `dispatch:<taskId>` 显示截断**：`设置 → 调用统计 → 对话` 下拉框将 `dispatch:task-1` 与 `dispatch:task-2` 均截断显示为 `dispatch`，需保留完整工单标识。
+- **货币费用未验证**：测试模型 `gpt-6.2-sol` 未配置单价，费用列显示 `—`（非 0）。
 
 ---
 
