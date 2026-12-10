@@ -24,7 +24,7 @@ class _Identity implements RepoIdentityResolver {
   }
 }
 
-class _Worker implements DispatchWorkerAdapter {
+class _Worker implements DispatchWorkerAdapter, DispatchCommitAdapter {
   final started = <_Run>[];
   @override
   Future<void> start(DispatchTask task, DispatchReport report) async {
@@ -53,8 +53,19 @@ Future<bool> _emit(
   result: result,
 ));
 
-Future<void> _finish(_Run run) async {
-  expect(await _emit(run, DispatchEventKind.result, result: _ok), isTrue);
+Future<void> _finish(_Run run, {String? commitHash}) async {
+  expect(
+    await _emit(
+      run,
+      DispatchEventKind.result,
+      result: (
+        outcome: DispatchOutcome.success,
+        error: null,
+        commitHash: commitHash,
+      ),
+    ),
+    isTrue,
+  );
   expect(await _emit(run, DispatchEventKind.exited), isTrue);
 }
 
@@ -88,6 +99,7 @@ void main() {
       store: SerialDispatchStore.memory(),
       identity: identity,
       worker: worker,
+      commit: worker,
     );
     await queue.start();
   });
@@ -125,7 +137,14 @@ void main() {
     expect((await _get(queue, 'a1')).runState, DispatchRunState.finalizing);
     expect(await _emit(first, DispatchEventKind.exited), isTrue);
     await queue.settle();
-    expect(worker.started.map((r) => r.task.requestId), ['a1', 'b1', 'a2']);
+    expect(worker.started.map((r) => r.task.requestId), ['a1', 'b1', 'c1']);
+    expect((await _get(queue, 'a2')).blockingTaskTitle, 'task a1');
+    await queue.cancelTask(first.task.taskId);
+    await queue.settle();
+    expect(worker.started, hasLength(3));
+    await _finish(worker.started[1]);
+    await queue.settle();
+    expect(worker.started.last.task.requestId, 'a2');
     expect(await _emit(first, DispatchEventKind.exited), isFalse);
     final second = worker.started.last;
     expect(
@@ -133,9 +152,6 @@ void main() {
       isFalse,
     );
     expect((await _get(queue, 'a2')).runState, DispatchRunState.running);
-    await _finish(worker.started[1]);
-    await queue.settle();
-    expect(worker.started.last.task.requestId, 'c1');
   });
 
   test(
@@ -180,11 +196,129 @@ void main() {
       expect(worker.started, hasLength(1));
       await verify(true);
       await queue.settle();
-      expect(worker.started.last.task.requestId, 'a2');
+      expect(worker.started, hasLength(1));
+      expect((await _get(queue, 'a2')).blockingTaskTitle, 'task a1');
       expect((await _get(queue, 'a1')).history.last, contains('operator'));
+      await queue.cancelTask(first.taskId);
+      await queue.settle();
+      expect(worker.started.last.task.requestId, 'a2');
       expect(await _emit(run, DispatchEventKind.exited), isFalse);
     },
   );
+
+  for (final cancel in [false, true]) {
+    test(
+      'workspace stays with its owner until ${cancel ? 'cancellation' : 'delivery'}',
+      () async {
+        final first = await _add(
+          queue,
+          'first',
+          'a',
+          stages: DispatchStage.standard,
+        );
+        await queue.skip(first.taskId);
+        await queue.settle();
+        await _add(queue, 'second', 'alias-a');
+        await _add(queue, 'other', 'b');
+        await queue.settle();
+        expect(worker.started.map((r) => r.task.requestId), ['first', 'other']);
+        await expectLater(queue.cancelTask(first.taskId), throwsStateError);
+
+        Future<void> expectBlocked(DispatchStage stage) async {
+          await queue.settle();
+          expect((await _get(queue, 'first')).stage, stage);
+          final second = await _get(queue, 'second');
+          expect(second.runState, DispatchRunState.queued);
+          expect(second.blockingTaskTitle, 'task first');
+          expect(second.waitingReason, '等待「task first」释放仓库');
+          expect(
+            worker.started.map((r) => r.task.requestId),
+            isNot(contains('second')),
+          );
+        }
+
+        await _finish(worker.started.first);
+        await expectBlocked(DispatchStage.aiReview);
+        await queue.skip(first.taskId);
+        await expectBlocked(DispatchStage.humanReview);
+        await queue.sendBack(first.taskId, 'revise');
+        await expectBlocked(DispatchStage.implement);
+        final redo = worker.started.last;
+        expect(redo.task.taskId, first.taskId);
+        expect(redo.task.stage, DispatchStage.implement);
+        await _finish(redo);
+        await queue.settle();
+        await queue.skip(first.taskId);
+        await queue.approveHumanReview(first.taskId);
+        await expectBlocked(DispatchStage.commitPush);
+        if (cancel) {
+          await queue.cancelTask(first.taskId);
+        } else {
+          await queue.confirmCommit(first.taskId, 'confirmed');
+          await expectBlocked(DispatchStage.commitPush);
+          final commit = worker.started.last;
+          expect(commit.task.taskId, first.taskId);
+          expect(commit.task.stage, DispatchStage.commitPush);
+          await _finish(commit, commitHash: 'abc123');
+        }
+        await queue.settle();
+        final done = await _get(queue, 'first');
+        if (cancel) {
+          expect(done.runState, DispatchRunState.cancelled);
+        } else {
+          expect(done.stage, DispatchStage.delivered);
+        }
+        expect(worker.started.last.task.requestId, 'second');
+        expect(
+          (await _get(queue, 'second')).runState,
+          DispatchRunState.running,
+        );
+        expect((await _get(queue, 'other')).runState, DispatchRunState.running);
+      },
+    );
+  }
+
+  test('first implementation after plan review follows repo FIFO', () async {
+    final plan = await _add(queue, 'plan', 'a', stages: DispatchStage.standard);
+    await queue.queueStage(plan.taskId);
+    await queue.settle();
+    await _add(queue, 'first-implementation', 'alias-a');
+    await queue.settle();
+    await _finish(worker.started.single);
+    await queue.settle();
+    expect(worker.started.last.task.requestId, 'first-implementation');
+    final planned = await _get(queue, 'plan');
+    expect(planned.stage, DispatchStage.implement);
+    expect(planned.runState, DispatchRunState.idle);
+    await queue.queueStage(plan.taskId);
+    await queue.settle();
+    expect(
+      (await _get(queue, 'plan')).blockingTaskTitle,
+      'task first-implementation',
+    );
+  });
+
+  test('pausing a queued revision does not cancel the work order', () async {
+    final first = await _add(queue, 'first', 'a');
+    await queue.settle();
+    await _finish(worker.started.single);
+    await _add(queue, 'second', 'a');
+    await _add(queue, 'other-b', 'b');
+    await _add(queue, 'other-c', 'c');
+    await queue.settle();
+    await queue.sendBack(first.taskId, 'revise');
+    await queue.cancelQueue(first.taskId);
+    await _finish(
+      worker.started.firstWhere((r) => r.task.requestId == 'other-b'),
+    );
+    await queue.settle();
+    expect((await _get(queue, 'first')).runState, DispatchRunState.idle);
+    expect((await _get(queue, 'second')).blockingTaskTitle, 'task first');
+    await queue.queueStage(first.taskId);
+    await queue.settle();
+    expect(worker.started.last.task.taskId, first.taskId);
+    expect((await _get(queue, 'second')).runState, DispatchRunState.queued);
+  });
 
   test(
     'review rejection requeues same card with its feedback and a new attempt',
@@ -309,7 +443,9 @@ void main() {
       await queue.settle();
       await _add(queue, 'move', 'alias-a');
       identity.keys['alias-a'] = 'changed';
-      await _finish(worker.started.single);
+      final first = worker.started.single;
+      await _finish(first);
+      await queue.cancelTask(first.task.taskId);
       await queue.settle();
       expect(worker.started, hasLength(1));
       expect(identity.checks.where((path) => path == 'alias-a'), hasLength(2));
@@ -323,7 +459,9 @@ void main() {
     final conflict = await _add(queue, 'conflict', 'alias-a');
     await _add(queue, 'successor', 'a');
     identity.occupied.add('alias-a');
-    await _finish(worker.started.single);
+    final first = worker.started.single;
+    await _finish(first);
+    await queue.cancelTask(first.task.taskId);
     await queue.settle();
     expect(worker.started, hasLength(1));
     final blocked = await _get(queue, 'conflict');
@@ -362,6 +500,7 @@ void main() {
       }
       expect(project(DispatchRunState.queued).secondary, [
         DispatchAction.cancelQueue,
+        DispatchAction.cancelTask,
       ]);
       expect(
         project(DispatchRunState.waitingUser).primary.action,
@@ -376,7 +515,10 @@ void main() {
         stage: DispatchStage.humanReview,
       );
       expect(review.primary.action, DispatchAction.reviewDiff);
-      expect(review.secondary, [DispatchAction.sendBack]);
+      expect(review.secondary, [
+        DispatchAction.sendBack,
+        DispatchAction.cancelTask,
+      ]);
       expect(
         project(
           DispatchRunState.idle,
@@ -600,7 +742,7 @@ void main() {
     );
 
     test(
-      'terminal release survives reopen; startup picks queued successor',
+      'review occupancy survives reopen and releases on cancellation',
       () async {
         await disk.transaction((tx) {
           for (final (id, state, stage) in [
@@ -630,8 +772,11 @@ void main() {
         );
         await reopened.start();
         await reopened.settle();
+        expect(worker.started, isEmpty);
+        expect((await _get(reopened, 'next')).blockingTaskTitle, 'done');
+        await reopened.cancelTask('done');
+        await reopened.settle();
         expect(worker.started.single.task.taskId, 'next');
-        expect((await _get(reopened, 'done')).stage, DispatchStage.humanReview);
       },
     );
 

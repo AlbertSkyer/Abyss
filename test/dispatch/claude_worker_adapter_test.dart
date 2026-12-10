@@ -522,8 +522,14 @@ void main() {
       tasks = await scheduler.tasks();
       final done = tasks.firstWhere((t) => t.taskId == first.taskId);
       expect(done.stage, DispatchStage.humanReview);
-      // The successor only starts once the first attempt proved tree exit and
-      // its result was accepted; no Router hand-off is involved.
+      await scheduler.settle();
+      final waiting = (await scheduler.tasks()).firstWhere(
+        (t) => t.taskId == second.taskId,
+      );
+      expect(waiting.activeAttemptId, isNull);
+      expect(waiting.waitingReason, '等待「first」释放仓库');
+      // Tree exit alone does not release the work order's reservation.
+      await scheduler.cancelTask(first.taskId);
       await _until(
         () async =>
             (await scheduler.tasks())

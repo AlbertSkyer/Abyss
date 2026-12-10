@@ -185,6 +185,14 @@ class _DispatchDemoPanelState extends State<DispatchDemoPanel> {
             waitingReason: () => null,
           ),
         );
+      case DispatchAction.cancelTask:
+        _controller.replace(
+          task.copyWith(
+            runState: DispatchRunState.cancelled,
+            waitingReason: () => null,
+            blockingTaskTitle: () => null,
+          ),
+        );
       case DispatchAction.queue:
         _controller.replace(_controller.queued(task));
       default:

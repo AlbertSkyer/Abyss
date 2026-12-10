@@ -1,6 +1,6 @@
 # Dispatch 任务交接文档（2026-12-10）
 
-> 供新会话直接接手继续推进。Dispatch V1 全部四个阶段及上游凭据接线（`9042d001`）已合入主工作区 `D:\AIStudio\Abyss`（分支 `edition/abyss`）并推送远端；已安装最新版 Abyss 实机验收跑通了窄窗换行、真实 LLM Worker 执行、自动接棒、两次受锁 Git 交付与调用统计落账，当前正收口实测暴露的 2 处细节（同仓未交付工单提前接棒、调用统计 `dispatch:<taskId>` 显示截断）。
+> 供新会话直接接手继续推进。Dispatch V1 全部四个阶段、上游凭据接线（`9042d001`）以及实机验收暴露的 2 处细节修复（同仓未交付工单占位保护、调用统计 `dispatch:<taskId>` 显示截断）均已合入主工作区 `D:\AIStudio\Abyss`（分支 `edition/abyss`）并推送远端。
 
 ---
 
@@ -35,6 +35,9 @@
 6. **Dispatch Worker 接入 Abyss 模型上游与用量统计（`9042d001`）**
    - `lib/dispatch/dispatch_controller.dart` 优先从 `ModelProviders.current` 解析默认/首个已连接可用自定义模型上游，走 `providerLaunchEnvironment` + 本地 `ModelProxy` 并按 `dispatch:<taskId>` 归集 `UsageLedger`；无自定义上游时平滑回退 `Platform.environment`。
    - `lib/dispatch/claude_worker_adapter.dart` 扩展安全环境变量白名单（含 `NO_PROXY`/`no_proxy`、`UsageHeaders.gatewayHintsVariable` 与云开关清零校验），保持空白 `CLAUDE_CONFIG_DIR` 与 Job Object 进程树隔离。
+7. **同仓工作区占位保护与调用统计工单标签修复（本次提交）**
+   - `lib/dispatch/dispatch_scheduler.dart` 将“工单级工作区占位”与“尝试级 attempt lease”解耦：同仓库前单在 `implement` → `humanReview` → 打回重做 → `commitPush` 期间独占工作区，后单保持排队并显示「等待『前单标题』释放仓库」；前单交付（`delivered`）或显式「取消工单」（`cancelled`）后自动唤醒后单接棒，异仓仍可并发。
+   - `lib/usage/ui/usage_dashboard.dart` 保留 `dispatch:<taskId>` 完整显示，修复「设置 → 调用统计 → 对话」下拉框将不同工单截断为相同 `dispatch` 的问题。
 
 ---
 
@@ -56,9 +59,9 @@
 - **真实 LLM Worker 执行与受锁 Git 交付**：通过 `9042d001` 上游接线真实调用 SkyLink `gpt-6.2-sol`（6 次调用全 HTTP 200），连续两张无害工单分别修改 `note1.txt` / `note2.txt` 并经 GUI 受锁提交推送至测试远端（`e7d0c994`、`46ea2ac5`），最终工作区干净、无残留 lease（`B34-task2-delivered.png`、`B35-git-verification.txt`）。
 - **用量与缓存落账**：`设置 → 调用统计` 与只读账本完整记录两单调用：`dispatch:task-1` 3 次调用 8,217 token（缓存读 4,608）、`dispatch:task-2` 3 次调用 8,125 token（`B29-usage-calls-first.png`、`B20-usage-ledger.json`）。
 
-### 实测发现的待修细节与未验证项
-- **同仓未交付工单提前接棒**：当前调度器为阶段级 lease，工单 1 Worker 退出进入「人工审查」后即释放租约，导致工单 2 在工单 1 尚未提交推送前提前写入同一工作区。需改为同仓写独占持续到前单交付或终结。
-- **调用统计 `dispatch:<taskId>` 显示截断**：`设置 → 调用统计 → 对话` 下拉框将 `dispatch:task-1` 与 `dispatch:task-2` 均截断显示为 `dispatch`，需保留完整工单标识。
+### 实测发现项的处理状态与未验证边界
+- **同仓未交付工单提前接棒**：**代码与定向单测已修复**（52 项定向测试全绿，0 issues）；尚未重打安装器做二次实机复核。
+- **调用统计 `dispatch:<taskId>` 显示截断**：**代码与定向单测已修复**；尚未重打安装器做二次实机复核。
 - **货币费用未验证**：测试模型 `gpt-6.2-sol` 未配置单价，费用列显示 `—`（非 0）。
 
 ---

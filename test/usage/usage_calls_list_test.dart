@@ -1,5 +1,6 @@
 import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/usage/ui/usage_calls.dart';
+import 'package:baocode/usage/ui/usage_dashboard.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:flutter/material.dart';
@@ -43,6 +44,34 @@ Widget _app(
 );
 
 void main() {
+  testWidgets('Dispatch conversation labels keep distinct full task ids', (
+    tester,
+  ) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Column(
+            children: [
+              Text(usageSessionLabel(context, 'dispatch:task-1')),
+              Text(
+                usageSessionLabel(context, 'dispatch:task-2', kept: 'dispatch'),
+              ),
+              Text(
+                usageSessionLabel(context, 'ordinary-id', kept: 'Chat title'),
+              ),
+              Text(usageSessionLabel(context, 'ordinary-id')),
+            ],
+          ),
+        ),
+      ),
+    );
+    expect(find.text('dispatch:task-1'), findsOneWidget);
+    expect(find.text('dispatch:task-2'), findsOneWidget);
+    expect(find.text('dispatch'), findsNothing);
+    expect(find.text('Chat title'), findsOneWidget);
+    expect(find.text('ordinary'), findsOneWidget);
+  });
+
   testWidgets('a call opened stays open as the calls are read again', (
     tester,
   ) async {

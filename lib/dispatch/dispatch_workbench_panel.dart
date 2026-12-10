@@ -317,6 +317,15 @@ class _DispatchWorkbenchPanelState extends State<DispatchWorkbenchPanel> {
         await _controller.apply((s) => s.skip(task.taskId));
       case DispatchAction.cancelQueue:
         await _controller.apply((s) => s.cancelQueue(task.taskId));
+      case DispatchAction.cancelTask:
+        final approved = await _confirm(
+          '取消工单 · ${task.title}',
+          const Text('取消后，同仓库的下一张工单可以开始。请先检查并处理当前工单留下的改动；取消不会撤销文件改动或提交。'),
+          '确认取消工单',
+        );
+        if (approved && mounted) {
+          await _controller.apply((s) => s.cancelTask(task.taskId));
+        }
       case DispatchAction.retryCheck:
         await _controller.apply((s) => s.retryCheck(task.taskId));
       case DispatchAction.retryPush:

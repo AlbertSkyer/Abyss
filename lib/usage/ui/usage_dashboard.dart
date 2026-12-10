@@ -72,13 +72,15 @@ class UsageColumns extends StatelessWidget {
 }
 
 /// A conversation as the usage views name it: its agent's title in the
-/// window, else as kept with its calls, else its id cut short.
+/// window, else as kept with its calls, else its id cut short. Dispatch work
+/// orders use their full ledger id because they share the same prefix.
 String usageSessionLabel(
   BuildContext context,
   String session, {
   Workspace? workspace,
   String? kept,
 }) {
+  if (session.startsWith('dispatch:')) return session;
   final thread = workspace?.threads.where((t) => t.id == session).firstOrNull;
   if (thread != null) return thread.localizedTitle(context.l10n);
   if (kept == 'New Chat') return context.l10n.agentUntitled;

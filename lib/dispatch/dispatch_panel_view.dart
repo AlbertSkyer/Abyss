@@ -41,6 +41,8 @@ class DispatchPanelView extends StatelessWidget {
         case DispatchRunState.unknown:
         case DispatchRunState.failed:
           if (task.stage != DispatchStage.delivered) pending++;
+        case DispatchRunState.cancelled:
+          break;
       }
     }
     return Material(
@@ -176,6 +178,7 @@ class _TaskCard extends StatelessWidget {
                       DispatchRunState.failed ||
                       DispatchRunState.unknown => Icons.warning_amber_outlined,
                       DispatchRunState.queued => Icons.schedule,
+                      DispatchRunState.cancelled => Icons.cancel_outlined,
                       DispatchRunState.claimed ||
                       DispatchRunState.running ||
                       DispatchRunState.finalizing => Icons.play_circle_outline,
@@ -195,6 +198,7 @@ class _TaskCard extends StatelessWidget {
                       DispatchRunState.finalizing => '正在收尾',
                       DispatchRunState.unknown => '状态未知',
                       DispatchRunState.failed => '执行异常',
+                      DispatchRunState.cancelled => '已取消',
                     },
                     alert: isAlert,
                   ),
@@ -286,6 +290,7 @@ class _TaskCard extends StatelessWidget {
 
 String _secondaryLabel(DispatchAction action) => switch (action) {
   DispatchAction.cancelQueue => '取消排队',
+  DispatchAction.cancelTask => '取消工单',
   DispatchAction.retryCheck => '重试检查',
   DispatchAction.skip => '跳过步骤',
   DispatchAction.verify => '需人工核验',

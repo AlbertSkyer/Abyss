@@ -22,6 +22,7 @@ enum DispatchRunState {
   finalizing,
   unknown,
   failed,
+  cancelled,
 }
 
 enum DispatchAction {
@@ -34,6 +35,7 @@ enum DispatchAction {
   verify,
   openWorker,
   cancelQueue,
+  cancelTask,
   sendBack,
   skip,
 }
@@ -411,6 +413,7 @@ DispatchCardActions dispatchCardActions(DispatchTask task) {
       DispatchAction.retry,
       <DispatchAction>[],
     ),
+    DispatchRunState.cancelled => ('工单已取消', null, <DispatchAction>[]),
     DispatchRunState.idle => switch (task.stage) {
       DispatchStage.planReview => (
         '确认方案并入队',
@@ -442,6 +445,13 @@ DispatchCardActions dispatchCardActions(DispatchTask task) {
   };
   return (
     primary: (label: label, action: action),
-    secondary: List.unmodifiable(secondary),
+    secondary: List.unmodifiable([
+      ...secondary,
+      if (task.stage != DispatchStage.delivered &&
+          (task.runState == DispatchRunState.idle ||
+              task.runState == DispatchRunState.failed ||
+              task.runState == DispatchRunState.queued))
+        DispatchAction.cancelTask,
+    ]),
   );
 }

@@ -187,6 +187,24 @@ class DispatchScheduler {
     );
   });
 
+  /// Abandon the work order, not just its place in the queue. The operator
+  /// must handle any remaining workspace changes before releasing it.
+  Future<void> cancelTask(String taskId) => _change(taskId, (tx, task) {
+    _expect(
+      task.stage != DispatchStage.delivered &&
+          (task.runState == DispatchRunState.idle ||
+              task.runState == DispatchRunState.failed ||
+              task.runState == DispatchRunState.queued) &&
+          tx.lease(task.resourceKey)?.taskId != task.taskId,
+    );
+    return task.copyWith(
+      runState: DispatchRunState.cancelled,
+      waitingReason: () => null,
+      blockingTaskTitle: () => null,
+      historyEntry: '已取消工单',
+    );
+  });
+
   Future<void> approveHumanReview(String taskId) => _change(taskId, (_, task) {
     _expect(
       task.stage == DispatchStage.humanReview &&
@@ -341,9 +359,71 @@ class DispatchScheduler {
   static List<DispatchTask> _ordered(Iterable<DispatchTask> tasks) =>
       tasks.toList()..sort((a, b) => a.enqueueSeq.compareTo(b.enqueueSeq));
 
+  static const _externalBlockHistory = '外部占用，保留原序号';
+  static final _terminalAttempt = RegExp(
+    r'^attempt-\d+：(success|failure|rejected)(?:$| — )',
+  );
+
   static bool _externallyBlocked(DispatchTask task) =>
       task.runState == DispatchRunState.queued &&
-      task.waitingReason == dispatchExternalBlockedReason;
+      (task.waitingReason == dispatchExternalBlockedReason ||
+          (task.history.lastOrNull?.endsWith('：$_externalBlockHistory') ??
+              false));
+
+  static bool _occupiesWorkspace(DispatchTask task) {
+    if (task.runState == DispatchRunState.cancelled) return false;
+    return switch (task.stage) {
+      DispatchStage.planReview || DispatchStage.delivered => false,
+      DispatchStage.aiReview ||
+      DispatchStage.humanReview ||
+      DispatchStage.commitPush => true,
+      DispatchStage.implement =>
+        task.activeAttemptId != null ||
+            (task.runState != DispatchRunState.queued &&
+                task.runState != DispatchRunState.idle) ||
+            _hasImplementationHistory(task),
+    };
+  }
+
+  static bool _hasImplementationHistory(DispatchTask task) {
+    // Existing journals record both plan and implementation attempts. Ignore
+    // plan history so a first implementation can still join the normal FIFO.
+    var inPlan = task.stages.first == DispatchStage.planReview;
+    for (final entry in task.history) {
+      final outcome = _terminalAttempt.firstMatch(entry)?.group(1);
+      if (inPlan) {
+        if (entry == '跳过${DispatchStage.planReview.label}' ||
+            outcome == 'success') {
+          inPlan = false;
+        }
+      } else if (outcome != null || entry.startsWith('打回修改：')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  static Map<String, DispatchTask> _workspaceOwners(
+    Iterable<DispatchTask> tasks,
+  ) {
+    final owners = <String, DispatchTask>{};
+    for (final task in tasks) {
+      if (!_occupiesWorkspace(task)) continue;
+      final owner = owners[task.resourceKey];
+      // Older builds could leave multiple unfinished tasks on the same repo.
+      // Prefer the oldest work order, independent of later requeue sequences.
+      if (owner == null || _originalOrder(task) < _originalOrder(owner)) {
+        owners[task.resourceKey] = task;
+      }
+    }
+    return owners;
+  }
+
+  static int _originalOrder(DispatchTask task) =>
+      (task.taskId.startsWith('task-')
+          ? int.tryParse(task.taskId.substring(5))
+          : null) ??
+      task.enqueueSeq;
 
   Future<void> retryCheck(String taskId) => _change(taskId, (_, task) {
     _expect(_externallyBlocked(task));
@@ -357,27 +437,30 @@ class DispatchScheduler {
   void _refreshWaiting(DispatchTransaction tx) {
     final capacity =
         tx.leases.where((lease) => !lease.exited).length >= maxConcurrent;
+    final owners = _workspaceOwners(tx.tasks);
     final heads = <String, DispatchTask>{};
     for (final task in _ordered(
       tx.tasks.where((task) => task.runState == DispatchRunState.queued),
     )) {
       final key = task.resourceKey;
       final lease = tx.lease(key);
+      final owner = owners[key];
       final blocker =
-          (lease == null ? null : tx.task(lease.taskId)) ?? heads[key];
-      final reason = _externallyBlocked(task)
+          (lease == null ? null : tx.task(lease.taskId)) ?? owner ?? heads[key];
+      final other = blocker?.taskId == task.taskId ? null : blocker;
+      final reason = other != null
+          ? '等待「${other.title}」释放仓库'
+          : _externallyBlocked(task)
           ? dispatchExternalBlockedReason
-          : blocker != null
-          ? '等待「${blocker.title}」释放仓库'
           : capacity
           ? '等待执行名额'
           : '等待调度';
       if (reason != task.waitingReason ||
-          blocker?.title != task.blockingTaskTitle) {
+          other?.title != task.blockingTaskTitle) {
         tx.putTask(
           task.copyWith(
             waitingReason: () => reason,
-            blockingTaskTitle: () => blocker?.title,
+            blockingTaskTitle: () => other?.title,
           ),
         );
       }
@@ -426,12 +509,15 @@ class DispatchScheduler {
       var capacity =
           maxConcurrent - tx.leases.where((lease) => !lease.exited).length;
       final claims = <DispatchTask>[];
+      final owners = _workspaceOwners(tx.tasks);
       final seen = <String>{};
       for (final task in _ordered(
         tx.tasks.where((task) => task.runState == DispatchRunState.queued),
       )) {
         if (capacity <= 0) break;
-        if (!seen.add(task.resourceKey) ||
+        final owner = owners[task.resourceKey];
+        if ((owner != null && owner.taskId != task.taskId) ||
+            !seen.add(task.resourceKey) ||
             tx.lease(task.resourceKey) != null ||
             _externallyBlocked(task)) {
           continue;
@@ -494,7 +580,7 @@ class DispatchScheduler {
                   activeAttemptId: () => null,
                   lastError: () => '$error',
                   waitingReason: () => dispatchExternalBlockedReason,
-                  historyEntry: '$attempt：外部占用，保留原序号',
+                  historyEntry: '$attempt：$_externalBlockHistory',
                 ),
           );
         } else {
