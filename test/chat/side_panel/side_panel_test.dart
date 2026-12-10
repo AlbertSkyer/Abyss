@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:baocode/chat/composer/composer_embeds.dart';
 import 'package:bao_markdown/bao_markdown.dart';
@@ -53,6 +52,7 @@ import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/code_font.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/theme/material_file_icons.dart';
+import 'package:baocode/l10n/app_localizations.dart';
 import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:baocode/workspace/islands.dart';
@@ -60,6 +60,7 @@ import 'package:baocode/workspace/preference_store.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -1435,6 +1436,70 @@ void main() {
     ]) {
       expect(find.text(item), findsOneWidget, reason: item);
     }
+  });
+
+  testWidgets('the narrow docked changes page shows all filter buttons', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1100, 650);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    final fake = FakeGit('/p')..status = '## qa\x00';
+    fake.refs['HEAD'] = 'c1';
+    final git = fake.repository();
+    final panel = AgentSidePanel();
+    final session = ChatSession(
+      historyCount: 0,
+      kernelContext: const KernelContext(cwd: '/p'),
+      openReview: (root, {session}) async => null,
+    );
+    final notifications = IdeNotifications();
+    addTearDown(git.dispose);
+    addTearDown(panel.dispose);
+    addTearDown(session.dispose);
+    addTearDown(notifications.dispose);
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        locale: const Locale('zh'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Material(
+          child: Align(
+            alignment: Alignment.topRight,
+            child: SizedBox(
+              width: 228,
+              height: 290,
+              child: AgentSidePanelView(
+                panel: panel,
+                session: session,
+                files: _Files(const {}),
+                git: git,
+                notifications: notifications,
+                section: SidePanelSection.changes,
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    final card = tester.getRect(find.byType(Island).first);
+    for (final label in ['所有分支', '路径', '用户', '日期', '高亮提交']) {
+      final text = find.text(label);
+      final button = find.ancestor(of: text, matching: find.byType(IdeHover));
+      final bounds = tester.getRect(button);
+      expect(card.contains(bounds.topLeft), isTrue, reason: label);
+      expect(card.contains(bounds.bottomRight), isTrue, reason: label);
+      expect(text.hitTestable(), findsOneWidget, reason: label);
+      expect(
+        tester.renderObject<RenderParagraph>(text).didExceedMaxLines,
+        isFalse,
+        reason: label,
+      );
+    }
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('the changes page is the Git log: a commit tapped shows its '

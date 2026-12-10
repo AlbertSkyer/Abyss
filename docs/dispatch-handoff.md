@@ -1,6 +1,6 @@
-# Dispatch 任务交接文档（2026-12-09）
+# Dispatch 任务交接文档（2026-12-10）
 
-> 供新会话直接接手继续推进。所有本轮成果均已整合至主工作区 `D:\AIStudio\Abyss`（分支 `edition/abyss`，基线 `e4c7d9c0`，尚未 commit / push）。
+> 供新会话直接接手继续推进。Dispatch V1 全部四个阶段的代码已合入主工作区 `D:\AIStudio\Abyss`（分支 `edition/abyss`），已完成绝大部分 Windows Release 真机 GUI 验收并同步推送至远端；仅剩「隔离环境真实 Claude CLI 凭据下的多任务自动接棒与 `usage` 验证」及后续发版打包待收口。
 
 ---
 
@@ -16,64 +16,53 @@
 
 ---
 
-## 2. 当前已完成并整合到主工作区的成果
+## 2. 已完成里程碑（`edition/abyss`）
 
-### 2.1 三栏居中工单布局与纵向任务卡片面板
-- `lib/workspace/dock_layout.dart`：注册 `'dispatch'` 为标准 Dock 面板；升级 `buildDispatchDockPreset()` 为三栏居中布局，左栏默认激活 `'dispatch'`。
-- `lib/workbench.dart`、`lib/window/app_windows.dart`、`lib/l10n/app_{zh,en}.arb`：接入「任务队列 / Task queue」停靠面板与独立浮窗转移。
-- `lib/dispatch/dispatch_panel_view.dart`：纵向滚动任务卡片流、状态汇总条、阶段步骤条、唯一主操作按钮（排队中/执行中置灰不可点）、打回修改弹窗、「契约」只读预览弹窗、1 秒提交推送快确认弹窗（支持 `DispatchTaskSpec` 软约束越界高亮与硬约束越界阻断，非空暂存区禁用确认）。
-- `lib/dispatch/dispatch_demo_panel.dart`：提供工作区级共享 `DispatchDemoController`（已附带真实示例 `DispatchTaskSpec` 与越界演示文件）。
-
-### 2.2 队列内核、资源锁、提交推送执行器与 Windows Job 退出证明
-- `lib/dispatch/dispatch_models.dart`：`DispatchStage` × `DispatchRunState` 双层模型、`DispatchTask`、主按钮投影、`DispatchScopeMode` + `DispatchTaskSpec`（JSON/Markdown 往返、`checkScope()` 路径规范化与范围核对）。
-- `lib/dispatch/dispatch_store.dart`、`lib/dispatch/dispatch_scheduler.dart`：`requestId` 幂等去重、同仓 FIFO + 异仓默认并行 2、无 Router 自动接棒、迟到回报不误解锁、`unknown` 阻断人工核验、`sendBack` 自动追加 `spec.revisions`。
-- `lib/dispatch/repo_identity.dart`：基于 `git rev-parse --path-format=absolute --git-common-dir` + Win32 NTFS 目录句柄（`v1:<volume>:<high>:<low>`），主仓库与 linked worktree 共享资源锁，拒绝非 Git / 缺失路径 / 子模块。
-- `lib/dispatch/commit_push_executor.dart`、`lib/dispatch/dispatch_git_adapter.dart`：受锁提交推送（复验分支/HEAD/上游/非空 index，仅暂存选定文件；push 失败保留本地 commit hash 仅允许同 hash 重试，绝不 `force push` / 自动 rebase）。
-- `lib/dispatch/windows_job_process.dart`：Windows 不可脱离 Job Object（`KILL_ON_JOB_CLOSE`、禁止 breakaway、`CREATE_SUSPENDED` 挂起纳管并校验 `IsProcessInJob`、`ActiveProcesses == 0` 整树退出证明与整树终止）。
-
-### 2.3 实机 GUI 审查与已修复的 2 处缺陷
-第一轮 Windows x64 Release 实机 GUI 审查（截图留存于 `.smoke-artifacts/dispatch-gui-review/`）验证通过了三栏布局、演示卡片、提交确认窗、打回返工、1100×650 窄窗无溢出，并暴露出 2 处缺陷，**均已在代码中修复并补齐回归单测**：
-1. **无会话应用「工单调度」中栏消失**：修复于 `lib/workspace/chat_dock.dart` 与 `lib/workbench.dart`（保留 `main-chat` 居中占位槽，首个新建会话直接落入中栏并移除占位）。
-2. **任务队列浮出独立窗口再停靠状态清空**：修复于 `lib/dispatch/dispatch_demo_panel.dart`（提升为共享 `DispatchDemoController.shared`，停靠与浮窗同步状态）。
+1. **三栏布局、队列内核、Task Spec 与 Windows Job Object（`7a41ff0c`）**
+   - 注册 `'dispatch'` 停靠面板并升级三栏居中布局，接入工作台与独立浮窗转移。
+   - 落地 `DispatchStage` × `DispatchRunState` 双层模型、`DispatchTaskSpec`（软/硬约束越界核对）、同仓 FIFO / 异仓并发调度、基于 NTFS 文件 ID 的 `RepoIdentity` 资源锁、`CommitPushExecutor` 受锁提交推送及 `WindowsJobProcess` 不可脱离 Job Object 进程树管控。
+   - 清理全部 7 个阶段性 `Abyss-feat-dispatch-*` 临时 worktree。
+2. **上线门槛 A：跨进程 SQLite 持久化（`d080803a`）**
+   - 落地 `lib/dispatch/sqlite_dispatch_store.dart`（WAL、`synchronous=FULL`、`BEGIN IMMEDIATE` 短事务与崩溃对账），补齐双进程争抢与重启恢复测试。
+   - 在 `tool/build_windows.dart` 增加 Windows Release 产物自带 `sqlite3.dll` 校验。
+3. **上线门槛 C：Claude Code CLI 受管 Worker（`0c0155fa`）**
+   - 落地 `lib/dispatch/claude_worker_adapter.dart`，接入 `WindowsJobProcess` 管控整树退出与宿主机崩溃回收。
+4. **真实入口、真实调度与受锁 Git 接通（`c009de8e`）**
+   - 落地 `lib/dispatch/dispatch_controller.dart` 与 `lib/dispatch/dispatch_workbench_panel.dart`，在工作台与 Stash 接入「新建工单 / 加入执行队列…」显式确认入口并切入真实 SQLite + 受锁 Git 执行。
+5. **真机验收发现的窄窗 UI 缺陷修复（本次收口提交）**
+   - 修复 1100×650 三栏窄窗下右侧「变更」面板顶部筛选栏（`所有分支`/`路径`/`用户`/`日期`）裁切问题（`lib/ide/git/ide_git_log_view.dart` 紧凑模式改为 `Wrap` 自动换行并补齐 `test/chat/side_panel/side_panel_test.dart` 窄窗回归单测）。
+   - 核实测试期间观察到的 `WM_CLOSE` 窗口隐藏后进程驻留现象：查验 `windows/runner/attention.cpp` 确认为托盘启用时的预期行为（`SW_HIDE` 隐藏至托盘，#1107），非退出泄漏。
 
 ---
 
-## 3. 已通过的验证与当前未验证边界
+## 3. 验证状态与未验证边界
 
-### 已通过（主工作区实测）
-- `D:\SDKCollection\flutter\bin\flutter.bat analyze --no-pub lib/dispatch lib/workspace/chat_dock.dart lib/workspace/dock_layout.dart lib/workbench.dart test/dispatch test/workspace/chat_dock_test.dart test/workspace/dock_layout_test.dart test/window/dock_panels_transfer_test.dart` → **0 issues**。
-- 定向测试（`test/dispatch/` + `test/workspace/chat_dock_test.dart` + `test/workspace/dock_layout_test.dart` + `test/window/dock_panels_transfer_test.dart`，`--dart-define=APP_EDITION=Abyss`）→ **110/110 全部通过**（含 Windows 真机原生 PE Job 进程树 6 项专项测试、真实临时仓库 Git 提交推送测试、Task Spec 越界与两处 GUI 缺陷回归测试）。
+### 已通过（定向测试与静态分析）
+- Dispatch 套件定向测试：`test/dispatch/`、`test/workspace/chat_dock_test.dart`、`test/workspace/dock_layout_test.dart`、`test/window/dock_panels_transfer_test.dart`（含 `dispatch_controller_test.dart` + `dispatch_panel_view_test.dart` 18/18、`commit_push_executor_test.dart` 14/14）全部通过。
+- 窄窗变更栏修复：`flutter analyze --no-pub lib/ide/git/ide_git_log_view.dart test/chat/side_panel/side_panel_test.dart` → **0 issues**；新增回归测试 `the narrow docked changes page shows all filter buttons` 与 `test/ide/git/log_details_layout_test.dart` 全部通过。
 
-### 未验证 / 保持关闭的边界
-- **真实生产自动派发当前保持关闭**（工作台左栏默认空态，可手动点「查看本地演示」）。
-- 本轮新增的「2 处 GUI 缺陷修复 + Task Spec 契约预览/越界高亮」**尚未重新构建 Release 做二次真机 GUI 截图回归**。
-- 跨进程 SQLite 绑定与 Release 打包产物、真实 Claude Code CLI 接通 `WindowsJobProcess` 边界均尚未接入（见下方第 4 节）。
+### 已通过（Windows Release 实机 GUI 验收，留证于 `.smoke-artifacts/dispatch-e2e-verify-20261210/`）
+- **Release 产物与隔离启动**：`abyss.exe`、`data/app.so`、`sqlite3.dll` 齐备，独立数据目录正常渲染无白屏/灰屏/崩溃（`01-startup.png`）。
+- **2 处历史 GUI 缺陷回归**：空会话应用「工单调度」保留中栏占位槽，首个新建会话直接落入中栏（`06-dispatch-layout.png`、`12-first-session.png`）；「任务队列」拖出独立窗口再停靠回左栏后状态完整保留（`31-floating-queue.png`、`33-redocked.png`）。
+- **真实入队、契约预览与 SQLite 重启恢复**：工作台真实入队、嵌套仓库拒绝、契约只读预览正常（`22-real-task.png`、`23-spec.png`）；重启新 PID 后任务、契约、历史与租约完整恢复且 `integrity_check=ok`（`38-restarted.png`）。
+- **Worker 失败闭锁保护**：隔离环境拉起真实 Claude CLI 子进程返回退出码 1 后，正确闭锁为「状态未知 / 需人工核验」，未误标成功（`34-worker.png`、`35b-verify-dialog.png`）。
+- **软/硬越界拦截、非空暂存区与受锁 Git 提交推送**（基于独立备份库预置的提交阶段夹具走真实 GUI、调度器与本地 bare remote）：软约束红框高亮越界且不默认勾选（`41-commit-confirm.png`）、硬约束禁选越界并锁死确认按钮（`44-strict-blocked.png`）、非空暂存区阻断保护（`45-dirty-index.png`）、软约束确认后仅提交范围内文件并推送至远端且释放租约（`47-delivered.png`）。
+
+### 未验证边界（V1 上线前唯一剩余项）
+- **真实 Claude Code CLI Worker 成功执行 → 无 Router 自动接棒 → 多工单 `usage` 成本统计**：阻塞于隔离测试环境无独立 CLI 认证凭据（严禁借用原版 BaoCode 凭据）。
+- 本次新增的「变更栏窄窗筛选换行修复」已完成 Widget 回归测试，尚未重新执行 Windows Release 增量构建与二次截图。
 
 ---
 
-## 4. 接下来的执行计划（按顺序推进）
+## 4. 接下来的执行计划
 
-1. **阶段收口（立即可做）**
-   - 将主工作区当前全部改动（剔除无关的 `linux/flutter/generated_*`、`macos/Flutter/GeneratedPluginRegistrant.swift` 及 `.smoke-artifacts/`）整理提交到本地 `edition/abyss`。
-   - 清理以下 7 个已合入或已停止的阶段性临时 worktree：
-     - `D:/AIStudio/Abyss-feat-dispatch-layout-3col`
-     - `D:/AIStudio/Abyss-feat-dispatch-queue-spike`
-     - `D:/AIStudio/Abyss-feat-dispatch-queue-core`
-     - `D:/AIStudio/Abyss-feat-dispatch-job-object-spike`
-     - `D:/AIStudio/Abyss-feat-dispatch-panel-ui`
-     - `D:/AIStudio/Abyss-feat-dispatch-task-spec`
-     - `D:/AIStudio/Abyss-feat-dispatch-gui-fixes`（已停止，修复已在主工作区完成）
-2. **解除上线门槛 A：接入跨进程 SQLite 持久化**
-   - 按 `docs/dispatch-queue-spike-report.md` 锁定 `sqlite3` 3.x（Dart native assets，不混 `sqlite3_flutter_libs`），实现 `SqliteDispatchStore` 替换单进程存储（`BEGIN IMMEDIATE` 短事务 + WAL + `synchronous=FULL` + 崩溃对账）。
-   - 补测双进程争抢、崩溃重启恢复，并验证 Windows Release 打包产物自带原生库、无外部 PATH 依赖。
-3. **解除上线门槛 C：接通首个真实受管 Worker（Claude Code CLI）**
-   - 将 `lib/dispatch/windows_job_process.dart` 接入 Claude Code CLI 受管适配器（关闭宿主侧 SDK/用户 MCP 逃逸通道，确认 `ActiveProcesses == 0` 且取得可信结果后才同事务写终态并释放锁）。
-   - 补齐专项实证：宿主崩溃 `KILL_ON_JOB_CLOSE`、重启持锁对账、受管失败哨兵、`dart.exe` 启动链边界限制核查。
-4. **打通真实入口与真实 Git 执行 + 真机全链路验收**
-   - 在 Stash 卡片与中央 Router 挂载「加入执行队列…」显式确认入口（自动生成 `DispatchTaskSpec` 契约草案）。
-   - 将左栏 `dispatch` 面板切换为真实 `DispatchScheduler` + 真实 `CommitPushExecutor`。
-   - 增量构建 Windows Release，在隔离数据目录做实机 GUI 全链路验收（含本轮 2 处修复回归、契约预览与越界拦截、无 Router 自动接棒与真实 3 任务 `usage` 成本验证）。
-   - V2 后续扩展：自动 `AI 审查` 阶段、每任务独立 Git worktree 隔离。
+1. **补齐 V1 最后一项真机闭环**
+   - 使用用户独立授权的测试凭据（隔离目录，不碰原版 BaoCode），在增量构建的 Windows Release 中提交至少 2 张无害工单，验证「真实 CLI Worker 成功 → 无 Router 自动接棒 → `用量` 面板统计 → 受锁 Git 交付」，并顺手复核 1100×650 窄窗变更栏截图。
+2. **V1 打包发版（待上述真机闭环通过后）**
+   - 按 `CLAUDE.md` 规范发布 GitHub Release：同时上传 Windows 安装器、独立 Abyss 浏览器扩展 ZIP、安装说明与 `SHA256SUMS`，并核验远端二进制大小与 SHA-256。
+3. **V2 后续扩展**
+   - 自动 `AI 审查` 阶段。
+   - 每任务独立 Git worktree 隔离（解除同仓并发写冲突）。
 
 ---
 

@@ -1154,13 +1154,16 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
         );
       }
       final folded = _detailsFolded(git, state);
-      // Half, or room for the commit panel's message and buttons under
-      // its files.
+      // Leave more room for wrapped filters in a narrow, short dock pane.
+      final maxHeight = constraints.maxHeight;
+      final detailsLimit = constraints.maxWidth < _compactToolbar
+          ? math.min(maxHeight * .75, math.max(maxHeight / 2, maxHeight - 140))
+          : maxHeight * .75;
       final height = folded
           ? IdeGitCommitPanel.foldedHeight
           : math.min(
               _log.detailsHeight ?? math.max(constraints.maxHeight / 2, 340),
-              constraints.maxHeight * .75,
+              detailsLimit,
             );
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -1390,18 +1393,11 @@ class IdeGitLogViewState extends State<IdeGitLogView> {
                   ),
                 ),
                 if (islands) const SizedBox(height: 4),
-                SizedBox(
-                  height: 28,
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: SingleChildScrollView(
-                          scrollDirection: Axis.horizontal,
-                          child: Row(children: filters),
-                        ),
-                      ),
-                      _clearButton(git),
-                    ],
+                Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 2),
+                  child: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [...filters, _clearButton(git)],
                   ),
                 ),
               ],
@@ -4689,13 +4685,15 @@ class _DropButtonState extends State<_DropButton> {
                   Icon(icon, size: 14, color: foreground),
                   const SizedBox(width: 4),
                 ],
-                ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: widget.maxWidth),
-                  child: Text(
-                    widget.label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(fontSize: 12, color: foreground),
+                Flexible(
+                  child: ConstrainedBox(
+                    constraints: BoxConstraints(maxWidth: widget.maxWidth),
+                    child: Text(
+                      widget.label,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12, color: foreground),
+                    ),
                   ),
                 ),
                 if (widget.trailing != null) ...[
