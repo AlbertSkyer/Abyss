@@ -15,6 +15,7 @@ import '../platform/native_path.dart';
 import '../remote/remote_location.dart';
 import '../swarm/swarm_model.dart';
 import 'auto_keep_changes_setting.dart';
+import 'chat_execution_mode.dart';
 import 'chat_feed.dart';
 import 'chat_models.dart';
 import 'composer/composer_draft.dart';
@@ -147,6 +148,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     ContextUsage? usage,
     this.quietAfterText = const Duration(seconds: 5),
     ChangeReviewOpener? openReview,
+    this._executionMode = ChatExecutionMode.singleSession,
   }) : kernels = kernels ?? KernelRegistry.all,
        _openReview =
            openReview ?? (reviewSupported ? ChangeReview.open : null) {
@@ -184,6 +186,16 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// What is typed in its composer and not sent, while another
   /// conversation shows.
   final ComposerDraft draft = ComposerDraft();
+
+  ChatExecutionMode _executionMode;
+
+  /// The workflow selected for this session, not a kernel permission mode.
+  ChatExecutionMode get executionMode => _executionMode;
+  set executionMode(ChatExecutionMode mode) {
+    if (mode == _executionMode) return;
+    _executionMode = mode;
+    notifyListeners();
+  }
 
   @override
   ({int index, ComposerDraft draft})? editing;
@@ -396,7 +408,10 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// sequence.
   final Map<String, int> _keptPaths = {};
 
+  late ChatExecutionReminder _executionReminder;
+
   void _connect(KernelDescriptor descriptor) {
+    _executionReminder = ChatExecutionReminder();
     _kernel = descriptor.create(kernelContext);
     if ((_kernel, _openReview, kernelContext.cwd) case (
       final WatchesEdits kernel,
@@ -1565,6 +1580,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       now: now,
       notes: [
         ...notes,
+        if (AppEdition.isAbyss) ?_executionReminder.next(executionMode),
         ?_imageFilesNote(message.images),
         ..._placeNotes(from),
         if (editor != null) ..._editorNotes(editor()),

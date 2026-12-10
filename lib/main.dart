@@ -38,6 +38,7 @@ import 'chat/rewind_files_setting.dart';
 import 'chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
 import 'customize/customization_store.dart';
 import 'dispatch/dispatch_controller.dart';
+import 'dispatch/dispatch_tools.dart';
 import 'diagnostics/app_event_watch.dart';
 import 'diagnostics/crash_reports.dart';
 import 'diagnostics/exit_watch.dart';
@@ -531,6 +532,7 @@ Future<void> main(List<String> arguments) async {
   // Recover durable Dispatch work even if the queue panel is not visible.
   if (!kIsWeb && AppEdition.isAbyss && AppPlatform.isWindows) {
     unawaited(DispatchController.shared.initialized);
+    DispatchTools.register();
   }
   // With windows, each is a view of its own (see [BaoCodeApp.build]).
   if (windows.started) {

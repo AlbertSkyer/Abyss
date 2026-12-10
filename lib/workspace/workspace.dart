@@ -6,6 +6,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart' show TextSelection;
 import 'package:path/path.dart' as p;
 
+import '../chat/chat_execution_mode.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../chat/composer/composer_draft.dart';
@@ -303,6 +304,8 @@ class AgentThread {
     diff: diff,
     kernel: kernel.id,
     core: _session?.executionCore,
+    executionMode: _session?.executionMode,
+    id: id,
     mode: _session?.selected(KernelChoiceKind.mode),
     permission: _session?.selected(KernelChoiceKind.permission),
     model: _session?.selected(KernelChoiceKind.model),
@@ -329,6 +332,8 @@ typedef _Snapshot = ({
   ({int added, int removed})? diff,
   String kernel,
   String? core,
+  ChatExecutionMode? executionMode,
+  String? id,
   String? mode,
   String? permission,
   String? model,
@@ -456,7 +461,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   );
 
   late final ChatDock<AgentThread> chatDock = ChatDock<AgentThread>(
-    referenceOf: referenceOfThread,
+    referenceOf: _dockReferenceOf,
     resolveReference: _resolveDockThread,
     hasDraft: _hasDraft,
     onChanged: _chatDockChanged,
@@ -466,6 +471,22 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// an unsent draft (kept while the thread lives and across a window move).
   Object referenceOfThread(AgentThread thread) =>
       thread.id ?? {'new': thread.project.path, 'slot': _dockSlot(thread)};
+
+  Object _dockReferenceOf(AgentThread thread) {
+    final reference = referenceOfThread(thread);
+    if (reference is! Map<String, Object?>) return reference;
+    return {
+      ...reference,
+      ChatExecutionMode.storageKey: ?_storedExecutionMode(
+        thread.session.executionMode,
+      ),
+    };
+  }
+
+  static String? _storedExecutionMode(ChatExecutionMode? mode) =>
+      AppEdition.isAbyss && mode != ChatExecutionMode.singleSession
+      ? mode?.name
+      : null;
   bool _dockReady = false;
   bool get dockReady => _dockReady;
   final Expando<String> _dockSlots = Expando();
@@ -502,7 +523,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (reference case {'new': final String path}) {
       final project = _projects.where((p) => p.path == path).firstOrNull;
       if (project == null || isAppFolder(path)) return null;
-      final slot = (reference as Map)['slot'];
+      final binding = reference as Map;
+      final slot = binding['slot'];
       if (slot is String) {
         // The same unsent draft is already open here (restored, or moved to
         // a window and back): the same thread, never a second one.
@@ -520,6 +542,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final thread = _newThread(
         project,
         dockSlot: slot is String ? slot : null,
+        executionMode: ChatExecutionMode.fromStored(
+          binding[ChatExecutionMode.storageKey],
+        ),
       );
       return thread;
     }
@@ -1079,17 +1104,22 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         pinned: _pinned.contains(id),
         archived: _archived.contains(id),
         open: () {
+          final choices = _agentSettings[id];
           final chat = ChatSession(
             kernel: kernel,
             kernels: kernels,
+            executionMode: ChatExecutionMode.fromStored(
+              choices?[ChatExecutionMode.storageKey],
+            ),
             kernelContext: KernelContext(
               cwd: session.cwd,
               resume: session,
               // As it was left, or as a new agent starts.
-              settings: _setUp(session.cwd, {
-                ..._preferredSettingsFor(session.cwd),
-                ...?_agentSettings[session.id],
-              }),
+              settings: _setUp(
+                session.cwd,
+                {..._preferredSettingsFor(session.cwd), ...?choices}
+                  ..remove(ChatExecutionMode.storageKey),
+              ),
               workspace: () => _kernelWorkspace(session.cwd),
               chatOnly: _scratches.containsKey(session.id),
               desktopInteractive: true,
@@ -3739,13 +3769,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     for (final tab in tabs) ?_keptTab(tab),
   ];
 
-  /// Keeps [thread]'s choices for when it is opened again, e.g. after a
-  /// restart. True if they changed.
-  bool _keepChoices(AgentThread thread, _Snapshot snapshot) {
-    final id = thread.isOpen ? thread.session.sessionId : thread.record?.id;
+  /// Keeps the session's choices for reopening, e.g. after a restart.
+  /// True if they changed.
+  bool _keepChoices(_Snapshot snapshot) {
+    final id = snapshot.id;
     if (id == null) return false;
     final choices = {
       ClaudeCore.sessionKey: ?snapshot.core,
+      ChatExecutionMode.storageKey: ?_storedExecutionMode(
+        snapshot.executionMode,
+      ),
       for (final (kind, value) in [
         (KernelChoiceKind.mode, snapshot.mode),
         (KernelChoiceKind.permission, snapshot.permission),
@@ -3762,7 +3795,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (snapshot.model case final model? when snapshot.fast != null)
         modelSettingKey(KernelChoiceKind.fast, model): snapshot.fast!,
     };
-    if (choices.isEmpty || mapEquals(choices, _agentSettings[id])) {
+    if (choices.isEmpty) return _agentSettings.remove(id) != null;
+    if (mapEquals(choices, _agentSettings[id])) {
       return false;
     }
     // The most recent last, the oldest dropped.
@@ -3882,7 +3916,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final before = _snapshots[thread];
     final snapshot = thread._snapshot;
     if (snapshot == before) return;
-    var changed = _keepChoices(thread, snapshot);
+    var changed = _keepChoices(snapshot);
+    if (AppEdition.isAbyss &&
+        snapshot.id == null &&
+        before?.executionMode != snapshot.executionMode) {
+      if (snapshot.executionMode != ChatExecutionMode.singleSession) {
+        pinChatTab(thread);
+      }
+      // An unsent chat keeps its mode in its dock binding until it has an ID.
+      changed = true;
+    }
     // Picked for an agent of the app's own (a bot's): its alone.
     if (before != null && !isAppFolder(thread.project.path)) {
       // Picked for this agent: the next new one starts with it too.
@@ -4911,6 +4954,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     String? dockSlot,
     String? draftKey,
     bool desktopInteractive = true,
+    ChatExecutionMode executionMode = ChatExecutionMode.singleSession,
   }) {
     final kernel =
         switch (agentSetup?.call(project.path)?.kernel) {
@@ -4939,6 +4983,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       open: () => ChatSession(
         kernel: kernel,
         kernels: kernels,
+        executionMode: executionMode,
         kernelContext: KernelContext(
           cwd: cwd,
           settings: newChoices,
@@ -5162,6 +5207,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       'project': scratch.project.path,
       'slot': _dockSlot(scratch),
       'draft': _draftKeys[scratch] ?? _draftKey(scratch),
+      ChatExecutionMode.storageKey: ?_storedExecutionMode(
+        scratch.session.executionMode,
+      ),
       'at': ?scratchBoundary(scratch),
     };
   }
@@ -5207,6 +5255,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       chatOnly: true,
       dockSlot: slot is String ? slot : null,
       draftKey: draft is String ? draft : null,
+      executionMode: ChatExecutionMode.fromStored(
+        reference[ChatExecutionMode.storageKey],
+      ),
     );
     if (source != null) _scratchSources[thread] = source;
     final at = reference['at'];

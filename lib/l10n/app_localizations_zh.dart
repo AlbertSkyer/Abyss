@@ -92,6 +92,27 @@ class AppLocalizationsZh extends AppLocalizations {
   String get composerSetMode => '设置模式';
 
   @override
+  String get executionModeTitle => '执行模式';
+
+  @override
+  String get executionModeSingle => '单会话模式';
+
+  @override
+  String get executionModeSingleDescription => '讨论方案或处理小任务';
+
+  @override
+  String get executionModeMulti => '多会话协作模式';
+
+  @override
+  String get executionModeMultiDescription => '先定方案，再通过协作会话分工';
+
+  @override
+  String get executionModeQueue => '任务队列模式';
+
+  @override
+  String get executionModeQueueDescription => '整理工单，确认后批量入队';
+
+  @override
   String get composerPickModel => '选择模型';
 
   @override

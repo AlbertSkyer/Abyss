@@ -22,6 +22,7 @@ import '../../theme/app_theme.dart';
 import '../../theme/workbench_theme.dart' show WorkbenchColors, themeColors;
 import '../chat_keys.dart';
 import '../chat_models.dart';
+import '../chat_execution_mode.dart';
 import '../chat_session.dart';
 import '../open_editor.dart';
 import '../stop_confirmation.dart';
@@ -1838,6 +1839,7 @@ class ChatComposerState extends State<ChatComposer>
       themeColors,
       _hovers,
       session.kernel,
+      if (AppEdition.isAbyss) session.executionMode,
       _showsStop,
       session.health.noModel,
       session.context?.fraction,
@@ -2161,6 +2163,28 @@ class ChatComposerState extends State<ChatComposer>
     final model = session.models;
     final context = session.context;
     final l10n = this.context.l10n;
+    final executionModes = AppEdition.isAbyss
+        ? [
+            KernelOption(
+              ChatExecutionMode.singleSession.name,
+              l10n.executionModeSingle,
+              Icons.chat_bubble_outline,
+              l10n.executionModeSingleDescription,
+            ),
+            KernelOption(
+              ChatExecutionMode.multiSession.name,
+              l10n.executionModeMulti,
+              Icons.forum_outlined,
+              l10n.executionModeMultiDescription,
+            ),
+            KernelOption(
+              ChatExecutionMode.taskQueue.name,
+              l10n.executionModeQueue,
+              Icons.playlist_add_check,
+              l10n.executionModeQueueDescription,
+            ),
+          ]
+        : const <KernelOption>[];
     KernelOption localized(KernelOption option) => localizedKernelOption(
       l10n,
       session.kernel.id,
@@ -2211,6 +2235,24 @@ class ChatComposerState extends State<ChatComposer>
                             tapRegionGroupId: widget.tapRegionGroupId,
                             focusNode: _focusNode,
                             onSelected: mode.onSelected,
+                          ),
+                          const SizedBox(width: 2),
+                        ],
+                        if (executionModes.isNotEmpty) ...[
+                          ComposerPicker(
+                            key: const ValueKey('chat-execution-mode-picker'),
+                            options: executionModes,
+                            selected:
+                                executionModes[session.executionMode.index],
+                            title: l10n.executionModeTitle,
+                            tooltip: l10n.executionModeTitle,
+                            menuWidth: 360,
+                            tapRegionGroupId: widget.tapRegionGroupId,
+                            focusNode: _focusNode,
+                            onSelected: (option) => setState(() {
+                              session.executionMode =
+                                  ChatExecutionMode.fromStored(option.id);
+                            }),
                           ),
                           const SizedBox(width: 2),
                         ],

@@ -72,6 +72,13 @@
   "@composerSetMode": {
     "description": "Hover of the chat input's mode picker, followed by its keybinding."
   },
+  "executionModeTitle": "Execution Mode",
+  "executionModeSingle": "Single Session",
+  "executionModeSingleDescription": "Planning or small tasks",
+  "executionModeMulti": "Multi-Session Collaboration",
+  "executionModeMultiDescription": "Plan, then delegate",
+  "executionModeQueue": "Task Queue",
+  "executionModeQueueDescription": "Confirm, then queue tickets",
   "composerPickModel": "Pick Model",
   "@composerPickModel": {
     "description": "Hover of the chat input's model picker, followed by its keybinding."

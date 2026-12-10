@@ -254,6 +254,48 @@ abstract class AppLocalizations {
   /// **'Set Mode'**
   String get composerSetMode;
 
+  /// No description provided for @executionModeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Execution Mode'**
+  String get executionModeTitle;
+
+  /// No description provided for @executionModeSingle.
+  ///
+  /// In en, this message translates to:
+  /// **'Single Session'**
+  String get executionModeSingle;
+
+  /// No description provided for @executionModeSingleDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Planning or small tasks'**
+  String get executionModeSingleDescription;
+
+  /// No description provided for @executionModeMulti.
+  ///
+  /// In en, this message translates to:
+  /// **'Multi-Session Collaboration'**
+  String get executionModeMulti;
+
+  /// No description provided for @executionModeMultiDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan, then delegate'**
+  String get executionModeMultiDescription;
+
+  /// No description provided for @executionModeQueue.
+  ///
+  /// In en, this message translates to:
+  /// **'Task Queue'**
+  String get executionModeQueue;
+
+  /// No description provided for @executionModeQueueDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Confirm, then queue tickets'**
+  String get executionModeQueueDescription;
+
   /// Hover of the chat input's model picker, followed by its keybinding.
   ///
   /// In en, this message translates to:

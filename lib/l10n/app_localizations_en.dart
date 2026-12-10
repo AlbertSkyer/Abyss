@@ -93,6 +93,27 @@ class AppLocalizationsEn extends AppLocalizations {
   String get composerSetMode => 'Set Mode';
 
   @override
+  String get executionModeTitle => 'Execution Mode';
+
+  @override
+  String get executionModeSingle => 'Single Session';
+
+  @override
+  String get executionModeSingleDescription => 'Planning or small tasks';
+
+  @override
+  String get executionModeMulti => 'Multi-Session Collaboration';
+
+  @override
+  String get executionModeMultiDescription => 'Plan, then delegate';
+
+  @override
+  String get executionModeQueue => 'Task Queue';
+
+  @override
+  String get executionModeQueueDescription => 'Confirm, then queue tickets';
+
+  @override
   String get composerPickModel => 'Pick Model';
 
   @override
