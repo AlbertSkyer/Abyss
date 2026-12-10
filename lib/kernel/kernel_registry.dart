@@ -6,6 +6,7 @@ import 'antigravity/abyss_acp_preview_host.dart';
 import 'antigravity/abyss_acp_preview_settings.dart';
 import 'claude_code/agent_task_ledger.dart';
 import 'claude_code/claude_code_kernel.dart';
+import 'dsh/dsh_preview.dart';
 import '../remote/remote_claude.dart';
 
 /// The kernels the user can pick from. Another kernel is an adapter and a
@@ -58,7 +59,7 @@ abstract final class KernelRegistry {
     rejectTooOld: rejectTooOldClaude,
   );
 
-  static List<KernelDescriptor> _all = [claudeCode];
+  static List<KernelDescriptor> _all = [claudeCode, ?dshPreview];
 
   static List<KernelDescriptor> get all => _all;
 
