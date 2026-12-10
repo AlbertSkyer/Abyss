@@ -4,8 +4,13 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path/path.dart' as p;
 
+import '../kernel/claude_code/claude_haiku.dart' show withUsageSession;
 import '../kernel/claude_code/local_claude_io.dart';
+import '../models/model_provider.dart';
+import '../models/model_providers.dart';
+import '../models/model_runtime.dart' show providerLaunchEnvironment;
 import '../platform/data_dir.dart';
+import '../usage/usage_ledger.dart';
 import 'claude_worker_adapter.dart';
 import 'commit_push_executor.dart';
 import 'dispatch_demo_panel.dart';
@@ -207,14 +212,65 @@ class DispatchController extends ChangeNotifier {
   }
 }
 
-/// Resolve at attempt time so editing the CLI setting or installing Git's
-/// companion Claude executable does not require reopening the queue.
+/// Resolve the worker's upstream without inheriting the app's CLI profile.
+@visibleForTesting
+Future<Map<String, String>> resolveDispatchProviderEnvironment({
+  required String taskId,
+  required ModelProviders providers,
+  required bool recordUsage,
+  required Map<String, String> systemEnvironment,
+  Future<Map<String, String>> Function(ModelProvider, String) launch =
+      providerLaunchEnvironment,
+}) async {
+  bool usable(ModelProvider provider, ProviderModel model) =>
+      provider.enabled &&
+      provider.protocol != ProviderProtocol.agy &&
+      provider.protocolOf(model) != ProviderProtocol.agy &&
+      provider.protocolOf(model).supportedInEdition &&
+      model.enabled &&
+      !model.missing &&
+      !model.kind.generatesImages;
+
+  Future<Map<String, String>> configured(
+    ModelProvider provider,
+    ProviderModel model,
+  ) async {
+    final env = await launch(provider, model.id);
+    return ClaudeWorkerAdapter.filterProviderEnvironment(
+      recordUsage ? withUsageSession(env, 'dispatch:$taskId') : env,
+    );
+  }
+
+  final preferred = providers.resolve(providers.defaultModel);
+  if (preferred case (final provider, final model)
+      when usable(provider, model) &&
+          (provider.connected || provider.endpointOf(model) != null)) {
+    return configured(provider, model);
+  }
+  for (final provider in providers.enabled) {
+    if (!provider.connected) continue;
+    for (final model in provider.enabledModels) {
+      if (usable(provider, model)) return configured(provider, model);
+    }
+  }
+  return ClaudeWorkerAdapter.filterProviderEnvironment({
+    for (final MapEntry(:key, :value) in systemEnvironment.entries)
+      if (key.startsWith('ANTHROPIC_') ||
+          key == 'NO_PROXY' ||
+          key == 'no_proxy')
+        key: value,
+  });
+}
+
+/// Resolve at attempt time so editing the CLI or upstream settings does not
+/// require reopening the queue.
 class _LocalClaudeWorker implements DispatchWorkerAdapter {
   const _LocalClaudeWorker();
 
   @override
   Future<void> start(DispatchTask task, DispatchReport report) async {
     final ClaudeWorkerAdapter adapter;
+    var setupError = '未能定位原生 Claude Code .exe；请检查设置后重试。';
     try {
       final cli = await LocalClaude.locate(install: false);
       final exe = cli.executable;
@@ -223,20 +279,15 @@ class _LocalClaudeWorker implements DispatchWorkerAdapter {
           !await File(exe).exists()) {
         throw StateError('请在设置中选择原生 Claude Code .exe；不支持脚本或普通进程回退');
       }
+      setupError = '未能准备 Dispatch Worker 的模型上游；请检查模型或代理设置后重试。';
       adapter = ClaudeWorkerAdapter(
         executable: exe,
-        providerEnvironment: {
-          for (final key in const [
-            'ANTHROPIC_BASE_URL',
-            'ANTHROPIC_AUTH_TOKEN',
-            'ANTHROPIC_API_KEY',
-            'ANTHROPIC_MODEL',
-            'ANTHROPIC_DEFAULT_OPUS_MODEL',
-            'ANTHROPIC_DEFAULT_SONNET_MODEL',
-            'ANTHROPIC_DEFAULT_HAIKU_MODEL',
-          ])
-            key: ?Platform.environment[key],
-        },
+        providerEnvironment: await resolveDispatchProviderEnvironment(
+          taskId: task.taskId,
+          providers: ModelProviders.current,
+          recordUsage: UsageLedger.current.enabled,
+          systemEnvironment: Platform.environment,
+        ),
       );
     } catch (_) {
       // No managed process was attempted: known failure with proof of no start.
@@ -247,7 +298,7 @@ class _LocalClaudeWorker implements DispatchWorkerAdapter {
         detail: null,
         result: (
           outcome: DispatchOutcome.failure,
-          error: '未能定位原生 Claude Code .exe；请检查设置后重试。',
+          error: setupError,
           commitHash: null,
         ),
       ))) {

@@ -7,6 +7,7 @@ import 'package:baocode/dispatch/dispatch_models.dart';
 import 'package:baocode/dispatch/dispatch_scheduler.dart';
 import 'package:baocode/dispatch/dispatch_store.dart';
 import 'package:baocode/dispatch/repo_identity.dart';
+import 'package:baocode/usage/usage_capture.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:win32/win32.dart';
@@ -121,7 +122,13 @@ void main() {
       ),
       returnsNormally,
     );
-    for (final key in ['CLAUDE_CONFIG_DIR', 'PATH', 'HOME', 'USERPROFILE']) {
+    for (final key in [
+      'CLAUDE_CONFIG_DIR',
+      'PATH',
+      'HOME',
+      'USERPROFILE',
+      'ANTHROPIC_UNRECOGNIZED',
+    ]) {
       expect(
         () => ClaudeWorkerAdapter(
           executable: fixture,
@@ -129,6 +136,21 @@ void main() {
         ),
         throwsArgumentError,
         reason: key,
+      );
+    }
+  });
+
+  test('provider overrides cannot enable cloud routing or contain NUL', () {
+    for (final env in const [
+      {'CLAUDE_CODE_USE_BEDROCK': '1'},
+      {'CLAUDE_CODE_USE_VERTEX': '1'},
+      {'CLAUDE_CODE_USE_FOUNDRY': '1'},
+      {'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '0'},
+      {'ANTHROPIC_AUTH_TOKEN': 'fake\u0000token'},
+    ]) {
+      expect(
+        () => ClaudeWorkerAdapter(executable: fixture, providerEnvironment: env),
+        throwsArgumentError,
       );
     }
   });
@@ -239,14 +261,31 @@ void main() {
   );
 
   test(
-    'frozen contract, including revisions, is part of the managed prompt',
+    'managed child receives the frozen contract and approved proxy environment',
     () async {
       final project = repo();
       final events = <DispatchEvent>[];
+      const providerEnvironment = {
+        'ANTHROPIC_BASE_URL': 'http://127.0.0.1:1',
+        'CLAUDE_CODE_SUBAGENT_MODEL': 'test-model',
+        'CLAUDE_CODE_SUBAGENT_MODEL_FORCE': '1',
+        'CLAUDE_CODE_ALWAYS_ENABLE_EFFORT': '1',
+        'CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC': '1',
+        'ANTHROPIC_CUSTOM_HEADERS': 'x-baocode-session: dispatch:task-1',
+        'NO_PROXY': '127.0.0.1,localhost',
+        'no_proxy': '127.0.0.1,localhost',
+        UsageHeaders.gatewayHintsVariable: '1',
+        'CLAUDE_CODE_USE_BEDROCK': '',
+        'CLAUDE_CODE_USE_VERTEX': '',
+        'CLAUDE_CODE_USE_FOUNDRY': '',
+        'ANTHROPIC_SMALL_FAST_MODEL': '',
+      };
       final adapter = ClaudeWorkerAdapter(
         executable: fixture,
         sandboxRoot: sandbox,
+        providerEnvironment: providerEnvironment,
       );
+      expect(adapter.providerEnvironment, providerEnvironment);
       await adapter.start(
         task(
           project,
@@ -265,8 +304,16 @@ void main() {
         () => events.any((e) => e.kind == DispatchEventKind.exited),
         const Duration(seconds: 30),
       );
+      final tmp = tmpOf('task-1');
+      final probe = _json(p.join(tmp, 'probe.json'));
+      final environment = (probe['environment'] as Map).cast<String, String>();
+      for (final MapEntry(:key, :value) in providerEnvironment.entries) {
+        // Windows/Dart may normalize the spelling of environment names.
+        expect(environment[key.toUpperCase()], value, reason: key);
+      }
+      expect(environment['CLAUDE_CONFIG_DIR'], p.join(p.dirname(tmp), 'config'));
       final stdin = jsonDecode(
-        File(p.join(tmpOf('task-1'), 'stdin.json')).readAsStringSync(),
+        File(p.join(tmp, 'stdin.json')).readAsStringSync(),
       ) as String;
       final content =
           ((jsonDecode(stdin) as Map)['message'] as Map)['content'] as List;

@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:baocode/dispatch/claude_worker_adapter.dart';
 import 'package:baocode/dispatch/commit_push_executor.dart';
 import 'package:baocode/dispatch/dispatch_controller.dart';
 import 'package:baocode/dispatch/dispatch_git_adapter.dart';
@@ -11,6 +12,10 @@ import 'package:baocode/dispatch/dispatch_store.dart';
 import 'package:baocode/dispatch/dispatch_workbench_panel.dart';
 import 'package:baocode/dispatch/repo_identity.dart';
 import 'package:baocode/dispatch/sqlite_dispatch_store.dart';
+import 'package:baocode/models/launch_environment.dart';
+import 'package:baocode/models/model_provider.dart';
+import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/usage/usage_capture.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -157,6 +162,169 @@ Future<ProcessResult> _git(String directory, List<String> arguments) async {
 }
 
 void main() {
+  group('Dispatch provider environment', () {
+    const first = ModelProvider(
+      id: 'first',
+      name: 'First',
+      baseUrl: 'https://first.example.test',
+      modelsOrdered: true,
+      models: [
+        ProviderModel(id: 'disabled', enabled: false),
+        ProviderModel(id: 'missing', missing: true),
+        ProviderModel(id: 'gpt-image-1'),
+        ProviderModel(id: 'first-chat'),
+        ProviderModel(id: 'second-chat'),
+      ],
+    );
+    const preferred = ModelProvider(
+      id: 'preferred',
+      name: 'Preferred',
+      baseUrl: 'https://preferred.example.test',
+      models: [ProviderModel(id: 'preferred-chat')],
+      env: {
+        'VENDOR_OPTION': 'ignore me',
+        'CLAUDE_CONFIG_DIR': 'ignore me too',
+        'ANTHROPIC_CUSTOM_HEADERS': 'X-Example: value',
+        'CLAUDE_CODE_USE_BEDROCK': '1',
+      },
+    );
+    const disconnected = ModelProvider(
+      id: 'disconnected',
+      name: 'Disconnected',
+      models: [ProviderModel(id: 'unavailable')],
+    );
+    const agy = ModelProvider(
+      id: 'agy',
+      name: 'ACP only',
+      protocol: ProviderProtocol.agy,
+      models: [ProviderModel(id: 'agy-chat')],
+    );
+
+    test(
+      'configured default wins and receives a Dispatch usage session',
+      () async {
+        final providers = ModelProviders.memory(providers: [first, preferred]);
+        addTearDown(providers.dispose);
+        await providers.setDefaultModel(
+          modelRef(preferred.id, 'preferred-chat'),
+        );
+        final env = await resolveDispatchProviderEnvironment(
+          taskId: 'task-7',
+          providers: providers,
+          recordUsage: true,
+          systemEnvironment: const {'ANTHROPIC_API_KEY': 'unused-system-key'},
+          launch: (provider, model) async {
+            expect(provider.id, preferred.id);
+            expect(model, 'preferred-chat');
+            return launchEnvironment(
+              provider: provider,
+              model: model,
+              proxy: (
+                baseUrl: 'http://127.0.0.1:1/p/preferred',
+                token: 'proxy-token',
+              ),
+              recordUsage: true,
+            );
+          },
+        );
+        expect(env['ANTHROPIC_BASE_URL'], 'http://127.0.0.1:1/p/preferred');
+        expect(env['ANTHROPIC_AUTH_TOKEN'], 'proxy-token');
+        expect(env['ANTHROPIC_API_KEY'], isEmpty);
+        expect(env['ANTHROPIC_MODEL'], 'preferred-chat');
+        expect(env[UsageHeaders.gatewayHintsVariable], '1');
+        expect(env['NO_PROXY'], '127.0.0.1,localhost');
+        expect(env['no_proxy'], env['NO_PROXY']);
+        expect(
+          env['ANTHROPIC_CUSTOM_HEADERS'],
+          'X-Example: value\n${UsageHeaders.session}: dispatch:task-7',
+        );
+        expect(env, isNot(contains('VENDOR_OPTION')));
+        expect(env, isNot(contains('CLAUDE_CONFIG_DIR')));
+        expect(env, isNot(contains('CLAUDE_CODE_USE_BEDROCK')));
+        expect(
+          () => ClaudeWorkerAdapter(
+            executable: 'unused',
+            providerEnvironment: env,
+          ),
+          returnsNormally,
+        );
+      },
+    );
+
+    test(
+      'skips unusable defaults and selects the first connected chat model',
+      () async {
+        for (final defaultRef in [
+          modelRef(agy.id, 'agy-chat'),
+          modelRef(disconnected.id, 'unavailable'),
+          modelRef(first.id, 'disabled'),
+          modelRef(first.id, 'missing'),
+          modelRef(first.id, 'gpt-image-1'),
+        ]) {
+          // Read a persisted default directly: Abyss no longer allows setting
+          // an ACP model as default through its current settings UI.
+          final settings = <String, Object?>{
+            ModelProviders.defaultKey: defaultRef,
+            ModelProviders.providersKey: [
+              for (final provider in [agy, disconnected, first, preferred])
+                provider.toJson(),
+            ],
+          };
+          final providers = ModelProviders(
+            read: (key) => settings[key],
+            write: (_, _) async {},
+          );
+          addTearDown(providers.dispose);
+          final env = await resolveDispatchProviderEnvironment(
+            taskId: 'task-8',
+            providers: providers,
+            recordUsage: false,
+            systemEnvironment: const {},
+            launch: (provider, model) async => launchEnvironment(
+              provider: provider,
+              model: model,
+              key: 'configured-key',
+            ),
+          );
+          expect(env['ANTHROPIC_BASE_URL'], first.baseUrl, reason: defaultRef);
+          expect(env['ANTHROPIC_MODEL'], 'first-chat', reason: defaultRef);
+          expect(env['ANTHROPIC_AUTH_TOKEN'], 'configured-key');
+          expect(env['ANTHROPIC_CUSTOM_HEADERS'], isEmpty);
+          expect(env, isNot(contains(UsageHeaders.gatewayHintsVariable)));
+        }
+      },
+    );
+
+    test(
+      'falls back to approved system variables without inventing credentials',
+      () async {
+        final providers = ModelProviders.memory(providers: [agy, disconnected]);
+        addTearDown(providers.dispose);
+        const allowed = {
+          'ANTHROPIC_BASE_URL': 'https://fallback.example.test',
+          'ANTHROPIC_API_KEY': 'fallback-key',
+          'NO_PROXY': 'localhost',
+          'no_proxy': 'localhost',
+        };
+        for (final environment in [allowed, const <String, String>{}]) {
+          final env = await resolveDispatchProviderEnvironment(
+            taskId: 'task-9',
+            providers: providers,
+            recordUsage: true,
+            systemEnvironment: {
+              ...environment,
+              'ANTHROPIC_UNRECOGNIZED': 'ignore me',
+              'HOME': 'ignore me',
+              UsageHeaders.gatewayHintsVariable: '1',
+            },
+            launch: (_, _) async => throw StateError('no upstream to launch'),
+          );
+          expect(env, environment);
+        }
+      },
+    );
+  });
+
   if (!Platform.isWindows) {
     test('dispatch controller integration is Windows-only', () {}, skip: true);
     return;

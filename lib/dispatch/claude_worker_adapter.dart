@@ -5,6 +5,8 @@ import 'dart:math';
 
 import 'package:path/path.dart' as p;
 
+import '../models/launch_environment.dart' show ClaudeModelVariables;
+import '../usage/usage_capture.dart' show UsageHeaders;
 import 'dispatch_models.dart';
 import 'dispatch_scheduler.dart';
 import 'dispatch_store.dart';
@@ -28,7 +30,7 @@ final class ClaudeWorkerAdapter implements CancellableDispatchWorker {
       throw ArgumentError('Worker timeouts must be positive');
     }
     for (final entry in providerEnvironment.entries) {
-      if (!_providerVariables.contains(entry.key) ||
+      if (!_allowsProviderVariable(entry.key, entry.value) ||
           entry.value.contains('\u0000')) {
         throw ArgumentError('Only explicit provider variables are permitted');
       }
@@ -44,13 +46,40 @@ final class ClaudeWorkerAdapter implements CancellableDispatchWorker {
 
   static const _tools = 'Read,Edit';
   static const _providerVariables = {
-    'ANTHROPIC_BASE_URL',
-    'ANTHROPIC_AUTH_TOKEN',
-    'ANTHROPIC_API_KEY',
-    'ANTHROPIC_MODEL',
-    'ANTHROPIC_DEFAULT_OPUS_MODEL',
-    'ANTHROPIC_DEFAULT_SONNET_MODEL',
-    'ANTHROPIC_DEFAULT_HAIKU_MODEL',
+    ClaudeModelVariables.baseUrl,
+    ClaudeModelVariables.authToken,
+    ClaudeModelVariables.apiKey,
+    ClaudeModelVariables.model,
+    ClaudeModelVariables.opus,
+    ClaudeModelVariables.sonnet,
+    ClaudeModelVariables.haiku,
+    ClaudeModelVariables.subagent,
+    ClaudeModelVariables.subagentForce,
+    ClaudeModelVariables.alwaysEnableEffort,
+    ClaudeModelVariables.customHeadersVariable,
+    UsageHeaders.gatewayHintsVariable,
+    'NO_PROXY',
+    'no_proxy',
+  };
+  static const _clearOnlyVariables = {
+    'CLAUDE_CODE_USE_BEDROCK',
+    'CLAUDE_CODE_USE_VERTEX',
+    'CLAUDE_CODE_USE_FOUNDRY',
+    'ANTHROPIC_SMALL_FAST_MODEL',
+  };
+
+  static bool _allowsProviderVariable(String key, String value) =>
+      _providerVariables.contains(key) ||
+      (key == ClaudeModelVariables.nonessentialTraffic && value == '1') ||
+      (_clearOnlyVariables.contains(key) && value.isEmpty);
+
+  /// Project a trusted provider launch environment onto the worker profile.
+  /// Unknown settings are ignored; malformed allowed values still fail closed.
+  static Map<String, String> filterProviderEnvironment(
+    Map<String, String> environment,
+  ) => {
+    for (final MapEntry(:key, :value) in environment.entries)
+      if (_allowsProviderVariable(key, value)) key: value,
   };
 
   @override
