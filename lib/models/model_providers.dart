@@ -257,12 +257,7 @@ class ModelProviders extends ChangeNotifier {
   /// The model a session on BaoCode's own core starts on when the one
   /// picked is no upstream's: the first of the first upstream turned on;
   /// null without one.
-  String? get firstModel => switch (enabled
-      .where(
-        (provider) =>
-            !AppEdition.isAbyss || provider.protocol != ProviderProtocol.agy,
-      )
-      .firstOrNull) {
+  String? get firstModel => switch (enabled.firstOrNull) {
     final provider? => modelRef(provider.id, provider.enabledModels.first.id),
     null => null,
   };
@@ -670,10 +665,7 @@ class ModelProviders extends ChangeNotifier {
   Future<void> setBuiltinHidden(bool hidden) =>
       _write(builtinHiddenKey, hidden ? true : null);
 
-  Future<void> setDefaultModel(String? model) {
-    if (AppEdition.isAbyss && isAgyRef(model)) return Future.value();
-    return _write(defaultKey, model);
-  }
+  Future<void> setDefaultModel(String? model) => _write(defaultKey, model);
 
   /// A fresh id for a new provider, from its [name].
   String newId(String name) {

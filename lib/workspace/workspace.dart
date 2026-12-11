@@ -1405,7 +1405,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// A new agent in [project], to drag beside the panes (a project's New
   /// Agent dragged): listed, not shown, the panes left as they are. An
   /// untouched one there that does not show is reused.
-  AgentThread dragAgent(Project project) => startAgent(project);
+  AgentThread dragAgent(Project project) =>
+      startAgent(project, desktopInteractive: true);
 
   /// [thread], made to be dragged ([dragAgent]), was not dropped anywhere:
   /// dropped too, unless it shows or something was sent to it.
@@ -4931,18 +4932,28 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// A new agent in [project] for something other than the window to send
   /// to (a paired phone): listed, not shown, the window left as it is. An
   /// untouched new agent there that does not show is reused.
-  AgentThread startAgent(Project project, {bool forceNew = false}) {
+  AgentThread startAgent(
+    Project project, {
+    bool forceNew = false,
+    bool desktopInteractive = false,
+  }) {
     if (!forceNew) {
       for (final thread in _threads) {
         if (thread.project == project &&
             !thread.standaloneAcp &&
             _isUntouched(thread) &&
-            !_hasPane(thread)) {
+            !_hasPane(thread) &&
+            thread.isOpen &&
+            thread.session.kernelContext.desktopInteractive ==
+                desktopInteractive) {
           return thread;
         }
       }
     }
-    final thread = _newThread(project, desktopInteractive: false);
+    final thread = _newThread(
+      project,
+      desktopInteractive: desktopInteractive,
+    );
     notifyListeners();
     return thread;
   }
@@ -4967,9 +4978,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       // Settings → Models' pick, if any, over the last one.
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
     });
-    // ACP is an opt-in for each new main conversation, not a global default.
+    // Non-interactive sessions (linked phones, bots) do not offer desktop ACP.
     final newChoices =
         AppEdition.isAbyss &&
+            !desktopInteractive &&
             ModelProviders.current.isAgyRef(
               settings[KernelChoiceKind.model.name],
             )

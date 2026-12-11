@@ -505,26 +505,22 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                           unawaited(_providers.setDefaultModel('default')),
                     ),
                   for (final provider in _providers.enabled)
-                    if (!AppEdition.isAbyss ||
-                        provider.protocol != ProviderProtocol.agy)
-                      IdeMenuAction(
-                        provider.name,
-                        checked:
-                            parseModelRef(current)?.provider == provider.id,
-                        submenu: [
-                          for (final model in provider.enabledModels)
-                            IdeMenuAction(
-                              provider.labelOf(model),
-                              checked:
-                                  current == modelRef(provider.id, model.id),
-                              onSelected: () => unawaited(
-                                _providers.setDefaultModel(
-                                  modelRef(provider.id, model.id),
-                                ),
+                    IdeMenuAction(
+                      provider.name,
+                      checked: parseModelRef(current)?.provider == provider.id,
+                      submenu: [
+                        for (final model in provider.enabledModels)
+                          IdeMenuAction(
+                            provider.labelOf(model),
+                            checked: current == modelRef(provider.id, model.id),
+                            onSelected: () => unawaited(
+                              _providers.setDefaultModel(
+                                modelRef(provider.id, model.id),
                               ),
                             ),
-                        ],
-                      ),
+                          ),
+                      ],
+                    ),
                 ],
               ),
             ),

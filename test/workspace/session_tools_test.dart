@@ -731,6 +731,42 @@ void main() {
     expect(workspace.parentOf(cross), isNull);
     expect(workspace.asidesOf(boss), [same(child), same(grand)]);
   });
+
+  test('session_new inherits desktopInteractive from desktop callers while '
+      'direct startAgent stays non-interactive', () async {
+    final desktopCaller = workspace.create(project: workspace.projectAt(app));
+    desktopCaller.session.send(const ComposerMessage(text: 'coordinate'));
+    await settle(desktopCaller);
+    expect(desktopCaller.session.kernelContext.desktopInteractive, isTrue);
+
+    final desktopChild = started(
+      await call('session_new', {
+        'text': 'check desktop interactive (quick)',
+        'title': 'Desktop Child',
+      }, from: desktopCaller.id),
+    );
+    expect(desktopChild.session.kernelContext.desktopInteractive, isTrue);
+    await settle(desktopChild);
+
+    final nonInteractiveCaller = await lead();
+    expect(
+      nonInteractiveCaller.session.kernelContext.desktopInteractive,
+      isFalse,
+    );
+    final nonInteractiveChild = started(
+      await call('session_new', {
+        'text': 'check non-interactive (quick)',
+        'title': 'Non-Interactive Child',
+      }, from: nonInteractiveCaller.id),
+    );
+    expect(
+      nonInteractiveChild.session.kernelContext.desktopInteractive,
+      isFalse,
+    );
+
+    final dragged = workspace.dragAgent(workspace.projectAt(app));
+    expect(dragged.session.kernelContext.desktopInteractive, isTrue);
+  });
 }
 
 /// The mock's, each launch under a session id of its own. A message with

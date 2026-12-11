@@ -481,10 +481,24 @@ abstract final class SessionTools {
           }
           // No awaits between this point, creation and the first send: two
           // identical calls cannot make or claim the same untouched thread.
-          final thread = workspace.startAgent(project, forceNew: true);
+          final desktopInteractive =
+              _botAt(call.cwd) == null &&
+              (caller?.session.kernelContext.desktopInteractive ?? false);
+          final thread = workspace.startAgent(
+            project,
+            forceNew: true,
+            desktopInteractive: desktopInteractive,
+          );
           final session = thread.session;
-          if (model != null) {
-            _select(session.models, model.id);
+          if (model != null && !_select(session.models, model.id)) {
+            workspace.delete(thread);
+            final available = session.models?.options ?? const [];
+            throw ArgumentError(
+              available.isEmpty
+                  ? 'Model "${model.id}" is not available in ${project.name}.'
+                  : 'Model "${model.id}" is not available in ${project.name}. '
+                        'The models: ${available.map((o) => '${o.id} (${o.label})').join(', ')}',
+            );
           }
           // A bot's leave (all, with no one at the computer) not passed on:
           // the user's default for new conversations.
@@ -934,12 +948,15 @@ abstract final class SessionTools {
   }
 
   /// [id] picked of [choice], where it is one of its options.
-  static void _select(KernelChoice? choice, String id) {
-    if (choice == null || choice.selected.id == id) return;
+  static bool _select(KernelChoice? choice, String id) {
+    if (choice == null) return false;
+    if (choice.selected.id == id) return true;
     if (choice.options.where((o) => o.id == id).firstOrNull
         case final option?) {
       choice.onSelected(option);
+      return true;
     }
+    return false;
   }
 
   /// A worktree of [project]'s repository on a new [branch], beside its
