@@ -2406,6 +2406,24 @@ class AppLocalizationsZh extends AppLocalizations {
   String get toolEdited => '已编辑';
 
   @override
+  String get toolEditFailed => '编辑失败';
+
+  @override
+  String get toolEditDenied => '编辑被拒';
+
+  @override
+  String get toolWriting => '正在写入';
+
+  @override
+  String get toolWrote => '已写入';
+
+  @override
+  String get toolWriteFailed => '写入失败';
+
+  @override
+  String get toolWriteDenied => '写入被拒';
+
+  @override
   String get toolRunning => '正在运行';
 
   @override
@@ -5106,6 +5124,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get termStopAllTasks => '停止所有运行中的任务';
+
+  @override
+  String get termStopTaskUnsupported => '无法直接停止，请让 Agent 停止';
 
   @override
   String get termRunInNewTerminal => '在新终端中运行';

@@ -27,6 +27,7 @@
   #define AbyssAppUserModelId "dev.abyss.desktop"
   #define WerModule "abyss_wer.dll"
   #define AppGuid "{{0bf422b7-e758-4d4a-a649-31c8a52f589c}"
+  #define UninstallRegKey "{0bf422b7-e758-4d4a-a649-31c8a52f589c}_is1"
   #define UrlScheme "abyss"
   #define CliFlag "--abyss-cli"
   #define AgentFlag "--abyss-agent"
@@ -40,6 +41,7 @@
   #define BinaryName "baocode.exe"
   #define WerModule "baocode_wer.dll"
   #define AppGuid "{{6fdd732b-95c6-4c37-af6f-ff574358deb5}"
+  #define UninstallRegKey "{6fdd732b-95c6-4c37-af6f-ff574358deb5}_is1"
   #define UrlScheme "baocode"
   #define CliFlag "--baocode-cli"
   #define AgentFlag "--baocode-agent"
@@ -171,9 +173,9 @@ Name: "{group}\{#ProductName}"; Filename: "{app}\{#BinaryName}"
 #endif
 Name: "{group}\{cm:UninstallProgram,{#ProductName}}"; Filename: "{uninstallexe}"
 #if AppEdition == "Abyss"
-Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\{#BinaryName}"; AppUserModelID: "{#AbyssAppUserModelId}"; Tasks: desktopicon
+Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\{#BinaryName}"; AppUserModelID: "{#AbyssAppUserModelId}"; Tasks: desktopicon; Check: NeedsDesktopIcon
 #else
-Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\{#BinaryName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#ProductName}"; Filename: "{app}\{#BinaryName}"; Tasks: desktopicon; Check: NeedsDesktopIcon
 #endif
 
 [Registry]
@@ -486,6 +488,42 @@ begin
       Result := True;
       Exit;
     end;
+end;
+
+// Whether to create {autodesktop}\BaoCode.lnk. Inno Setup deletes and recreates
+// an [Icons] entry even when the shortcut already points to the same app, which
+// makes Windows and desktop organizers (such as Tencent DeskGo or Fences) drop
+// its position or group. Skip it on silent in-app updates (/RELAUNCH), and on
+// in-place reinstalls when the shortcut already exists for the same folder.
+function NeedsDesktopIcon: Boolean;
+var
+  RootKey: Integer;
+  PrevDir: String;
+begin
+  if RelaunchRequested then
+  begin
+    Result := False;
+    Exit;
+  end;
+  if not FileExists(ExpandConstant('{autodesktop}\{#ProductName}.lnk')) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  if IsAdminInstallMode then
+    RootKey := HKEY_LOCAL_MACHINE
+  else
+    RootKey := HKEY_CURRENT_USER;
+  if not RegQueryStringValue(RootKey,
+    'Software\Microsoft\Windows\CurrentVersion\Uninstall\' +
+    '{#UninstallRegKey}',
+    'Inno Setup: App Path', PrevDir) then
+  begin
+    Result := True;
+    Exit;
+  end;
+  Result := CompareText(RemoveBackslashUnlessRoot(PrevDir),
+    RemoveBackslashUnlessRoot(ExpandConstant('{app}'))) <> 0;
 end;
 
 // The context menu's labels (see [Registry]): "Open with BaoCode", in

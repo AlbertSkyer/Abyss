@@ -4418,6 +4418,42 @@ abstract class AppLocalizations {
   /// **'Edited'**
   String get toolEdited;
 
+  /// No description provided for @toolEditFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit failed'**
+  String get toolEditFailed;
+
+  /// No description provided for @toolEditDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit denied'**
+  String get toolEditDenied;
+
+  /// No description provided for @toolWriting.
+  ///
+  /// In en, this message translates to:
+  /// **'Writing'**
+  String get toolWriting;
+
+  /// No description provided for @toolWrote.
+  ///
+  /// In en, this message translates to:
+  /// **'Wrote'**
+  String get toolWrote;
+
+  /// No description provided for @toolWriteFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Write failed'**
+  String get toolWriteFailed;
+
+  /// No description provided for @toolWriteDenied.
+  ///
+  /// In en, this message translates to:
+  /// **'Write denied'**
+  String get toolWriteDenied;
+
   /// No description provided for @toolRunning.
   ///
   /// In en, this message translates to:
@@ -8822,6 +8858,12 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Stop All Running Tasks'**
   String get termStopAllTasks;
+
+  /// No description provided for @termStopTaskUnsupported.
+  ///
+  /// In en, this message translates to:
+  /// **'Cannot stop directly; ask the agent to stop it'**
+  String get termStopTaskUnsupported;
 
   /// No description provided for @termRunInNewTerminal.
   ///

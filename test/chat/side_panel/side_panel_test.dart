@@ -445,6 +445,49 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets(
+    'non-stoppable running command shows disabled stop button with tooltip and clears onKill',
+    (tester) async {
+      var stopped = false;
+      final files = _Files({'/tmp/daemon.output': 'ready\n'});
+      final task = KernelTask(
+        id: 'daemon',
+        description: 'Run local server daemon',
+        kind: KernelTaskKind.command,
+        status: CommandStatus.running,
+        startedAt: DateTime.now(),
+        stoppable: false,
+        outputFile: '/tmp/daemon.output',
+      );
+      await tester.pumpWidget(
+        _app(
+          TerminalPreview(
+            task: task,
+            files: files,
+            onStop: () => stopped = true,
+          ),
+        ),
+      );
+      await tester.pump();
+      final stopButton = tester.widget<IdeActionButton>(
+        find.ancestor(
+          of: find.byIcon(Codicons.debugStop),
+          matching: find.byType(IdeActionButton),
+        ),
+      );
+      expect(stopButton.onPressed, isNull);
+      expect(
+        stopButton.tooltip,
+        'Cannot stop directly; ask the agent to stop it',
+      );
+      await tester.tap(find.byIcon(Codicons.debugStop));
+      expect(stopped, isFalse);
+      final view = tester.widget<TerminalView>(find.byType(TerminalView));
+      expect(view.onKill, isNull);
+      await tester.pumpWidget(const SizedBox());
+    },
+  );
+
   testWidgets('read-only file rows follow code size and interface size', (
     tester,
   ) async {
@@ -1141,6 +1184,40 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets(
+    'encoding and language mode are moved out of the preview header into right-click menus',
+    (tester) async {
+      final (:panel, :session, files: _) = await _pumpChat(tester);
+      panel.open(session, const FileOpenRequest('/p/lib/main.dart'));
+      await tester.pumpAndSettle();
+
+      final preview = find.byType(FilePreview);
+      expect(
+        find.descendant(of: preview, matching: find.text('UTF-8')),
+        findsNothing,
+      );
+      expect(
+        find.descendant(of: preview, matching: find.text('Dart')),
+        findsNothing,
+      );
+
+      // Right-clicking the header bar offers encoding and language mode actions.
+      await tester.tapAt(
+        tester.getCenter(
+          find.descendant(
+            of: preview,
+            matching: find.textContaining('lib/main.dart', findRichText: true),
+          ),
+        ),
+        buttons: kSecondaryMouseButton,
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Select Encoding (UTF-8)'), findsOneWidget);
+      expect(find.text('Change Language Mode (Dart)'), findsOneWidget);
+    },
+  );
 
   testWidgets('the files page lists the project as the IDE\'s explorer; a '
       'file opens in a tab beside it', (tester) async {
