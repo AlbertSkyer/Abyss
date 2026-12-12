@@ -670,11 +670,11 @@ class _AbyssAcpUnavailableRow extends StatelessWidget {
           ),
           description: _abyssPreviewText(
             context,
-            '在 Antigravity 上游的设置里单独启用。仅 Windows x64；提示词不是'
-                '沙箱或执行前审批，不使用 Abyss 团队。',
+            '在 Antigravity 上游的设置里单独启用。提示词不是沙箱或执行前审批；'
+                '支持通过 MCP 接入 Abyss 常驻子代理团队。',
             'Opt in separately on an Antigravity upstream\'s settings page. '
-                'Windows x64 only; the prompt is not a sandbox or a '
-                'pre-execution approval, and no Abyss teams are used.',
+                'The prompt is not a sandbox or a pre-execution approval; '
+                'supports Abyss persistent subagent teams via MCP.',
           ),
         )
       : SettingsRow(
@@ -1230,11 +1230,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
   /// Whether it follows magpie: its address and models are magpie's.
   bool get _follows => _provider.followsMagpie;
 
-  /// Whether this is Abyss's standalone ACP preview: its models come from
-  /// the official signed-in catalog, are text-only, and are never tested
-  /// through the generic tester, which does not reach the preview runtime.
-  /// The protected Abyss-hosted team path (where a reviewed release offers
-  /// one) keeps the shared behavior.
+  /// Whether this is Abyss's standalone ACP preview (where the protected
+  /// Abyss-hosted team path is not offered).
   bool get _standalonePreview =>
       AppEdition.isAbyss &&
       _provider.protocol == ProviderProtocol.agy &&
@@ -2336,14 +2333,13 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       children: [
         if (_standalonePreview)
           SettingsRow(
-            label: _abyssPreviewText(context, 'ACP 独立预览', 'Standalone ACP'),
+            label: _abyssPreviewText(context, 'ACP 独立预览', 'Antigravity ACP'),
             description: _abyssPreviewText(
               context,
-              '模型来自官方账户目录。可以发送文字和图片，但不传递工作区文件引用；'
-                  '请在新会话中试用模型。',
+              '模型来自官方账户目录。支持文字和图片、工作区上下文，并可在此直接拉取与测试模型。',
               'Models come from the official account catalog. You can send '
-                  'text and images, but not workspace file references. '
-                  'Try the model in a new chat.',
+                  'text and images, pass workspace context, and fetch or test '
+                  'models here.',
             ),
           ),
         Padding(
@@ -2365,7 +2361,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                 spacing: 6,
                 runSpacing: 6,
                 children: [
-                  if (shown.isNotEmpty && !_standalonePreview)
+                  if (shown.isNotEmpty)
                     IdeButton(
                       label: l10n.modelsTestModels,
                       secondary: true,
@@ -2391,9 +2387,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                       secondary: true,
                       onPressed: () => unawaited(_removeMissing()),
                     ),
-                  // magpie's: got as it has them (its gateway's row). The
-                  // preview's catalog is the official account's alone.
-                  if (!_follows && !_standalonePreview) ...[
+                  // magpie's: got as it has them (its gateway's row).
+                  if (!_follows) ...[
                     IdeButton(
                       label: l10n.modelsFetch,
                       icon: Codicons.cloudDownload,
@@ -2437,15 +2432,12 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
                 onEnabled: (value) => unawaited(
                   _save(_providerNow.withModel(model.copyWith(enabled: value))),
                 ),
-                onTest: _standalonePreview
-                    ? null
-                    : () => unawaited(_testModels([model])),
-                // magpie's say of themselves what they are, and the
-                // preview's are the official catalog's alone.
-                onEdit: _follows || _standalonePreview
+                onTest: () => unawaited(_testModels([model])),
+                // magpie's say of themselves what they are.
+                onEdit: _follows
                     ? null
                     : () => unawaited(_editModel(model)),
-                onDuplicate: _follows || _standalonePreview
+                onDuplicate: _follows
                     ? null
                     : () => unawaited(_editModel(null, model)),
                 onRemove: _follows

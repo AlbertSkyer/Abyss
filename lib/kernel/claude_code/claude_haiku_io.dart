@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
+import 'package:bao_remote/acp.dart' as acp;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../chat/chat_models.dart' show ImageAttachment;
@@ -14,6 +15,7 @@ import '../../network/tls.dart';
 import '../../platform/app_edition.dart';
 import '../../usage/usage_ledger.dart';
 import '../acp/acp_connection.dart';
+import '../antigravity/abyss_agy_preview_runtime.dart';
 import '../antigravity/agy_runtime.dart';
 import 'claude_core_setting.dart';
 import 'claude_environment.dart';
@@ -126,12 +128,16 @@ Future<ClaudeTimedAnswer> timeAgyAnswer(
   String prompt, {
   required String model,
   Future<void>? cancel,
-  AgyRuntime? runtime,
+  acp.AgyRuntime? runtime,
   String? cwd,
   Duration setupTimeout = const Duration(seconds: 60),
   Duration timeout = const Duration(minutes: 3),
 }) async {
-  final agy = runtime ?? AgyRuntime.local;
+  final agy =
+      runtime ??
+      (AppEdition.isAbyss
+          ? AbyssAgyPreviewRuntime.instance
+          : AgyRuntime.local);
   var cancelled = false;
   AcpConnection? connection;
   String? sessionId;

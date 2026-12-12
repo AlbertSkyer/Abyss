@@ -80,6 +80,36 @@ abstract final class AbyssAgyIsolation {
     return home.trim().isEmpty ? '' : p.normalize(p.absolute(home.trim()));
   }
 
+  /// The parent's `PATH` (looked up case-insensitively: Windows has `Path`),
+  /// with every directory of [required] appended when it is missing.
+  ///
+  /// Only the practical preview uses it, so stdio MCP servers and terminal
+  /// tools (`git`, `node`, `uv`, ...) resolve. The guarded team runtime keeps
+  /// the minimal PATH.
+  static String mergedPath(
+    Map<String, String> parentEnvironment,
+    List<String> required,
+  ) {
+    String? parent;
+    for (final entry in parentEnvironment.entries) {
+      if (entry.key.toUpperCase() == 'PATH' && entry.value.trim().isNotEmpty) {
+        parent = entry.value;
+        break;
+      }
+    }
+    final parts = <String>[
+      if (parent != null)
+        for (final part in parent.split(';'))
+          if (part.trim().isNotEmpty) part,
+    ];
+    String norm(String path) => p.normalize(path).toLowerCase();
+    final seen = {for (final part in parts) norm(part)};
+    for (final dir in required) {
+      if (seen.add(norm(dir))) parts.add(dir);
+    }
+    return parts.join(';');
+  }
+
   /// The exact environment handed to an isolated `agy` process.
   ///
   /// Every item a child can discover about its user is redirected under the
@@ -91,6 +121,7 @@ abstract final class AbyssAgyIsolation {
     required String appDataDirectory,
     required String localAppDataDirectory,
     required String tempPath,
+    bool inheritPath = false,
   }) {
     final systemRoot = AbyssAgyIsolation.systemRoot(parentEnvironment);
     final system32 = p.join(systemRoot, 'System32');
@@ -108,7 +139,9 @@ abstract final class AbyssAgyIsolation {
       'PATHEXT': pick('PATHEXT', '.COM;.EXE;.BAT;.CMD'),
       'OS': 'Windows_NT',
       'PROCESSOR_ARCHITECTURE': pick('PROCESSOR_ARCHITECTURE', 'AMD64'),
-      'PATH': '$system32;$powerShellDir',
+      'PATH': inheritPath
+          ? mergedPath(parentEnvironment, [system32, powerShellDir])
+          : '$system32;$powerShellDir',
       'HOME': home,
       'USERPROFILE': home,
       'APPDATA': appDataDirectory,

@@ -13,6 +13,7 @@ import '../claude/claude_unavailable.dart';
 import 'acp_connection.dart';
 import 'acp_to_claude.dart';
 import 'agy_context.dart';
+import 'agy_external_mcp.dart';
 import 'agy_runtime.dart';
 import 'control_channel.dart';
 import 'handoff.dart';
@@ -45,6 +46,7 @@ class AgyLaunchOptions {
     this.appendedSystemPrompt,
     this.primarySessionPolicy,
     this.standalonePreview = false,
+    this.strictMcpConfig = false,
   });
 
   factory AgyLaunchOptions.fromJson(Map<String, Object?> json) =>
@@ -84,6 +86,7 @@ class AgyLaunchOptions {
           _ => null,
         },
         standalonePreview: json['standalonePreview'] as bool? ?? false,
+        strictMcpConfig: json['strictMcpConfig'] as bool? ?? false,
       );
 
   final String cwd;
@@ -122,6 +125,11 @@ class AgyLaunchOptions {
   /// path). The default (false) is BaoCode's unchanged behaviour.
   final bool standalonePreview;
 
+  /// Only [sdkServers] (and [flagSettings]' `mcpServers`) are given to the
+  /// session, as the CLI's `--strict-mcp-config`: none of the user's own,
+  /// set up for Claude Code (`~/.claude.json`, the project's `.mcp.json`).
+  final bool strictMcpConfig;
+
   Map<String, Object?> toJson() => {
     'cwd': cwd,
     if (resume != null) 'resume': resume,
@@ -144,6 +152,7 @@ class AgyLaunchOptions {
     if (primarySessionPolicy != null)
       'primarySessionPolicy': primarySessionPolicy!.toJson(),
     if (standalonePreview) 'standalonePreview': true,
+    if (strictMcpConfig) 'strictMcpConfig': true,
   };
 
   /// Default BaoCode chat formatting/citation prompt appended when
@@ -673,6 +682,14 @@ class AgyTransportCore {
           _effort = effort;
           unawaited(_applyOption('thought_level', _effort));
         }
+        // The app's switches, given whole again when they change: what
+        // `mcp_status` shows off (the session's servers are fixed at start).
+        if (settings['permissions'] case final Map permissions) {
+          _mcpFlagSettings = {
+            ..._mcpFlagSettings,
+            'permissions': permissions.cast<String, Object?>(),
+          };
+        }
         _respond(id);
       case 'get_settings':
         _respond(id, {
@@ -722,7 +739,7 @@ class AgyTransportCore {
       case 'rewind_conversation':
         _respond(id, await _rewind(request));
       case 'mcp_status':
-        _respond(id, {'mcpServers': const []});
+        _respond(id, {'mcpServers': _mcpStatus()});
       case 'cancel_async_message':
         final uuid = request['message_uuid'];
         final queued = _queue.indexWhere((m) => m['uuid'] == uuid);
@@ -2807,9 +2824,7 @@ class AgyTransportCore {
     // servers, unless that policy explicitly opts in. The isolated cwd is the
     // only directory; guarded sessions refuse extra ones before starting. The
     // preview never injects servers at all.
-    final dynamicMcp =
-        policy == null ||
-        (!options.standalonePreview && policy.dynamicMcpServers);
+    final dynamicMcp = _dynamicMcp;
     final base = <String, Object?>{
       'cwd': cwd,
       'mcpServers': dynamicMcp ? await _mcpServers() : const <Object?>[],
@@ -2864,14 +2879,36 @@ class AgyTransportCore {
       }
     }
     if (!resumed) {
-      final started = await connection.request('session/new', {
-        ...base,
-        '_meta': {
-          'antigravity': {
-            'systemPrompt': {'append': _appendedPrompt()},
-          },
-        },
-      });
+      Future<Map<String, Object?>> create(List<Object?> servers) =>
+          connection.request('session/new', {
+            ...base,
+            'mcpServers': servers,
+            '_meta': {
+              'antigravity': {
+                'systemPrompt': {'append': _appendedPrompt()},
+              },
+            },
+          });
+      final servers = base['mcpServers']! as List<Object?>;
+      Map<String, Object?> started;
+      _mcpRefused = null;
+      try {
+        started = await create(servers);
+      } on AcpError catch (error) {
+        // A user's server agy refuses (a malformed entry) must not cost the
+        // conversation: again with the app's own alone, the rest shown failed.
+        final own = [
+          for (final server in servers)
+            if (server is Map && _sdkServers.contains(server['name'])) server,
+        ];
+        if (error.closed ||
+            own.length == servers.length ||
+            isAgySignInRequired(_said(error.message, error.data))) {
+          rethrow;
+        }
+        started = await create(own);
+        _mcpRefused = error.message;
+      }
       sessionInfo = started;
       final startedId = started['sessionId'] as String?;
       if (startedId == null) {
@@ -2895,6 +2932,7 @@ class AgyTransportCore {
     _currentAcpMode =
         _acpModeFromSession(sessionInfo) ?? _currentAcpMode ?? 'default';
     _open = true;
+    _mcpGiven = dynamicMcp;
     _watchSwarm();
     try {
       await _applyOption('model', _model, required: policy != null);
@@ -3291,7 +3329,8 @@ class AgyTransportCore {
 
   /// The app's own MCP servers, served to agy over HTTP on this machine:
   /// each message to them asked of the kernel (`mcp_message`), as the
-  /// CLI asks it.
+  /// CLI asks it; then the user's own ([AgyExternalMcp]), as the CLI and
+  /// BaoCode's own agent read them, unless [AgyLaunchOptions.strictMcpConfig].
   Future<List<Map<String, Object?>>> _mcpServers() async {
     if (_endpoints.isEmpty) {
       for (final name in _sdkServers) {
@@ -3300,6 +3339,9 @@ class AgyTransportCore {
         );
       }
     }
+    final paths = AgentPaths.from(_environment);
+    final external = _externalServers = _discoverExternalMcp();
+    final oauthTokens = AgyExternalMcp.loadOAuthTokens(paths);
     return [
       for (final (i, endpoint) in _endpoints.indexed)
         {
@@ -3311,6 +3353,86 @@ class AgyTransportCore {
               {'name': key, 'value': value},
           ],
         },
+      for (final server in external)
+        if (!server.disabled)
+          ?server.toAcp(_environment, oauthTokens: oauthTokens),
+    ];
+  }
+
+  /// Whether this session is given MCP servers by the host at all: always
+  /// on BaoCode's path; a protected session only when its policy opts in;
+  /// the independent preview never.
+  bool get _dynamicMcp {
+    final policy = options.primarySessionPolicy;
+    return policy == null ||
+        (!options.standalonePreview && policy.dynamicMcpServers);
+  }
+
+  /// The user's MCP servers this session gets (or would): none for a
+  /// strict one, nor of a name the app's own or the protected one take.
+  List<AgyExternalMcpServer> _discoverExternalMcp() {
+    if (!_dynamicMcp) return const [];
+    final reserved = {..._sdkServers, ?_protectedMcpServer, 'abyss_team'};
+    try {
+      return [
+        for (final server in AgyExternalMcp.discover(
+          paths: AgentPaths.from(_environment),
+          project: options.cwd,
+          flagSettings: _mcpFlagSettings,
+        ))
+          // Strict: `--mcp-config`'s (the launch's flag settings) alone.
+          if (!reserved.contains(server.name) &&
+              (!options.strictMcpConfig || server.scope == 'flag'))
+            server,
+      ];
+    } on Object {
+      return const [];
+    }
+  }
+
+  /// The user's servers last handed to agy (or found for `mcp_status`).
+  List<AgyExternalMcpServer> _externalServers = const [];
+
+  /// The flag settings as the kernel has them now: the launch's, the app's
+  /// switches (`permissions`) as later applied.
+  late Map<String, Object?> _mcpFlagSettings = options.flagSettings;
+
+  /// Whether a session has been opened with the host's servers.
+  bool _mcpGiven = false;
+
+  /// Why agy refused the user's servers, when it did (they were left out).
+  String? _mcpRefused;
+
+  /// `mcp_status`'s servers, as Claude Code's rows: the app's own, then the
+  /// user's this session is given. agy says nothing of its connections, so
+  /// one handed to an open session is `connected`, else `pending`.
+  List<Map<String, Object?>> _mcpStatus() {
+    if (!_dynamicMcp) return const [];
+    final external = _mcpGiven ? _externalServers : _discoverExternalMcp();
+    final denied = AgyExternalMcp.deniedServers(_mcpFlagSettings);
+    final given = _mcpGiven ? 'connected' : 'pending';
+    return [
+      for (final name in _sdkServers)
+        {
+          'name': name,
+          'status': _endpoints.isNotEmpty ? 'connected' : 'pending',
+          'scope': 'sdk',
+          'tools': const <Object?>[],
+          'config': const {'type': 'sdk'},
+        },
+      for (final server in external)
+        if (server.disabled ||
+            denied.contains(AgyExternalMcp.normalize(server.name)))
+          server.toStatus('disabled')
+        else if (server.toAcp(const {}) == null)
+          {
+            ...server.toStatus('failed'),
+            'error': 'Antigravity cannot run this server',
+          }
+        else if (_mcpRefused case final error?)
+          {...server.toStatus('failed'), 'error': error}
+        else
+          server.toStatus(given),
     ];
   }
 

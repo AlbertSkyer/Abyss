@@ -6,6 +6,7 @@ import 'package:bao_remote/acp.dart' as acp;
 import 'package:baocode/kernel/antigravity/agy_runtime.dart' show AgyRuntime;
 import 'package:baocode/kernel/antigravity/abyss_agy_preview_runtime.dart';
 import 'package:baocode/kernel/antigravity/abyss_agy_runtime.dart';
+import 'package:baocode/platform/child_process_registry.dart';
 import 'package:baocode/platform/data_dir.dart' show DataDirectory;
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,6 +42,7 @@ class _FakeTransport implements acp.AcpTransport {
     final result = switch (method) {
       'initialize' => const {'protocolVersion': 1},
       'authenticate' || 'logout' => const <String, Object?>{},
+      'session/list' => const {'sessions': <Object?>[]},
       _ => null,
     };
     if (result == null) return;
@@ -600,6 +602,7 @@ void main() {
       final runtime = AbyssAgyPreviewRuntime(profile);
       expect(await runtime.version(), isNull);
       runtime.warm();
+      await Future<void>.delayed(const Duration(milliseconds: 50));
       await runtime.deleteSession('0123456789abcdef');
 
       await profile.prepare(binarySource: source);
@@ -684,7 +687,7 @@ void main() {
       expect(process.closeCalled, isTrue);
     });
 
-    test('stopAll fails closed when exit cannot be proven', () async {
+    test('stopAll force-kills stubborn process and stays reusable', () async {
       final profile = makeProfile();
       await profile.prepare(binarySource: source);
       final launcher = _RecordingLauncher(
@@ -696,8 +699,13 @@ void main() {
         stopTimeout: const Duration(milliseconds: 100),
       );
       await runtime.start(profile.workspacePath);
-      await expectLater(runtime.stopAll(), throwsUnavailable());
+      await runtime.stopAll();
       expect(launcher.transports.single.closeCalled, isTrue);
+
+      // Runtime is not permanently locked out after a transient stop timeout.
+      await runtime.start(profile.workspacePath);
+      expect(launcher.transports, hasLength(2));
+      await runtime.stopAll();
     });
   });
 
@@ -1122,7 +1130,218 @@ void main() {
         await expectLater(runtime.signOut(), throwsUnavailable());
         expect(launcher.specs, hasLength(1));
         expect(launcher.transports.single.closeCalled, isTrue);
+
+        // Runtime recovers cleanly rather than staying permanently locked out.
+        await runtime.start(profile.workspacePath);
+        expect(launcher.specs, hasLength(2));
+        await runtime.stopAll();
       },
     );
+  });
+
+  group('runtime alignment', () {
+    test('inheritParentPath keeps PATH and the system dirs, home stays isolated',
+        () async {
+      final inherited = AbyssAgyIsolation.environment(
+        parentEnvironment: {
+          ...parentEnvironment,
+          'Path': r'C:\tools\bin;C:\node',
+          'PATH': '',
+        },
+        home: p.join(rootPath, 'home'),
+        appDataDirectory: p.join(rootPath, 'home', 'AppData', 'Roaming'),
+        localAppDataDirectory: p.join(rootPath, 'home', 'AppData', 'Local'),
+        tempPath: p.join(rootPath, 'tmp'),
+        inheritPath: true,
+      );
+      final path = inherited['PATH']!;
+      expect(path, startsWith(r'C:\tools\bin;C:\node'));
+      expect(path, contains(p.join(systemRoot.path, 'System32')));
+      expect(path, contains('WindowsPowerShell'));
+      expect(inherited['USERPROFILE'], p.join(rootPath, 'home'));
+      expect(inherited.containsKey('OPENAI_API_KEY'), isFalse);
+      expect(inherited.containsKey('HTTPS_PROXY'), isFalse);
+    });
+
+    test('merges the network proxy into models launches', () async {
+      final profile = makeProfile();
+      await profile.prepare(binarySource: source);
+      File('${profile.root}.signed-in')
+          .writeAsStringSync('abyss-preview-oauth:1.5.20\n');
+      AbyssAgyPreviewLaunchSpec? seen;
+      final runtime = AbyssAgyPreviewRuntime(
+        profile,
+        proxyEnvironment: () async => {'HTTPS_PROXY': 'http://proxy.test:1'},
+        runner: (spec, arguments, timeout) async {
+          seen = spec;
+          return ProcessResult(
+            0,
+            0,
+            'gemini-3.8-pro\tGemini 3.8 Pro\n',
+            '',
+          );
+        },
+      );
+      await runtime.models();
+      expect(seen!.environment['HTTPS_PROXY'], 'http://proxy.test:1');
+      expect(seen!.environment['USERPROFILE'], p.join(rootPath, 'home'));
+    });
+
+    test('cold start trusts the cached catalog behind a login receipt', () async {
+      final profile = makeProfile();
+      await profile.prepare(binarySource: source);
+      await acp.AgyAccountCache(temp.path).write(
+        const acp.AgyModelsCache(
+          models: [acp.AgyModel('gemini-4-neon', 'Gemini 4 Neon')],
+          account: 'me@example.test',
+        ),
+      );
+      expect(
+        AbyssAgyPreviewRuntime(profile).hasModel('gemini-4-neon'),
+        isFalse,
+        reason: 'no receipt: the cache alone is not a sign-in',
+      );
+      File('${profile.root}.signed-in')
+          .writeAsStringSync('abyss-preview-oauth:1.5.20\n');
+      final runtime = AbyssAgyPreviewRuntime(profile);
+      expect(runtime.hasModel('gemini-4-neon'), isTrue);
+      expect(runtime.hasModel('other'), isFalse);
+    });
+
+    test('warm keeps one spare that start takes; stopAll ends it', () async {
+      final profile = makeProfile();
+      await profile.prepare(binarySource: source);
+      File('${profile.root}.signed-in')
+          .writeAsStringSync('abyss-preview-oauth:1.5.20\n');
+      final launcher = _RecordingLauncher(
+        factory: () => _FakeTransport(),
+      );
+      final runtime = AbyssAgyPreviewRuntime(
+        profile,
+        launcher: launcher,
+        proxyEnvironment: () async => {},
+      );
+      runtime.warm();
+      runtime.warm();
+      await Future<void>.delayed(const Duration(milliseconds: 300));
+      expect(launcher.transports, hasLength(1));
+      final taken = await runtime.start(project.path);
+      expect(taken, same(launcher.transports.single));
+      expect(launcher.transports, hasLength(1));
+      await runtime.stopAll();
+      expect(launcher.transports.single.closeCalled, isTrue);
+      runtime.warm();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(launcher.transports, hasLength(2));
+      await runtime.stopAll();
+    });
+
+    test('warm does nothing when signed out', () async {
+      final profile = makeProfile();
+      await profile.prepare(binarySource: source);
+      final launcher = _RecordingLauncher();
+      AbyssAgyPreviewRuntime(profile, launcher: launcher).warm();
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(launcher.transports, isEmpty);
+    });
+
+    test('models returns cache when refresh is false and works while live',
+        () async {
+      final profile = makeProfile();
+      await profile.prepare(binarySource: source);
+      File('${profile.root}.signed-in')
+          .writeAsStringSync('abyss-preview-oauth:1.5.20\n');
+      await acp.AgyAccountCache(temp.path).write(
+        const acp.AgyModelsCache(
+          models: [acp.AgyModel('gemini-4-cached', 'Gemini 4 Cached')],
+          account: 'me@example.test',
+        ),
+      );
+      var runnerCalls = 0;
+      final launcher = _RecordingLauncher();
+      final runtime = AbyssAgyPreviewRuntime(
+        profile,
+        launcher: launcher,
+        proxyEnvironment: () async => {},
+        runner: (spec, arguments, timeout) async {
+          runnerCalls++;
+          return ProcessResult(
+            0,
+            0,
+            'gemini-4-fresh\tGemini 4 Fresh\n',
+            '',
+          );
+        },
+      );
+
+      // Live session running does not block models().
+      await runtime.start(project.path);
+      final cached = await runtime.models();
+      expect(cached.map((m) => m.id), ['gemini-4-cached']);
+      expect(runnerCalls, 0);
+
+      // refresh: true fetches fresh even while live.
+      final fresh = await runtime.models(refresh: true);
+      expect(fresh.map((m) => m.id), ['gemini-4-fresh']);
+      expect(runnerCalls, 1);
+      expect(runtime.hasModel('gemini-4-fresh'), isTrue);
+
+      await runtime.stopAll();
+    });
+
+    test('binary SHA-512 cache avoids re-hashing unchanged executable',
+        () async {
+      AbyssAgyPreviewProfile.clearVerifiedBinaryCache();
+      final profile = makeProfile();
+      await profile.prepare(binarySource: source);
+      final countAfterInstall = AbyssAgyPreviewProfile.verifiedBinaryHashCount;
+
+      // Repeated prepares on the unchanged executable hit the stat-keyed cache.
+      await profile.prepare();
+      await profile.prepare();
+      expect(
+        AbyssAgyPreviewProfile.verifiedBinaryHashCount,
+        countAfterInstall,
+      );
+
+      // Clearing the in-memory cache forces exactly one hash, then caches again.
+      AbyssAgyPreviewProfile.clearVerifiedBinaryCache();
+      await profile.prepare();
+      expect(AbyssAgyPreviewProfile.verifiedBinaryHashCount, 1);
+      await profile.prepare();
+      await profile.prepare();
+      expect(AbyssAgyPreviewProfile.verifiedBinaryHashCount, 1);
+
+      // Tampering invalidates cache and throws binaryModified.
+      File(profile.executablePath).writeAsStringSync('tampered-bytes');
+      await expectLater(
+        profile.prepare(),
+        throwsGuard(AbyssAgyGuardCode.binaryModified),
+      );
+      expect(AbyssAgyPreviewProfile.verifiedBinaryHashCount, 2);
+    });
+
+    test('start reaps orphans via injected ChildProcessRegistry and stopAll flushes',
+        () async {
+      final profile = makeProfile();
+      await profile.prepare(binarySource: source);
+      final registryFile = File(p.join(temp.path, 'preview-pids.json'));
+      final registry = ChildProcessRegistry(
+        file: registryFile,
+        recognizes: (cmd) => cmd.contains('antigravity'),
+      );
+      final launcher = _RecordingLauncher();
+      final runtime = AbyssAgyPreviewRuntime(
+        profile,
+        launcher: launcher,
+        registry: registry,
+        proxyEnvironment: () async => {},
+      );
+      await runtime.start(project.path);
+      // Reaping was initiated on start.
+      await registry.reaped;
+      await runtime.stopAll();
+      expect(launcher.transports.single.closeCalled, isTrue);
+    });
   });
 }

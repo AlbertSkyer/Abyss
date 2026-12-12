@@ -26,8 +26,6 @@ import '../customize/customizations.dart';
 import '../ide/file_service.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/kernel_types.dart';
-import '../models/model_providers.dart';
-import '../platform/app_edition.dart';
 import '../platform/native_path.dart';
 import '../remote/project_host.dart';
 import '../remote/ssh_host.dart';
@@ -290,14 +288,7 @@ class WorkspaceBridge {
   AgentThread _thread(Object? id) {
     if (id is String) {
       for (final thread in workspace.threads) {
-        if (idOf(thread) != id) continue;
-        if (AppEdition.isAbyss && thread.standaloneAcp) {
-          throw const LinkRemoteException(
-            LinkErrors.unsupported,
-            'Antigravity ACP preview is desktop-only',
-          );
-        }
-        return thread;
+        if (idOf(thread) == id) return thread;
       }
     }
     throw LinkRemoteException(LinkErrors.notFound, 'No agent $id');
@@ -585,12 +576,6 @@ class WorkspaceBridge {
       );
     }
     final session = thread.session;
-    if (AppEdition.isAbyss && session.standaloneAcp) {
-      throw const LinkRemoteException(
-        LinkErrors.unsupported,
-        'Antigravity ACP preview is desktop-only',
-      );
-    }
     if (!session.canSend) {
       throw const LinkRemoteException('busy', 'The agent is at work');
     }
@@ -753,14 +738,6 @@ class WorkspaceBridge {
         final thread = _thread(params['session']);
         final kind = params['kind'] as String? ?? '';
         final option = params['option'] as String? ?? '';
-        if (AppEdition.isAbyss &&
-            kind == 'model' &&
-            ModelProviders.current.isAgyRef(option)) {
-          throw const LinkRemoteException(
-            LinkErrors.unsupported,
-            'Antigravity ACP preview is desktop-only',
-          );
-        }
         final bot = bots?.botAt(thread.project.path);
         // A bot's agent asks nothing and works as one: only its model,
         // and how it thinks, are the user's to pick.

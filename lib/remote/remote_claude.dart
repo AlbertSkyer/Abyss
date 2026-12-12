@@ -55,13 +55,15 @@ String remoteClaudeNoModel(String host) =>
 /// only it runs on ([ClaudeLaunch.builtinCore]).
 Future<ClaudeCodeTransport> startClaude(ClaudeLaunch launch) async {
   final host = RemoteLocation.hostOf(launch.cwd);
-  if (AppEdition.isAbyss && launch.agy) {
-    throw const ClaudeUnavailable(
-      'Antigravity ACP is not available in Abyss.',
-    );
-  }
   if (host == null) {
-    if (launch.agy) return startAgy(launch);
+    if (launch.agy) {
+      if (AppEdition.isAbyss) {
+        throw const ClaudeUnavailable(
+          'Antigravity ACP is not available in Abyss.',
+        );
+      }
+      return startAgy(launch);
+    }
     if (!AppEdition.isAbyss && launch.builtinCore && launch.env != null) {
       return startDartCore(launch);
     }

@@ -10,7 +10,6 @@ import '../../chat/chat_models.dart' show ImageAttachment;
 import '../../models/model_provider.dart' show ProviderProtocol;
 import '../../models/model_providers.dart';
 import '../../models/model_runtime.dart';
-import '../../platform/app_edition.dart';
 import '../../remote/remote_claude.dart';
 import '../../remote/remote_location.dart';
 import '../../remote/ssh_host.dart';
@@ -258,11 +257,6 @@ Future<ClaudeTimedAnswer> timeClaudeAnswer(
   if (custom == null) throw ClaudeHaikuException('No model $model.');
   final (provider, info) = custom;
   if (provider.protocolOf(info) == ProviderProtocol.agy) {
-    if (AppEdition.isAbyss) {
-      throw const ClaudeHaikuException(
-        'Abyss requires the external Claude Code CLI.',
-      );
-    }
     return platform.timeAgyAnswer(
       system,
       prompt,

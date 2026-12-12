@@ -556,7 +556,7 @@ class _AbyssAcpPreviewGroupState extends State<AbyssAcpPreviewGroup> {
       '• 提示词不是安全边界：Antigravity 的原生工具和派工可能不经过 Abyss 审批。\n'
       '• 支持通过预览目录 MCP 委派 Abyss 常驻子代理团队（每次派工需经 Abyss 审批，使用子代理模型池）。\n'
       '• 同一 Windows 账户下的 agy 仍可能访问该账户可访问的资源；独立目录不是操作系统沙箱。\n'
-      '• 支持文字和图片，不发送其他附件或工作区文件引用。';
+      '• 支持文字和图片，以及工作区上下文与附件。';
   static const _detailEn =
       'This is the standalone official preview. Please confirm:\n\n'
       '• The prompt is not a security boundary: Antigravity\'s native tools '
@@ -567,8 +567,8 @@ class _AbyssAcpPreviewGroupState extends State<AbyssAcpPreviewGroup> {
       '• Under the same Windows account, agy may still reach whatever that '
       'account can reach; a separate folder is not an operating-system '
       'sandbox.\n'
-      '• Supports text and images; other attachments and workspace file '
-      'references are not sent.';
+      '• Supports text and images, along with workspace context and '
+      'attachments.';
 
   Future<void> _enable() async {
     final choice = await showIdeDialog(

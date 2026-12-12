@@ -201,8 +201,8 @@ void main() {
     skip: !AppEdition.isAbyss || !AbyssAcpPreviewSettings.supported,
   );
 
-  testWidgets('an enabled preview lists the official catalog, and offers '
-      'no generic model test', (tester) async {
+  testWidgets('an enabled preview lists the official catalog and offers '
+      'model test, fetch, and edit actions', (tester) async {
     await tester.runAsync(() => AbyssAcpPreviewSettings.setEnabled(true));
     final runtime = _FakePreviewRuntime(
       catalog: const [
@@ -229,14 +229,16 @@ void main() {
     expect(find.textContaining('You can send text and images'), findsWidgets);
     expect(find.text('Does not take images'), findsNothing);
 
-    // The generic tester does not reach the preview runtime: not for all
-    // models, nor per model.
-    expect(find.text('Test All'), findsNothing);
+    // Model testing, fetching, and catalog editing now reach the Abyss ACP
+    // runtime just like BaoCode.
+    expect(find.text('Test All'), findsOneWidget);
+    expect(find.text('Fetch from Upstream…'), findsOneWidget);
+    expect(find.text('Add Model…'), findsOneWidget);
     await tester.tap(find.byIcon(Codicons.ellipsis).first);
     await tester.pump();
-    expect(find.text('Test'), findsNothing);
-    expect(find.text('Edit'), findsNothing);
-    expect(find.text('Duplicate'), findsNothing);
+    expect(find.text('Test'), findsOneWidget);
+    expect(find.text('Edit…'), findsOneWidget);
+    expect(find.text('Duplicate…'), findsOneWidget);
   }, skip: !AppEdition.isAbyss || !AbyssAcpPreviewSettings.supported);
 
   testWidgets(

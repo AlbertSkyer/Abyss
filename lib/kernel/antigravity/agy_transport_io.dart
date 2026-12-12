@@ -164,6 +164,8 @@ class AgyTransport implements ClaudeCodeTransport {
         brainDir: resolvedBrainDir,
         primarySessionPolicy: primarySessionPolicy,
         standalonePreview: standalonePreview,
+        // Only the app's servers then, as the CLI's --strict-mcp-config.
+        strictMcpConfig: launch.tools != null && !launch.userServers,
         appendedSystemPrompt: ClaudeLaunch.appendedSystemPrompt,
       ),
       runtime: resolvedRuntime,

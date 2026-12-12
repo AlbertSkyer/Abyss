@@ -103,6 +103,9 @@ final class AbyssTeamMcp {
   ({String id, Completer<void> ended})? _turn;
   bool _closed = false;
 
+  bool get isClosed => _closed;
+  bool get hasActiveTurn => _turn != null;
+
   void beginTurn(String id) {
     endTurn();
     if (!_closed) _turn = (id: id, ended: Completer<void>());

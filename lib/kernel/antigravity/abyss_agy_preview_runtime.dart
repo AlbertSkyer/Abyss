@@ -6,9 +6,12 @@ import 'dart:isolate';
 import 'package:bao_remote/acp.dart' as acp;
 
 import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
+import '../../network/network_proxy_io.dart';
 import '../../platform/app_edition.dart';
+import '../../platform/child_process_registry.dart';
 import '../../platform/data_dir.dart';
 import 'abyss_agy_runtime.dart';
 import 'agy_runtime.dart' as app;
@@ -90,13 +93,17 @@ abstract interface class AbyssAgyPreviewProcessLauncher {
 }
 
 /// The production launcher: the verified pinned binary, the clean workspace
-/// and the minimal environment. It has no registry, spare or updater.
+/// and the minimal environment, tracked in [ChildProcessRegistry] when given.
 class AbyssAgyPreviewAcpProcessLauncher
     implements AbyssAgyPreviewProcessLauncher {
-  const AbyssAgyPreviewAcpProcessLauncher();
+  const AbyssAgyPreviewAcpProcessLauncher({this.registry});
+
+  final ChildProcessRegistry? registry;
 
   @override
   Future<acp.AcpTransport> start(AbyssAgyPreviewLaunchSpec spec) async {
+    final reg = registry;
+    if (reg != null) await reg.reaped;
     try {
       final process = await Process.start(
         spec.executable,
@@ -106,7 +113,11 @@ class AbyssAgyPreviewAcpProcessLauncher
         includeParentEnvironment: spec.includeParentEnvironment,
         runInShell: false,
       );
-      return acp.AcpProcessTransport(process);
+      if (reg != null) unawaited(reg.add(process.pid));
+      return acp.AcpProcessTransport(
+        process,
+        onExit: reg == null ? null : (_) => unawaited(reg.remove(process.pid)),
+      );
     } on ProcessException catch (error) {
       throw AbyssAgyGuardException(
         AbyssAgyGuardCode.launcherFailed,
@@ -120,6 +131,27 @@ class AbyssAgyPreviewAcpProcessLauncher
 /// A verified preview launch specification. [start] may be called once.
 class AbyssAgyPreviewPrepared {
   AbyssAgyPreviewPrepared._(this.spec);
+
+  /// The same verified specification with [extra] merged into its
+  /// environment (the network proxy). Nothing else changes.
+  AbyssAgyPreviewPrepared _withEnvironment(Map<String, String> extra) {
+    if (extra.isEmpty) return this;
+    final s = spec;
+    return AbyssAgyPreviewPrepared._(
+      AbyssAgyPreviewLaunchSpec(
+        executable: s.executable,
+        arguments: s.arguments,
+        workingDirectory: s.workingDirectory,
+        environment: Map.unmodifiable({...s.environment, ...extra}),
+        includeParentEnvironment: s.includeParentEnvironment,
+        geminiDirectory: s.geminiDirectory,
+        homeDirectory: s.homeDirectory,
+        tempDirectory: s.tempDirectory,
+        workspaceDirectory: s.workspaceDirectory,
+        build: s.build,
+      ),
+    );
+  }
 
   final AbyssAgyPreviewLaunchSpec spec;
 
@@ -149,6 +181,7 @@ class AbyssAgyPreviewProfile {
     acp.AgyBuild? pinnedBuild,
     this.allowUnofficialBuild = false,
     this.allowOfficialUpdates = false,
+    this.inheritParentPath = false,
     bool? isAbyss,
     bool? isWindows,
   }) : root = p.normalize(p.absolute(root)),
@@ -186,6 +219,10 @@ class AbyssAgyPreviewProfile {
   /// Allow upgrading to newer official Google Antigravity releases verified
   /// against Google's official download prefix and SHA-512 manifest.
   final bool allowOfficialUpdates;
+
+  /// Keep the parent's `PATH` (plus the system directories) so stdio MCP
+  /// servers and terminal tools resolve. Home, profile and temp stay isolated.
+  final bool inheritParentPath;
   final bool _isAbyss;
   final bool _isWindows;
 
@@ -584,11 +621,27 @@ class AbyssAgyPreviewProfile {
         );
       }
       // Stage on the same volume and verify before replacing the old binary.
+      _verifiedBinaryCache.remove(p.normalize(part.path));
+      _verifiedBinaryCache.remove(p.normalize(target.path));
       await part.rename(target.path);
       installed = true;
     } finally {
       if (!installed) await part.delete().catchError((_) => part);
     }
+  }
+
+  static final Map<String, ({int size, DateTime modified, String sha512})>
+      _verifiedBinaryCache = {};
+
+  /// Number of full SHA-512 file hashes computed by [_verifyBinary] in this
+  /// process; exposed for tests verifying the stat-keyed cache.
+  @visibleForTesting
+  static int verifiedBinaryHashCount = 0;
+
+  @visibleForTesting
+  static void clearVerifiedBinaryCache() {
+    _verifiedBinaryCache.clear();
+    verifiedBinaryHashCount = 0;
   }
 
   static Future<String> _fileSha512(String path) => Isolate.run(
@@ -845,17 +898,47 @@ class AbyssAgyPreviewProfile {
       );
     }
     await _ensureWithinRoot(file.path);
-    final String digest;
+    final key = p.normalize(file.path);
+    final expected = pinnedBuild.sha512.toLowerCase();
+    final FileStat stat;
     try {
-      digest = await _fileSha512(file.path);
+      stat = await file.stat();
     } on FileSystemException catch (error) {
+      _verifiedBinaryCache.remove(key);
       throw AbyssAgyGuardException(
         AbyssAgyGuardCode.stateModified,
         'The Antigravity binary could not be read',
         detail: error.message,
       );
     }
-    if (digest != pinnedBuild.sha512.toLowerCase()) {
+    final cached = _verifiedBinaryCache[key];
+    final String digest;
+    if (cached != null &&
+        cached.size == stat.size &&
+        cached.modified == stat.modified) {
+      digest = cached.sha512;
+    } else {
+      try {
+        verifiedBinaryHashCount++;
+        digest = await _fileSha512(file.path);
+      } on FileSystemException catch (error) {
+        _verifiedBinaryCache.remove(key);
+        throw AbyssAgyGuardException(
+          AbyssAgyGuardCode.stateModified,
+          'The Antigravity binary could not be read',
+          detail: error.message,
+        );
+      }
+      if (digest == expected) {
+        _verifiedBinaryCache[key] = (
+          size: stat.size,
+          modified: stat.modified,
+          sha512: digest,
+        );
+      }
+    }
+    if (digest != expected) {
+      _verifiedBinaryCache.remove(key);
       throw AbyssAgyGuardException(
         AbyssAgyGuardCode.binaryModified,
         'The Antigravity binary does not match the pinned 1.5.20 manifest',
@@ -896,6 +979,7 @@ class AbyssAgyPreviewProfile {
     appDataDirectory: appDataDirectory,
     localAppDataDirectory: localAppDataDirectory,
     tempPath: tempPath,
+    inheritPath: inheritParentPath,
   );
 
   String _relative(String path) =>
@@ -926,6 +1010,8 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     this.stopTimeout = const Duration(seconds: 5),
     this.catalogTimeout = const Duration(seconds: 60),
     this.authTimeout = const Duration(minutes: 10),
+    this.proxyEnvironment,
+    this.registry,
   });
 
   /// The production preview: the pinned profile under Abyss's own data
@@ -939,10 +1025,24 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
           root: AbyssAgyPreviewProfile.defaultRoot(DataDirectory.current.path),
           parentEnvironment: Platform.environment,
           allowOfficialUpdates: true,
+          inheritParentPath: true,
         ),
       );
 
   static AbyssAgyPreviewRuntime? _instance;
+
+  static ChildProcessRegistry? _defaultRegistry;
+
+  /// The preview processes running, kept track of across runs so orphans left
+  /// behind by a crash are reaped on the next launch.
+  static ChildProcessRegistry get defaultRegistry =>
+      _defaultRegistry ??= ChildProcessRegistry(
+        file: File(
+          DataDirectory.current.processRegistryFile('antigravity-preview'),
+        ),
+        recognizes: (command) =>
+            command.contains(' acp') && command.contains('antigravity'),
+      );
 
   static final StreamController<acp.AgyQuota?> _quotaUpdates =
       StreamController<acp.AgyQuota?>.broadcast();
@@ -961,11 +1061,24 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   final Duration catalogTimeout;
   final Duration authTimeout;
 
+  /// The network proxy environment merged into every launch, like
+  /// `LocalAgyRuntime`. Defaults to [NetworkProxy]; injected under test.
+  final Future<Map<String, String>> Function()? proxyEnvironment;
+
+  /// Process registry used to track and reap orphaned `antigravity.exe`
+  /// processes across runs. Defaults to [defaultRegistry] in production.
+  final ChildProcessRegistry? registry;
+
+  /// The spare: a booted, initialized process kept for the next [start].
+  acp.AcpTransport? _spare;
+  acp.AcpTransport? _warmTransport;
+  Timer? _spareEnds;
+  static const _spareFor = Duration(minutes: 10);
+
   final Set<acp.AcpTransport> _live = {};
   Completer<void>? _starting;
   Future<void> _operation = Future<void>.value();
   int _maintenance = 0;
-  bool _closed = false;
   Future<void>? _stopping;
 
   /// The model ids of the last official catalog this profile listed.
@@ -973,6 +1086,7 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
 
   String? _cacheDirLoaded;
   acp.AgyModelsCache? _accountCache;
+  Future<List<acp.AgyModel>>? _modelsInFlight;
   acp.AgyQuota? _quotaCache;
   Future<acp.AgyQuota>? _quotaInFlight;
   static const _quotaMaxAge = Duration(seconds: 60);
@@ -985,16 +1099,47 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     _cacheDirLoaded = dir;
     _accountCache = acp.AgyAccountCache(dir).readSync();
     _quotaCache = acp.AgyQuotaCache(dir).readSync();
+    // Cold start: a saved sign-in plus its cached catalog already vouch for
+    // the models, so a restored session need not wait for `agy models`.
+    final cached = _accountCache?.models;
+    if (_catalog.isEmpty &&
+        cached != null &&
+        cached.isNotEmpty &&
+        _hasLoginReceiptSync()) {
+      _catalog = {for (final model in cached) model.id};
+    }
+  }
+
+  bool _hasLoginReceiptSync() {
+    try {
+      final file = _loginReceipt;
+      if (FileSystemEntity.typeSync(file.path, followLinks: false) !=
+          FileSystemEntityType.file) {
+        return false;
+      }
+      final text = file.readAsStringSync();
+      return text == _loginValue ||
+          (profile.allowOfficialUpdates &&
+              text.startsWith('abyss-preview-oauth:'));
+    } on FileSystemException {
+      return false;
+    }
   }
 
   /// Whether [id] was in the verified official catalog of this profile.
   ///
   /// Only [models] fills it, only with a non-empty official answer; [signOut]
   /// and [install] clear it because the account or build may have changed.
-  bool hasModel(String id) => _catalog.contains(id);
+  bool hasModel(String id) {
+    _ensureCacheLoaded();
+    return _catalog.contains(id);
+  }
 
   /// The verified catalog this profile last listed (ids only).
-  Set<String> get catalog => Set.unmodifiable(_catalog);
+  Set<String> get catalog {
+    _ensureCacheLoaded();
+    return Set.unmodifiable(_catalog);
+  }
 
   String get workspace => profile.workspacePath;
   String get geminiDir => profile.geminiDirectory;
@@ -1118,16 +1263,81 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
       });
 
   @override
-  void warm() {}
+  void warm() => unawaited(_warm());
+
+  void _dropSpare() {
+    _spareEnds?.cancel();
+    _spareEnds = null;
+    final spare = _spare;
+    _spare = null;
+    spare?.close();
+  }
+
+  /// Boots one spare `agy` (initialize + `session/list`, which boots its
+  /// backend) for the next [start]. Only when signed in, nothing else is
+  /// running or being changed, and never after [stopAll].
+  Future<void> _warm() async {
+    if (_stopping != null ||
+        _maintenance > 0 ||
+        _starting != null ||
+        _live.isNotEmpty) {
+      return;
+    }
+    final starting = _starting = Completer<void>();
+    acp.AcpTransport? transport;
+    var kept = false;
+    try {
+      if (!await _hasLoginReceipt()) return;
+      final prepared = await _prepareWithProxy();
+      if (_stopping != null || _maintenance > 0) return;
+      transport = await _startProcess(prepared);
+      final process = transport;
+      _live.add(process);
+      _warmTransport = process;
+      process.exited.then<void>((_) {
+        _live.remove(process);
+        if (identical(_spare, process)) {
+          _spare = null;
+          _spareEnds?.cancel();
+        }
+      }).ignore();
+      final connection = acp.AcpConnection(
+        process,
+        onRequest: (method, _) async =>
+            throw acp.AcpError(-32601, 'Method not found: $method'),
+        onNotification: (_, _) {},
+      );
+      try {
+        await () async {
+          await connection.request('initialize', abyssAgyPreviewHello);
+          await connection.request('session/list', const <String, Object?>{});
+        }().timeout(startSettleTimeout ~/ 2);
+      } on Object {
+        connection.close();
+        return;
+      }
+      connection.detach();
+      if (_stopping != null || _maintenance > 0) return;
+      _spare = process;
+      _spareEnds?.cancel();
+      _spareEnds = Timer(_spareFor, _dropSpare);
+      kept = true;
+    } on Object {
+      // None then: the next start launches its own.
+    } finally {
+      _warmTransport = null;
+      if (!kept) transport?.close();
+      _starting = null;
+      starting.complete();
+    }
+  }
 
   @override
   Future<acp.AcpTransport> start(String cwd) async {
     while (_starting != null) {
       await _starting!.future;
     }
-    final reason = _closed
-        ? 'runtime closed'
-        : _stopping != null
+    final reason = _stopping != null
         ? 'previous preview is still stopping'
         : _maintenance > 0
         ? 'maintenance operation in progress'
@@ -1138,24 +1348,31 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
         detail: reason,
       );
     }
+    final spare = _spare;
+    if (spare != null && _live.contains(spare)) {
+      _spareEnds?.cancel();
+      _spare = null;
+      if (Directory(cwd).existsSync()) return spare;
+      spare.close();
+    }
     final starting = _starting = Completer<void>();
     try {
-      final prepared = await _prepare(workingDirectory: cwd);
+      final prepared = await _prepareWithProxy(workingDirectory: cwd);
       if (!Directory(cwd).existsSync()) {
         throw const acp.AgyUnavailable(
           'The Antigravity preview process is unavailable',
           detail: 'working directory does not exist',
         );
       }
-      if (_closed || _stopping != null) {
+      if (_stopping != null) {
         throw const acp.AgyUnavailable(
           'The Antigravity preview runtime has ended',
         );
       }
-      final process = await prepared.start(launcher: launcher);
+      final process = await _startProcess(prepared);
       _live.add(process);
       process.exited.then<void>((_) => _live.remove(process)).ignore();
-      if (_closed || _stopping != null) {
+      if (_stopping != null) {
         process.close();
         throw const acp.AgyUnavailable(
           'The Antigravity preview runtime has ended',
@@ -1169,15 +1386,22 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   }
 
   @override
-  Future<List<acp.AgyModel>> models({bool refresh = false}) => _exclusive(() async {
-    // A catalog refresh is observational, not authorization to stop a chat.
-    if (_live.isNotEmpty || _starting != null) {
-      throw const acp.AgyUnavailable(
-        'Close the active preview before refreshing models',
-      );
+  Future<List<acp.AgyModel>> models({bool refresh = false}) async {
+    _ensureCacheLoaded();
+    if (!refresh) {
+      final cached = _accountCache?.models;
+      if (cached != null && cached.isNotEmpty && await _hasLoginReceipt()) {
+        _catalog = {for (final model in cached) model.id};
+        return cached;
+      }
     }
-    _catalog = const {};
-    final spec = (await _prepare()).spec;
+    return _modelsInFlight ??= _fetchModels().whenComplete(
+      () => _modelsInFlight = null,
+    );
+  }
+
+  Future<List<acp.AgyModel>> _fetchModels() async {
+    final spec = (await _prepareWithProxy()).spec;
     if (runner == null && !await _hasLoginReceipt()) {
       throw const acp.AgyUnavailable('Sign in to Antigravity', signIn: true);
     }
@@ -1203,6 +1427,7 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
         throw const acp.AgyUnavailable('Antigravity listed no models');
       } on acp.AgyUnavailable catch (error) {
         if (error.signIn) {
+          _catalog = const {};
           _cacheDirLoaded = _cacheDir;
           _accountCache = null;
           _quotaCache = null;
@@ -1235,7 +1460,7 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
       throw const acp.AgyUnavailable('Sign in to Antigravity', signIn: true);
     }
     throw const acp.AgyUnavailable('Antigravity listed no models');
-  });
+  }
 
   @override
   List<acp.AgyModel>? get cachedModels {
@@ -1273,12 +1498,7 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   }
 
   Future<acp.AgyQuota> _fetchQuota() async {
-    if (_closed) {
-      throw const acp.AgyUnavailable(
-        'The Antigravity preview runtime has ended',
-      );
-    }
-    final spec = (await _prepare()).spec;
+    final spec = (await _prepareWithProxy()).spec;
     if (runner == null && !await _hasLoginReceipt()) {
       throw const acp.AgyUnavailable('Sign in to Antigravity', signIn: true);
     }
@@ -1384,39 +1604,30 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     }
   }
 
-  /// Ends the lease's preview process and waits for it to exit.
-  ///
-  /// Reusable: after it returns the runtime accepts the next lease. It is
-  /// terminal only when exit cannot be proven (or a start does not settle)
-  /// within the timeouts, after which every call is refused.
+  /// Ends the lease's preview processes, force-killing any that outlast
+  /// [stopTimeout], and flushes the process registry. Always reusable.
   @override
   Future<void> stopAll() {
     if (_stopping case final ongoing?) return ongoing;
-    if (_closed) {
-      return Future.error(
-        const acp.AgyUnavailable(
-          'The previous Antigravity preview could not be confirmed stopped',
-        ),
-      );
-    }
     final run = _stop().whenComplete(() => _stopping = null);
     _stopping = run;
     return run;
   }
 
   Future<void> _stop() async {
+    _warmTransport?.close();
+    _dropSpare();
     final starting = _starting;
     if (starting != null) {
       try {
         await starting.future.timeout(startSettleTimeout);
       } on TimeoutException {
-        _closed = true;
-        throw const acp.AgyUnavailable(
-          'The preview Antigravity process did not finish starting',
-        );
+        // Proceed to force-kill any tracked processes without locking out.
       }
     }
-    await _closeLive();
+    await _closeLive(throwOnTimeout: false);
+    final reg = registry ?? _defaultRegistry;
+    if (reg != null) await reg.flush();
   }
 
   Future<T> _exclusive<T>(Future<T> Function() action) {
@@ -1427,11 +1638,6 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
       await previous;
       _maintenance++;
       try {
-        if (_closed) {
-          throw const acp.AgyUnavailable(
-            'The Antigravity preview runtime has ended',
-          );
-        }
         return await action();
       } finally {
         _maintenance--;
@@ -1463,26 +1669,42 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     }
   }
 
+  /// [_prepare] plus the network proxy environment, as `LocalAgyRuntime`
+  /// merges it, so `agy`, its MCP servers and tools reach the network.
+  Future<AbyssAgyPreviewPrepared> _prepareWithProxy({
+    String? workingDirectory,
+  }) async {
+    final prepared = await _prepare(workingDirectory: workingDirectory);
+    Map<String, String> proxy;
+    try {
+      proxy = await (proxyEnvironment ?? NetworkProxy.instance.environment)();
+    } on Object {
+      proxy = const {};
+    }
+    return prepared._withEnvironment(proxy);
+  }
+
   Future<void> _drainForMaintenance() async {
+    _warmTransport?.close();
+    _dropSpare();
     final starting = _starting;
     if (starting != null) {
       try {
         await starting.future.timeout(startSettleTimeout);
       } on TimeoutException {
-        _closed = true;
         throw const acp.AgyUnavailable(
           'The preview Antigravity process did not finish starting',
         );
       }
     }
-    await _closeLive();
+    await _closeLive(throwOnTimeout: true);
   }
 
   /// Closes every live process and waits for its exit.
   ///
-  /// A process whose exit cannot be proven is not forgotten, and the runtime
-  /// ends: continuing would risk a second process on one profile.
-  Future<void> _closeLive() async {
+  /// Stubborn processes that outlast [stopTimeout] are force-killed and
+  /// cleared from [_live] without permanently locking out the runtime.
+  Future<void> _closeLive({required bool throwOnTimeout}) async {
     final processes = _live.toList(growable: false);
     if (processes.isEmpty) return;
     for (final process in processes) {
@@ -1492,13 +1714,39 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
       await Future.wait(processes.map((process) => process.exited))
           .timeout(stopTimeout);
     } on TimeoutException {
-      _closed = true;
-      throw const acp.AgyUnavailable(
-        'The preview Antigravity process did not exit; configuration and '
-        'sign-out are refused',
-      );
+      for (final process in processes) {
+        _forceKill(process);
+      }
+      _live.removeAll(processes);
+      if (throwOnTimeout) {
+        throw const acp.AgyUnavailable(
+          'The preview Antigravity process did not exit; configuration and '
+          'sign-out are refused',
+        );
+      }
+      return;
     }
     _live.removeAll(processes);
+  }
+
+  void _forceKill(acp.AcpTransport transport) {
+    transport.close();
+    if (transport is acp.AcpProcessTransport) {
+      final childPid = transport.pid;
+      if (Platform.isWindows) {
+        unawaited(
+          Process.run('taskkill', ['/pid', '$childPid', '/T', '/F']).then<void>(
+            (_) {},
+            onError: (Object _) =>
+                Process.killPid(childPid, ProcessSignal.sigkill),
+          ),
+        );
+      } else {
+        Process.killPid(childPid, ProcessSignal.sigkill);
+      }
+      final reg = registry ?? _defaultRegistry;
+      if (reg != null) unawaited(reg.remove(childPid));
+    }
   }
 
   Future<void> _withSession(
@@ -1526,10 +1774,7 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
     try {
       await process.exited.timeout(stopTimeout);
     } on TimeoutException {
-      _closed = true;
-      throw const acp.AgyUnavailable(
-        'The preview Antigravity process did not exit after sign-in',
-      );
+      _forceKill(process);
     }
     _live.remove(process);
     if (failure != null) {
@@ -1538,15 +1783,26 @@ class AbyssAgyPreviewRuntime implements app.AgyRuntime {
   }
 
   Future<acp.AcpTransport> _startForMaintenance() async {
-    final prepared = await _prepare();
-    if (_closed) {
-      throw const acp.AgyUnavailable(
-        'The Antigravity preview runtime has ended',
-      );
-    }
-    final process = await prepared.start(launcher: launcher);
+    final prepared = await _prepareWithProxy();
+    final process = await _startProcess(prepared);
     _live.add(process);
     process.exited.then<void>((_) => _live.remove(process)).ignore();
     return process;
+  }
+
+  AbyssAgyPreviewProcessLauncher get _effectiveLauncher =>
+      launcher ??
+      AbyssAgyPreviewAcpProcessLauncher(
+        registry: registry ?? defaultRegistry,
+      );
+
+  Future<acp.AcpTransport> _startProcess(
+    AbyssAgyPreviewPrepared prepared,
+  ) async {
+    final injectedRegistry = registry;
+    if (launcher != null && injectedRegistry != null) {
+      await injectedRegistry.reaped;
+    }
+    return prepared.start(launcher: _effectiveLauncher);
   }
 }

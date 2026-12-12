@@ -591,6 +591,233 @@ void main() {
     skip: !AppEdition.isAbyss,
   );
 
+  test(
+    'concurrent team sessions share abyss_team endpoint and keep mcp_config.json until last closes',
+    () async {
+      final runtime = _LeasedFixtureRuntime(
+        AbyssAgyPreviewProfile(root: p.join(home.path, 'concurrent-profile')),
+      );
+      await Directory(runtime.workspace).create(recursive: true);
+      final host = AbyssAcpPreviewHost(() => runtime, isEnabled: () => true);
+      final ledger = await AgentTaskLedger.open(
+        path: p.join(home.path, 'concurrent-ledger.json'),
+      );
+      final executed = <String>[];
+      AbyssAcpPreviewTeamContext makeTeam(String tag) => (
+        ledger: ledger,
+        models: () => const ['provider-a/worker-model'],
+        approve: (key, request, cancelled) async => const ApprovalAnswer(
+          ApprovalDecision.allowOnce,
+          model: 'provider-a/worker-model',
+        ),
+        tasksChanged: () {},
+        execute: (work, cancelled) async {
+          executed.add('$tag:${work.prompt}');
+          return '$tag-done';
+        },
+      );
+
+      final t1 = await host.start(
+        ClaudeLaunch(
+          cwd: project,
+          agy: true,
+          persist: true,
+          model: 'preview-model',
+        ),
+        team: makeTeam('s1'),
+      );
+      addTearDown(t1.close);
+      final t2 = await host.start(
+        ClaudeLaunch(
+          cwd: project,
+          agy: true,
+          persist: true,
+          model: 'preview-model',
+        ),
+        team: makeTeam('s2'),
+      );
+      addTearDown(t2.close);
+
+      final mcpFile = File(
+        p.join(
+          runtime.profile.geminiDirectory,
+          'config',
+          'mcp_config.json',
+        ),
+      );
+      final url1 = Uri.parse(
+        ((jsonDecode(await mcpFile.readAsString()) as Map)['mcpServers']!
+            as Map)['abyss_team']!['serverUrl']! as String,
+      );
+
+      // Closing first session keeps abyss_team alive for second session.
+      t1.close();
+      await t1.exited;
+      final midConfig =
+          jsonDecode(await mcpFile.readAsString()) as Map<String, Object?>;
+      expect(
+        (midConfig['mcpServers']! as Map).containsKey('abyss_team'),
+        isTrue,
+      );
+
+      // Second session still dispatches through the shared endpoint.
+      t2.write({
+        'type': 'user',
+        'uuid': 'turn-s2',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'go'},
+          ],
+        },
+      });
+      final previous = HttpOverrides.current;
+      HttpOverrides.global = null;
+      final client = HttpClient();
+      HttpOverrides.global = previous;
+      try {
+        final req = await client.postUrl(url1);
+        req.headers.contentType = ContentType.json;
+        req.write(
+          jsonEncode({
+            'jsonrpc': '2.0',
+            'id': 1,
+            'method': 'tools/call',
+            'params': {
+              'name': 'request_dispatch',
+              'arguments': {'description': 'd', 'prompt': 'p2'},
+            },
+          }),
+        );
+        final res = await req.close();
+        expect(res.statusCode, HttpStatus.ok);
+        final body =
+            jsonDecode(await utf8.decodeStream(res)) as Map<String, Object?>;
+        expect(body['error'], isNull);
+      } finally {
+        client.close(force: true);
+      }
+      expect(executed, ['s2:p2']);
+
+      t2.close();
+      await t2.exited;
+      final after =
+          jsonDecode(await mcpFile.readAsString()) as Map<String, Object?>;
+      expect(
+        (after['mcpServers']! as Map).containsKey('abyss_team'),
+        isFalse,
+      );
+    },
+    skip: !AppEdition.isAbyss,
+  );
+
+  test(
+    'the practical preview gives agy the user\'s and the project\'s MCP '
+    'servers, as the CLI reads them',
+    () async {
+      final runtime = _LeasedFixtureRuntime(
+        AbyssAgyPreviewProfile(root: p.join(home.path, 'mcp-profile')),
+      );
+      await Directory(runtime.workspace).create(recursive: true);
+      File(p.join(project, '.mcp.json')).writeAsStringSync(
+        jsonEncode({
+          'mcpServers': {
+            'unity': {
+              'command': 'uvx',
+              'args': ['mcp-for-unity'],
+            },
+            // Never over the host's own team server.
+            'abyss_team': {'command': 'impostor'},
+          },
+        }),
+      );
+      // Abyss's CLI state (and its `.claude.json`) is its own folder.
+      final config = p.join(home.path, 'abyss-claude');
+      ClaudeEnvironment.use({
+        'HOME': home.path,
+        'USERPROFILE': home.path,
+        'ABYSS_CLAUDE_DATA_PATH': config,
+      });
+      final claudeJson = AgentPaths.from({
+        'HOME': home.path,
+        'USERPROFILE': home.path,
+        'CLAUDE_CONFIG_DIR': config,
+      }).claudeJson;
+      File(claudeJson)
+        ..parent.createSync(recursive: true)
+        ..writeAsStringSync(
+          jsonEncode({
+            'mcpServers': {
+              'docs': {'type': 'http', 'url': 'https://docs.example/mcp'},
+              'muted': {'command': 'muted'},
+            },
+            'projects': {
+              project: {
+                'disabledMcpServers': ['muted'],
+              },
+            },
+          }),
+        );
+      final host = AbyssAcpPreviewHost(() => runtime, isEnabled: () => true);
+      final transport = await host.start(
+        ClaudeLaunch(
+          cwd: project,
+          agy: true,
+          persist: true,
+          model: 'preview-model',
+        ),
+      );
+      addTearDown(transport.close);
+      final result = transport.messages.firstWhere(
+        (m) => m['type'] == 'result',
+      );
+      transport.write({
+        'type': 'user',
+        'uuid': 'mcp-turn',
+        'message': {
+          'role': 'user',
+          'content': [
+            {'type': 'text', 'text': 'hello'},
+          ],
+        },
+      });
+      await result.timeout(const Duration(seconds: 5));
+
+      final servers =
+          (runtime.agents.single.request('session/new')['mcpServers']! as List)
+              .cast<Map<Object?, Object?>>();
+      final byName = {for (final s in servers) s['name']: s};
+      expect(byName.keys, unorderedEquals(['unity', 'docs']));
+      expect(byName['unity']!['command'], 'uvx');
+      expect(byName['docs']!['type'], 'http');
+
+      final status = transport.messages.firstWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map)['request_id'] == 'mcp',
+      );
+      transport.write({
+        'type': 'control_request',
+        'request_id': 'mcp',
+        'request': {'subtype': 'mcp_status'},
+      });
+      final rows = {
+        for (final row
+            in ((((await status)['response'] as Map)['response']
+                        as Map)['mcpServers']
+                    as List)
+                .cast<Map<Object?, Object?>>())
+          row['name']: row['status'],
+      };
+      expect(rows, {
+        'unity': 'connected',
+        'docs': 'connected',
+        'muted': 'disabled',
+      });
+    },
+    skip: !AppEdition.isAbyss,
+  );
+
   test('the preview mode is explicit and needs its primary binding', () async {
     final runtime = FixtureRuntime(() => FixtureAgent('agy-main-1'));
     await expectLater(
@@ -663,10 +890,33 @@ void main() {
       'prompt, inside the isolated workspace', () async {
     final agent = FixtureAgent('agy-main-1');
     final runtime = FixtureRuntime(() => agent);
+    // The user's own servers stay out of the independent preview too.
+    File(p.join(project, '.mcp.json')).writeAsStringSync(
+      jsonEncode({
+        'mcpServers': {
+          'unity': {'command': 'uvx', 'args': ['mcp-for-unity']},
+        },
+      }),
+    );
     final core = await start(runtime: runtime);
     addTearDown(core.close);
 
     expect((await send(core, 'hello'))['is_error'], isFalse);
+
+    final status = core.messages.firstWhere(
+      (m) =>
+          m['type'] == 'control_response' &&
+          (m['response'] as Map)['request_id'] == 'preview-mcp',
+    );
+    core.write({
+      'type': 'control_request',
+      'request_id': 'preview-mcp',
+      'request': {'subtype': 'mcp_status'},
+    });
+    expect(
+      (((await status)['response'] as Map)['response'] as Map)['mcpServers'],
+      isEmpty,
+    );
 
     final hello = agent.request('initialize');
     final info = hello['clientInfo'] as Map;

@@ -723,7 +723,7 @@ class ClaudeCodeKernel
   @override
   String? get executionCoreLabel {
     if (guardedAcp != null) return 'Antigravity ACP (acceptance)';
-    if (standaloneAcp) return 'Antigravity ACP (Standalone Preview)';
+    if (standaloneAcp) return 'Antigravity ACP';
     if (_lockedToAcp || _isAbyssAcpRef(_pickedModel)) {
       return 'Antigravity ACP';
     }
@@ -1213,10 +1213,6 @@ class ClaudeCodeKernel
       // was not told: nothing was said to it yet, so it starts again on it.
       if (_launchTarget != target) {
         _teardown();
-        if (standaloneAcp && _turn == null) {
-          _setHealth(KernelHealth.idle);
-          return;
-        }
         return await _launch();
       }
       if (productHost != null && _conversationStarted && !_lockedToAcp) {
@@ -1472,10 +1468,7 @@ class ClaudeCodeKernel
     final otherModel =
         _providerKey != _launchedProvider ||
         _modelRefused ||
-        _usingAcpPreview != standaloneAcp ||
-        (_usingAcpPreview &&
-            (_launchTarget.model != _launched?.model ||
-                _launchTarget.effort != _launched?.effort));
+        _usingAcpPreview != standaloneAcp;
     if (!otherModel && _autocompact == _launchedWindow) return;
     _teardown();
     _translator.endTasks();
@@ -1522,7 +1515,6 @@ class ClaudeCodeKernel
 
   @override
   void startBuilding() {
-    if (standaloneAcp) return;
     _startsPlan = true;
     _work = 'agent';
     _applyMode();
@@ -1681,6 +1673,7 @@ class ClaudeCodeKernel
                       },
                     },
                   ],
+                  for (final note in turn.notes) {'type': 'text', 'text': note},
                   if (ask)
                     {'type': 'text', 'text': _askNote}
                   else if (askEnded)
@@ -2219,7 +2212,15 @@ class ClaudeCodeKernel
 
   @override
   void stopTask(String taskId) {
-    if (standaloneAcp) return;
+    if (standaloneAcp) {
+      final transport = _transport;
+      if (transport is StopsHostedTeamWorkers) {
+        (transport as StopsHostedTeamWorkers).stopWorker(taskId);
+      } else {
+        _tell('stop_task', {'task_id': taskId});
+      }
+      return;
+    }
     if (_usingGuardedAcp) {
       final transport = _transport;
       if (transport is StopsHostedTeamWorkers) {
@@ -3414,7 +3415,6 @@ class ClaudeCodeKernel
   }
 
   void _agentChanged(String call, AgentItem item) {
-    if (standaloneAcp) return;
     final ledger = _taskLedger;
     final session = _sessionId;
     if (ledger == null || session == null) return;
@@ -3460,7 +3460,6 @@ class ClaudeCodeKernel
   }
 
   void _recordAgentTask(Map<String, Object?> message) {
-    if (standaloneAcp) return;
     final ledger = _taskLedger;
     final session = _sessionId;
     if (ledger == null || session == null) return;
@@ -5593,17 +5592,21 @@ class ClaudeCodeKernel
 
   /// The first upstream model offered in this session; null without one.
   String? get _firstModel {
+    String? agyFallback;
     for (final provider in _providers.enabled) {
       if (provider.protocol == ProviderProtocol.agy && !_agyOffered) continue;
       for (final info in provider.enabledModels) {
-        if (provider.protocolOf(info) == ProviderProtocol.agy &&
-            (AppEdition.isAbyss || !_agyOffered)) {
-          continue;
+        if (provider.protocolOf(info) == ProviderProtocol.agy) {
+          if (!_agyOffered) continue;
+          if (AppEdition.isAbyss) {
+            agyFallback ??= modelRef(provider.id, info.id);
+            continue;
+          }
         }
         return modelRef(provider.id, info.id);
       }
     }
-    return null;
+    return agyFallback;
   }
 
   /// The provider and model of the user's [_model] picks, if it is one.
@@ -5644,12 +5647,13 @@ class ClaudeCodeKernel
 
   bool get _agyOffered {
     if (!AppEdition.isAbyss) return true;
-    if (_abyssAcpContext.refusedReason != null) return false;
     if (_lockedToAcp || abyssAcpPreview == null) {
+      if (_abyssAcpContext.refusedReason != null) return false;
       return !_lockedToAcpPreview &&
           abyssAcpHost?.canSetUp == true &&
           (_lockedToAcp || _context.resume == null);
     }
+    if (!_abyssAcpContext.local) return false;
     // The independent preview is offered in resumed conversations too, so
     // an existing non-ACP chat can switch to it mid-conversation.
     return _context.desktopInteractive && abyssAcpPreview!.enabled;
@@ -5856,7 +5860,10 @@ class ClaudeCodeKernel
     }
     final recalled = _pickedEfforts[id];
     if (recalled != null) _effort = recalled;
-    if (abyssAcpPreview != null && !_lockedToAcp && targetIsAgy) {
+    if (abyssAcpPreview != null &&
+        !_lockedToAcp &&
+        targetIsAgy &&
+        !sameProvider) {
       // The selected model is confirmed on the next turn, not changed on
       // the live ACP connection in the middle of a response.
       _model = id;
@@ -6292,7 +6299,7 @@ class ClaudeCodeKernel
   /// to unless started allowing it: it accepts edits, and what it asks
   /// about otherwise is approved in [_permission].
   String get _cliApproval =>
-      _approval == 'bypassPermissions' && !_onAgy ? 'acceptEdits' : _approval;
+      _approval == 'bypassPermissions' ? 'acceptEdits' : _approval;
 
   /// What is still asked in full access: the user's own ask rules, tools
   /// that require user interaction, and what a host is told to act on

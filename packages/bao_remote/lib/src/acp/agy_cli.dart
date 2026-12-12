@@ -49,6 +49,7 @@ class AgyCommandLine {
     String? systemPrompt;
     var inputFormat = 'stream-json';
     var outputFormat = 'stream-json';
+    var strictMcpConfig = false;
 
     while (rest.isNotEmpty) {
       final flag = rest.removeAt(0);
@@ -59,10 +60,11 @@ class AgyCommandLine {
             '--include-partial-messages' ||
             '--replay-user-messages' ||
             '--allow-dangerously-skip-permissions' ||
-            '--strict-mcp-config' ||
             '--prompt-suggestions' ||
             '--disable-slash-commands':
           break;
+        case '--strict-mcp-config':
+          strictMcpConfig = true;
         case '--permission-prompt-tool' ||
             '--thinking-display' ||
             '--session-id' ||
@@ -181,6 +183,7 @@ class AgyCommandLine {
         flagSettings: flagSettings,
         baseEnvironment: environment,
         appendedSystemPrompt: resolvedAppendedSystemPrompt,
+        strictMcpConfig: strictMcpConfig,
       ),
     );
   }

@@ -1,6 +1,8 @@
 import 'package:bao_remote/acp.dart' as acp;
 
 import '../../platform/app_edition.dart';
+import 'package:path/path.dart' as p;
+import 'abyss_acp_preview_settings.dart';
 import 'abyss_agy_preview_runtime.dart';
 import 'agy_runtime_stub.dart'
     if (dart.library.io) 'agy_runtime_io.dart'
@@ -46,8 +48,17 @@ abstract interface class AgyRuntime implements acp.AgyRuntime {
 
 /// The local Antigravity `brain/` directory, where native swarm state lives;
 /// null on platforms without a local runtime.
-String? agyLocalBrainDir() =>
-    AppEdition.isAbyss ? null : platform.localAgyBrainDir();
+String? agyLocalBrainDir() {
+  if (AppEdition.isAbyss) {
+    if (!AbyssAcpPreviewSettings.enabled) return null;
+    return p.join(
+      AbyssAgyPreviewRuntime.instance.profile.geminiDirectory,
+      'antigravity-cli',
+      'brain',
+    );
+  }
+  return platform.localAgyBrainDir();
+}
 
 /// Broadcast stream emitting updated local Antigravity quotas (or `null` after
 /// sign-out), so open context panels and settings stay in sync.

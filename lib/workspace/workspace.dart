@@ -4940,7 +4940,6 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (!forceNew) {
       for (final thread in _threads) {
         if (thread.project == project &&
-            !thread.standaloneAcp &&
             _isUntouched(thread) &&
             !_hasPane(thread) &&
             thread.isOpen &&
@@ -4978,15 +4977,6 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       // Settings → Models' pick, if any, over the last one.
       KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
     });
-    // Non-interactive sessions (linked phones, bots) do not offer desktop ACP.
-    final newChoices =
-        AppEdition.isAbyss &&
-            !desktopInteractive &&
-            ModelProviders.current.isAgyRef(
-              settings[KernelChoiceKind.model.name],
-            )
-        ? ({...settings}..remove(KernelChoiceKind.model.name))
-        : settings;
     final cwd = project.path;
     final thread = AgentThread._(
       project: project,
@@ -4998,7 +4988,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         executionMode: executionMode,
         kernelContext: KernelContext(
           cwd: cwd,
-          settings: newChoices,
+          settings: settings,
           workspace: () => _kernelWorkspace(cwd),
           chatOnly: chatOnly,
           desktopInteractive: desktopInteractive,
