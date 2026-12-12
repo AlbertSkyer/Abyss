@@ -353,6 +353,52 @@ void main() {
         'node': {'type': 'object'},
       });
     });
+
+    test(
+      'arrays missing items, with empty items, uppercase type, or circular ref '
+      'get typed items',
+      () {
+        final schema = antigravitySchema({
+          'type': 'object',
+          'properties': {
+            'palette': {'type': 'array'},
+            'patches': {'type': 'array', 'items': <String, Object?>{}},
+            'upper': {
+              'type': 'ARRAY',
+              'items': {'type': 'INTEGER'},
+            },
+            'loop': {r'$ref': '#/definitions/arr'},
+          },
+          'definitions': {
+            'arr': {
+              'type': 'array',
+              'items': {r'$ref': '#/definitions/arr'},
+            },
+          },
+        });
+        expect(schema['properties'], {
+          'palette': {
+            'type': 'array',
+            'items': {'type': 'string'},
+          },
+          'patches': {
+            'type': 'array',
+            'items': {'type': 'string'},
+          },
+          'upper': {
+            'type': 'array',
+            'items': {'type': 'integer'},
+          },
+          'loop': {
+            'type': 'array',
+            'items': {
+              'type': 'array',
+              'items': {'type': 'string'},
+            },
+          },
+        });
+      },
+    );
   });
 
   group('request', () {

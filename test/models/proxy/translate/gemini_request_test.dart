@@ -49,6 +49,47 @@ void main() {
       });
     });
 
+    test('fills missing or empty items on array tool parameters', () {
+      final out = convertClaudeRequestToGemini({
+        'messages': [
+          {'role': 'user', 'content': 'hello'},
+        ],
+        'tools': [
+          {
+            'name': 'unity_texture',
+            'input_schema': {
+              'type': 'object',
+              'properties': {
+                'palette': {'type': 'array'},
+                'patches': {'type': 'array', 'items': <String, Object?>{}},
+                'typed': {
+                  'type': 'array',
+                  'items': {'type': 'integer'},
+                },
+              },
+            },
+          },
+        ],
+      }, model: 'gemini-2.5-pro');
+      final tools = out['tools'] as List;
+      final decl = ((tools.first as Map)['functionDeclarations'] as List).first
+          as Map;
+      final props =
+          (decl['parametersJsonSchema'] as Map)['properties'] as Map;
+      expect(props['palette'], {
+        'type': 'array',
+        'items': {'type': 'string'},
+      });
+      expect(props['patches'], {
+        'type': 'array',
+        'items': {'type': 'string'},
+      });
+      expect(props['typed'], {
+        'type': 'array',
+        'items': {'type': 'integer'},
+      });
+    });
+
     test('translates function declarations with parametersJsonSchema and '
         'round-trips thoughtSignature and error/output tool results', () {
       final store = MemorySignatureStore();

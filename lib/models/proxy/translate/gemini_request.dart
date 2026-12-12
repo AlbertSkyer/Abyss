@@ -155,7 +155,7 @@ Map<String, Object?> convertClaudeRequestToGemini(
       'name': antigravityFunctionName(name),
       if (description.isNotEmpty) 'description': description,
       'parametersJsonSchema': schema.isNotEmpty
-          ? schema
+          ? _ensureArrayItems(schema)
           : const <String, Object?>{
               'type': 'object',
               'properties': <String, Object?>{},
@@ -524,3 +524,33 @@ List<String> _domainList(Object? value) => [
     for (final item in value)
       if (item is String && item.trim().isNotEmpty) item.trim(),
 ];
+
+/// Recursively ensures every array schema has a non-empty `items` definition
+/// so Gemini's validator does not reject bare `{"type": "array"}` parameters
+/// from third-party MCP servers.
+Map<String, Object?> _ensureArrayItems(Map schema) {
+  final out = <String, Object?>{};
+  for (final MapEntry(:key, :value) in schema.entries) {
+    out['$key'] = _ensureArrayItemsValue(value);
+  }
+  final isArray = switch (out['type']) {
+    final String t => t.toLowerCase() == 'array',
+    final List types => types.any(
+      (t) => t is String && t.toLowerCase() == 'array',
+    ),
+    _ => false,
+  };
+  if (isArray && out['prefixItems'] == null) {
+    final items = out['items'];
+    if (items == null || (items is Map && items.isEmpty)) {
+      out['items'] = <String, Object?>{'type': 'string'};
+    }
+  }
+  return out;
+}
+
+Object? _ensureArrayItemsValue(Object? value) => switch (value) {
+  final Map map => _ensureArrayItems(map),
+  final List list => [for (final item in list) _ensureArrayItemsValue(item)],
+  _ => value,
+};

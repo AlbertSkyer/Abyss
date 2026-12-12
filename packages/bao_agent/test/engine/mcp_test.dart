@@ -4,6 +4,8 @@ import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
 import 'package:bao_agent/src/mcp/jsonrpc.dart';
+import 'package:bao_agent/src/mcp/mcp_manager.dart';
+import 'package:bao_agent/src/tools/mcp_tools.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -441,5 +443,40 @@ void main() {
         expect(const JsonRpcError('x', code: 401).unauthorized, isTrue);
       },
     );
+
+    test('McpTool.inputSchema fills missing or empty array items', () {
+      final server = McpServer(
+        name: 'unity',
+        scope: 'user',
+        config: const {'command': 'unity'},
+      );
+      final tool = McpTool(server, {
+        'name': 'unity_texture',
+        'inputSchema': {
+          'type': 'object',
+          'properties': {
+            'palette': {'type': 'array'},
+            'patches': {'type': 'array', 'items': <String, Object?>{}},
+            'colors': {
+              'type': 'array',
+              'items': {'type': 'integer'},
+            },
+          },
+        },
+      });
+      final props = tool.inputSchema['properties'] as Map;
+      expect(props['palette'], {
+        'type': 'array',
+        'items': {'type': 'string'},
+      });
+      expect(props['patches'], {
+        'type': 'array',
+        'items': {'type': 'string'},
+      });
+      expect(props['colors'], {
+        'type': 'array',
+        'items': {'type': 'integer'},
+      });
+    });
   });
 }

@@ -35,7 +35,7 @@ class McpTool extends Tool {
     final schema = asMap(definition['inputSchema']);
     return schema.isEmpty
         ? const {'type': 'object', 'properties': <String, Object?>{}}
-        : {...schema, 'type': 'object'};
+        : _ensureArrayItems({...schema, 'type': 'object'});
   }
 
   /// As the server gave it.
@@ -288,3 +288,34 @@ class ReadMcpResourceTool extends Tool {
     }
   }
 }
+
+/// Ensures every array schema inside an MCP tool's `inputSchema` has a
+/// non-empty `items` definition (required by Gemini/Antigravity validators).
+Map<String, Object?> _ensureArrayItems(Map<String, Object?> schema) {
+  final out = <String, Object?>{};
+  for (final MapEntry(:key, :value) in schema.entries) {
+    out[key] = _ensureArrayItemsValue(value);
+  }
+  final isArray = switch (out['type']) {
+    final String t => t.toLowerCase() == 'array',
+    final List types => types.any(
+      (t) => t is String && t.toLowerCase() == 'array',
+    ),
+    _ => false,
+  };
+  if (isArray && out['prefixItems'] == null) {
+    final items = out['items'];
+    if (items == null || (items is Map && items.isEmpty)) {
+      out['items'] = <String, Object?>{'type': 'string'};
+    }
+  }
+  return out;
+}
+
+Object? _ensureArrayItemsValue(Object? value) => switch (value) {
+  final Map map => _ensureArrayItems({
+    for (final MapEntry(:key, :value) in map.entries) '$key': value,
+  }),
+  final List list => [for (final item in list) _ensureArrayItemsValue(item)],
+  _ => value,
+};

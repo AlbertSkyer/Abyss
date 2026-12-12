@@ -87,7 +87,7 @@ class _SchemaWalk {
   }
 
   static String _typeOf(Map map) {
-    if (map['type'] case final String type) return type;
+    if (map['type'] case final String type) return type.toLowerCase();
     if (map['properties'] != null) return 'object';
     if (map['items'] != null) return 'array';
     return 'object';
@@ -124,7 +124,11 @@ class _SchemaWalk {
       final (target, found) = _localRef(ref);
       if (!found) return {'type': 'object'};
       if (_expanding.contains(ref) || _selfRef(ref, path)) {
-        return {'type': target is Map ? _typeOf(target) : 'object'};
+        final type = target is Map ? _typeOf(target) : 'object';
+        return {
+          'type': type,
+          if (type == 'array') 'items': <String, Object?>{'type': 'string'},
+        };
       }
       _expanding.add(ref);
       final out = walk(
@@ -213,7 +217,8 @@ class _SchemaWalk {
           if (value is num && x[bound] == null) out[bound] = value;
         case 'type':
           if (value is List) {
-            for (final type in value) {
+            for (final raw in value) {
+              final type = raw is String ? raw.toLowerCase() : raw;
               if (type == 'null') {
                 out['nullable'] = true;
               } else {
@@ -222,13 +227,16 @@ class _SchemaWalk {
             }
             // One type a node: of a list, the one its items or properties
             // are for.
-            for (final type in value) {
+            for (final raw in value) {
+              final type = raw is String ? raw.toLowerCase() : raw;
               if (type == 'array' && x['items'] != null ||
                   type == 'object' && x['properties'] != null) {
                 out['type'] = type;
                 break;
               }
             }
+          } else if (value is String) {
+            out['type'] = value.toLowerCase();
           } else {
             out['type'] = value;
           }
@@ -250,7 +258,7 @@ class _SchemaWalk {
           if (walked != null) {
             out[key] = walked;
           } else if (x['maxItems'] == null) {
-            out[key] = <String, Object?>{};
+            out[key] = <String, Object?>{'type': 'string'};
             out['maxItems'] = 0;
           }
         case 'enum':
@@ -295,7 +303,11 @@ class _SchemaWalk {
             out['items'] = walk(one, depth + 1, '$path/items');
           }
         }
-        out['items'] ??= <String, Object?>{};
+      }
+      if (out['items'] case final Map<String, Object?> items) {
+        items['type'] ??= 'string';
+      } else {
+        out['items'] = <String, Object?>{'type': 'string'};
       }
     }
     if (out['type'] case final String type) {

@@ -19,6 +19,7 @@ import 'control_channel.dart';
 import 'handoff.dart';
 import 'mcp_endpoint.dart';
 import 'mcp_http_server.dart';
+import 'mcp_schema_proxy.dart';
 import 'primary_session.dart';
 import 'swarm_model.dart';
 import 'swarm_watcher.dart';
@@ -2534,6 +2535,7 @@ class AgyTransportCore {
   bool _open = false;
 
   final List<McpEndpoint> _endpoints = [];
+  final List<McpSchemaProxy> _externalProxies = [];
 
   /// Last credential fingerprint observed by this conversation, so multiple
   /// open conversations sharing a singleton [AgyRuntime] each detect account
@@ -3391,7 +3393,11 @@ class AgyTransportCore {
     final paths = AgentPaths.from(_environment);
     final external = _externalServers = _discoverExternalMcp();
     final oauthTokens = AgyExternalMcp.loadOAuthTokens(paths);
-    return [
+    for (final proxy in _externalProxies) {
+      unawaited(proxy.close());
+    }
+    _externalProxies.clear();
+    final entries = <Map<String, Object?>>[
       for (final (i, endpoint) in _endpoints.indexed)
         {
           'type': 'http',
@@ -3402,10 +3408,30 @@ class AgyTransportCore {
               {'name': key, 'value': value},
           ],
         },
-      for (final server in external)
-        if (!server.disabled)
-          ?server.toAcp(_environment, oauthTokens: oauthTokens),
     ];
+    for (final server in external) {
+      if (server.disabled) continue;
+      final acpEntry = server.toAcp(_environment, oauthTokens: oauthTokens);
+      if (acpEntry == null) continue;
+      if (acpEntry['type'] == 'http') {
+        final rawUrl = acpEntry['url'];
+        final uri = rawUrl is String ? Uri.tryParse(rawUrl) : null;
+        if (uri != null && (uri.scheme == 'http' || uri.scheme == 'https')) {
+          final headers = <({String name, String value})>[
+            if (acpEntry['headers'] case final List rawHeaders)
+              for (final h in rawHeaders)
+                if (h is Map && h['name'] is String && h['value'] is String)
+                  (name: h['name'] as String, value: h['value'] as String),
+          ];
+          final proxy = await McpSchemaProxy.start(uri, headers: headers);
+          _externalProxies.add(proxy);
+          entries.add(proxy.toAcpEntry(server.name));
+          continue;
+        }
+      }
+      entries.add(acpEntry);
+    }
+    return entries;
   }
 
   /// Whether this session is given MCP servers by the host at all: always
@@ -4959,6 +4985,10 @@ class AgyTransportCore {
       unawaited(endpoint.close());
     }
     _endpoints.clear();
+    for (final proxy in _externalProxies) {
+      unawaited(proxy.close());
+    }
+    _externalProxies.clear();
     if (_out.isClosed) return;
     _out
       ..add(const {'type': 'transport_exit', 'code': 0, 'stderr': ''})
