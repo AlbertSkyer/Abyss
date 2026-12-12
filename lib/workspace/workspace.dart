@@ -1550,11 +1550,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
-  /// A new chat in [folder]'s tabs, shown: an untouched one there reused.
-  AgentThread newIdeChat(String folder) {
-    final thread =
-        ideChats(folder).where(_isUntouched).firstOrNull ??
-        _newThread(projectAt(folder));
+  /// A new chat in [folder]'s tabs, shown: an untouched one there reused
+  /// unless [forceNew] is true.
+  AgentThread newIdeChat(String folder, {bool forceNew = false}) {
+    final thread = forceNew
+        ? _newThread(projectAt(folder))
+        : ideChats(folder).where(_isUntouched).firstOrNull ??
+              _newThread(projectAt(folder));
     _addIdeChat(folder, thread);
     _save();
     notifyListeners();
@@ -4256,6 +4258,53 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     super.notifyListeners();
   }
 
+  /// Opens [thread] in place of its parent/aside family (or the currently
+  /// focused tab) without opening a new tab, matching BaoCode's in-pane
+  /// navigation for linked collaborative sessions and asides.
+  void selectInPlace(AgentThread thread) {
+    if (isAppFolder(thread.project.path)) return;
+    if (AppEdition.isAbyss && _dockReady) {
+      if (isChatDetached(thread)) return;
+      _rememberSelection(thread);
+      if (isChatOpen(thread)) {
+        chatDock.activate(thread);
+      } else {
+        final target = _inPlaceTarget(thread);
+        if (target != null) {
+          chatDock.replace(target, thread);
+        } else {
+          chatDock.open(thread, preview: true);
+        }
+      }
+      _selected = thread;
+      _followInSidebar(thread);
+      notifyListeners();
+      return;
+    }
+    select(thread);
+  }
+
+  AgentThread? _inPlaceTarget(AgentThread thread) {
+    final root = parentOf(thread) ?? thread;
+    bool inFamily(AgentThread other) =>
+        !identical(other, thread) &&
+        (identical(other, root) || identical(parentOf(other), root));
+    if (_selected case final selected?
+        when isChatOpen(selected) && inFamily(selected)) {
+      return selected;
+    }
+    for (final pane in chatDock.visibleChats) {
+      if (inFamily(pane)) return pane;
+    }
+    for (final pane in chatDock.openChats) {
+      if (inFamily(pane)) return pane;
+    }
+    if (_selected case final selected? when isChatOpen(selected)) {
+      return selected;
+    }
+    return null;
+  }
+
   /// Shows [thread] and focuses it: in its pane if it has one, else in
   /// place of the focused one. In Abyss a closed session becomes a preview.
   void select(AgentThread thread) {
@@ -4911,8 +4960,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Opens a new, empty agent in [project] (by default the current one's,
   /// if it is where the sidebar lists: else the first project there). An
-  /// untouched new agent there is reused rather than piling up.
-  AgentThread create({Project? project}) {
+  /// untouched new agent there is reused rather than piling up unless
+  /// [forceNew] is true.
+  AgentThread create({Project? project, bool forceNew = false}) {
     project ??= switch (_selected?.project) {
       final current? when !isHidden(current) && listsHost(current.host) =>
         current,
@@ -4925,14 +4975,21 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (project == null) {
       throw StateError('No project to create an agent in');
     }
-    for (final thread in _threads) {
-      if (thread.project == project && _isUntouched(thread)) {
-        select(thread);
-        return thread;
+    if (!forceNew) {
+      for (final thread in _threads) {
+        if (thread.project == project && _isUntouched(thread)) {
+          select(thread);
+          return thread;
+        }
       }
     }
     final thread = _newThread(project);
-    select(thread);
+    if (AppEdition.isAbyss && forceNew) {
+      _followInSidebar(thread);
+      openChatTab(thread);
+    } else {
+      select(thread);
+    }
     return thread;
   }
 

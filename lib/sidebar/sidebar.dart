@@ -692,6 +692,7 @@ class _SidebarState extends State<Sidebar>
       _workspace.listsHost(thread.project.host) &&
       (!thread.untouched ||
           identical(thread, _current) ||
+          _workspace.isChatOpen(thread) ||
           _workspace.grid.contains(thread));
 
   AgentThread? get _current => widget.current ?? _workspace.current;
@@ -1044,7 +1045,7 @@ class _SidebarState extends State<Sidebar>
     if (widget.onNewAgent case final open?) {
       open(project);
     } else {
-      _workspace.create(project: project);
+      _workspace.create(project: project, forceNew: AppEdition.isAbyss);
     }
     widget.onOpened?.call();
   }

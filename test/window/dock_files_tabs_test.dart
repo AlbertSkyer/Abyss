@@ -1,6 +1,10 @@
 import 'dart:convert';
 
+import 'package:baocode/chat/aside_layers.dart';
+import 'package:baocode/chat/chat_screen.dart';
+import 'package:baocode/chat/session_links.dart';
 import 'package:baocode/chat/side_panel/file_edit.dart';
+import 'package:baocode/chat/side_panel/file_open.dart';
 import 'package:baocode/chat/side_panel/file_preview.dart';
 import 'package:baocode/chat/side_panel/side_panel_view.dart';
 import 'package:baocode/ide/ide_explorer.dart';
@@ -314,6 +318,157 @@ void main() {
       await tester.pumpWidget(
         const ViewCollection(views: []),
         wrapWithView: false,
+      );
+    },
+    skip: !AppEdition.isAbyss,
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
+    'file links reuse an unlocked files panel and open a new one only when all are locked',
+    (tester) async {
+      tester.view.physicalSize = const Size(1640, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final workspace = Workspace(
+        kernels: [kernel],
+        preferences: MemoryPreferenceStore(),
+      );
+      await workspace.load();
+      final a = workspace.threads.firstWhere((thread) => thread.id == 'a');
+      workspace.openChatTab(a);
+      final dock = workspace.chatDock.controller;
+      dock.open(dockFilesPanelId);
+      workspace.chatDock.movePanel(
+        dockFilesPanelId,
+        target: workspace.chatDock.panelId(a),
+        side: DockSide.right,
+      );
+      await tester.pumpWidget(BaoCodeApp(workspace: workspace));
+      await tester.pump();
+
+      List<String> openFiles() =>
+          dock.openPanelIds.where(isFilesPanelId).toList();
+      Finder lock(String id) => find.byKey(
+        ValueKey(
+          id == dockFilesPanelId ? 'file-panel-lock' : 'file-panel-lock:$id',
+        ),
+      );
+      AgentSidePanelView filesView(String id) => tester.widget(
+        find.descendant(
+          of: find.ancestor(of: lock(id), matching: find.byType(Column)).first,
+          matching: find.byType(AgentSidePanelView),
+        ),
+      );
+      void openLink(String path) {
+        final chat = tester.widget<ChatScreen>(find.byType(ChatScreen).first);
+        chat.fileLinks!.open(FileOpenRequest(path));
+      }
+
+      // Unlocked files panel is reused instead of spawning a new panel.
+      expect(openFiles(), [dockFilesPanelId]);
+      openLink('/dock/first.dart');
+      await tester.pump();
+      expect(openFiles(), [dockFilesPanelId]);
+      expect(
+        filesView(dockFilesPanelId).panel
+            .tabsOf(filesView(dockFilesPanelId).tabsKey!)
+            .active
+            ?.path,
+        '/dock/first.dart',
+      );
+
+      // Lock the only open files panel: clicking a link now opens a new panel.
+      await tester.tap(lock(dockFilesPanelId));
+      await tester.pump();
+      openLink('/dock/second.dart');
+      await tester.pump();
+      final afterLock = openFiles();
+      expect(afterLock.length, 2);
+      final secondId = afterLock.firstWhere((id) => id != dockFilesPanelId);
+      expect(
+        filesView(secondId).panel
+            .tabsOf(filesView(secondId).tabsKey!)
+            .active
+            ?.path,
+        '/dock/second.dart',
+      );
+
+      // The newly opened files panel is unlocked, so another link reuses it.
+      openLink('/dock/third.dart');
+      await tester.pump();
+      expect(openFiles(), afterLock);
+      expect(
+        filesView(secondId).panel
+            .tabsOf(filesView(secondId).tabsKey!)
+            .active
+            ?.path,
+        '/dock/third.dart',
+      );
+    },
+    skip: !AppEdition.isAbyss,
+    semanticsEnabled: false,
+  );
+
+  testWidgets(
+    'linked collaborative session opens in place from chat and does not blank parent when opened as a tab from sidebar',
+    (tester) async {
+      tester.view.physicalSize = const Size(1640, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      final workspace = Workspace(
+        kernels: [kernel],
+        preferences: MemoryPreferenceStore(),
+      );
+      await workspace.load();
+      final parent = workspace.threads.firstWhere((thread) => thread.id == 'a');
+      final child = workspace.threads.firstWhere((thread) => thread.id == 'b');
+      workspace.attachChild(child, parent);
+      workspace.openChatTab(parent);
+
+      await tester.pumpWidget(BaoCodeApp(workspace: workspace));
+      await tester.pump();
+
+      // 1. Clicking collaborative session from inside main session opens in place.
+      final countBefore = workspace.openChats.length;
+      final chatElement = tester.element(find.byType(ChatScreen).first);
+      SessionLinks.of(chatElement)!.open(child.id!);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(workspace.openChats.length, countBefore);
+      expect(workspace.openChats, contains(child));
+      expect(workspace.openChats, isNot(contains(parent)));
+      expect(find.byType(AsideLayers), findsOneWidget);
+
+      // Back to parent restores parent in place.
+      final childScreen = tester.widget<ChatScreen>(
+        find.byWidgetPredicate(
+          (w) => w is ChatScreen && identical(w.session, child.session),
+        ),
+      );
+      childScreen.back!.onBack();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 300));
+      expect(workspace.openChats.length, countBefore);
+      expect(workspace.openChats, contains(parent));
+      expect(workspace.openChats, isNot(contains(child)));
+
+      // 2. Opening collaborative session from sidebar opens a new tab alongside
+      // parent without blanking the parent tab when switching back.
+      workspace.select(child);
+      await tester.pump();
+      expect(workspace.openChats, containsAll([parent, child]));
+
+      // Switch back to parent tab and confirm parent's ChatScreen is mounted
+      // and visible with no duplicate GlobalKey error.
+      workspace.select(parent);
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(
+        find.byWidgetPredicate(
+          (w) => w is ChatScreen && identical(w.session, parent.session),
+        ),
+        findsOneWidget,
       );
     },
     skip: !AppEdition.isAbyss,

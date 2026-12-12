@@ -114,6 +114,50 @@ class ChatDock<T extends Object> {
     return result;
   }
 
+  /// Replaces [oldThread]'s tab in place with [newThread], keeping its group,
+  /// position, and preview state without opening an extra tab.
+  bool replace(T oldThread, T newThread) {
+    var result = false;
+    _commit(() {
+      result = _replace(oldThread, newThread);
+    });
+    return result;
+  }
+
+  bool _replace(T oldThread, T newThread) {
+    if (_detached.containsKey(newThread)) return false;
+    if (identical(oldThread, newThread)) return _activate(newThread);
+    if (groupOf(newThread) != null) return _activate(newThread);
+    final oldPanel = _panels[oldThread];
+    final placement = oldPanel == null
+        ? null
+        : controller.panelPlacement(oldPanel);
+    if (oldPanel == null || placement == null) {
+      return _open(newThread);
+    }
+    final wasPreview = _previews.contains(oldPanel);
+    final newPanel = _register(newThread);
+    final inserted = controller.insertPanel(
+      newPanel,
+      groupId: placement.groupId,
+      index: placement.index,
+    );
+    if (!inserted) {
+      _forget(newPanel);
+      return false;
+    }
+    controller.close(oldPanel);
+    _forget(oldPanel);
+    if (wasPreview && !_hasThreadDraft(newThread)) {
+      _previews.add(newPanel);
+    } else {
+      _previews.remove(newPanel);
+    }
+    controller.reveal(newPanel);
+    _select(newPanel);
+    return true;
+  }
+
   bool _open(T thread, {bool preview = false, T? target, DockSide? side}) {
     // A detached chat is shown in its own window: never a second view here.
     if (_detached.containsKey(thread)) return false;

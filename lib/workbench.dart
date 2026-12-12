@@ -396,10 +396,11 @@ class _WorkbenchState extends State<Workbench>
     onOpen: _openLinkedAgent,
   );
 
-  /// A conversation named in another's steps or cards, opened as the
-  /// sidebar would: in this window.
-  void _openLinkedAgent(AgentThread thread) =>
-      _agentWindow ? _showInWindow(thread) : _openAgent(thread);
+  /// A conversation named in another's steps or cards, opened in place like
+  /// BaoCode rather than adding a new tab.
+  void _openLinkedAgent(AgentThread thread) => _agentWindow
+      ? _showInWindow(thread)
+      : _openAgent(thread, inPlace: true);
 
   /// The IDE's workspaces by folder, each kept once shown; [_noFolder]'s is
   /// its empty window.
@@ -1656,12 +1657,18 @@ class _WorkbenchState extends State<Workbench>
 
   /// Opens [thread] (in the focused pane, unless it is shown in one) and
   /// focuses its input.
-  void _openAgent(AgentThread thread) {
+  void _openAgent(AgentThread thread, {bool inPlace = false}) {
     if (_focusFloatingConversation(thread)) return;
     if (_returnedToolOwners.isNotEmpty) setState(_returnedToolOwners.clear);
     _closeDrawer();
     _closeCustomize();
-    if (!identical(thread, _workspace.current)) _workspace.select(thread);
+    if (!identical(thread, _workspace.current)) {
+      if (inPlace) {
+        _workspace.selectInPlace(thread);
+      } else {
+        _workspace.select(thread);
+      }
+    }
     _focusChat(thread);
   }
 
@@ -1733,7 +1740,7 @@ class _WorkbenchState extends State<Workbench>
   void _newAgent() {
     _closeDrawer();
     _closeCustomize();
-    _focusChat(_workspace.create());
+    _focusChat(_workspace.create(forceNew: AppEdition.isAbyss));
   }
 
   /// The search palette, on its agents.
@@ -2953,7 +2960,8 @@ class _WorkbenchState extends State<Workbench>
 
   // --- The IDE's chat ----------------------------------------------------------
 
-  void _newIdeChat(String folder) => _focusChat(_workspace.newIdeChat(folder));
+  void _newIdeChat(String folder) =>
+      _focusChat(_workspace.newIdeChat(folder, forceNew: AppEdition.isAbyss));
 
   /// [code] after what is typed in [folder]'s chat (a new one, if it has
   /// none), the keyboard there: the IDE's Add Selection to Chat. Without a
@@ -6529,10 +6537,26 @@ class _WorkbenchState extends State<Workbench>
       return;
     }
     if (kind == 'files' && AppEdition.isAbyss && main._main) {
-      final beside = main._dock.openPanelIds.any(isFilesPanelId)
-          ? main._dock.openPanelIds.where(isFilesPanelId).last
-          : null;
-      final panelId = main._newFilesPanel(beside: beside);
+      final openFiles = main._dock.openPanelIds.where(isFilesPanelId).toList();
+      final unlocked = openFiles
+          .where((id) => main._fixedFilesOwner(id) == null)
+          .toList();
+      final String panelId;
+      if (unlocked.isNotEmpty) {
+        final focused = main._dock.focusedGroup?.active;
+        panelId = focused != null && unlocked.contains(focused)
+            ? focused
+            : unlocked.first;
+        main._dock.open(panelId);
+      } else if (openFiles.isEmpty &&
+          floating == null &&
+          main._fixedFilesOwner(dockFilesPanelId) == null) {
+        panelId = dockFilesPanelId;
+        main._dock.open(panelId);
+      } else {
+        final beside = openFiles.isNotEmpty ? openFiles.last : null;
+        panelId = main._newFilesPanel(beside: beside);
+      }
       final filesPanel = main._filesPanel(panelId);
       filesPanel.open(
         main._filesTabsKey(panelId, thread),
@@ -7488,8 +7512,10 @@ class _WorkbenchState extends State<Workbench>
   void _showAside(AgentThread thread, {required bool embedded}) {
     if (embedded) {
       _openIdeChat(thread.project.path, thread);
+    } else if (_agentWindow) {
+      _showInWindow(thread);
     } else {
-      _workspace.select(thread);
+      _workspace.selectInPlace(thread);
     }
   }
 
@@ -7535,7 +7561,11 @@ class _WorkbenchState extends State<Workbench>
     Widget chat,
     Widget Function(AgentThread other) chatOf,
   ) {
+    bool free(AgentThread other) => AppEdition.isAbyss
+        ? !_workspace.isChatOpen(other)
+        : !_workspace.grid.contains(other);
     final parent = _workspace.parentOf(thread);
+    if (parent != null && !free(parent)) return chat;
     final root = parent ?? thread;
     final before = _asideShown[root];
     _asideShown[root] = thread;
@@ -7543,9 +7573,7 @@ class _WorkbenchState extends State<Workbench>
         before != null &&
         !identical(before, thread) &&
         _workspace.threads.contains(before);
-    bool free(AgentThread other) => !_workspace.grid.contains(other);
     if (parent != null) {
-      if (!free(parent)) return chat;
       return AsideLayers(
         key: ObjectKey(thread),
         under: chatOf(parent),

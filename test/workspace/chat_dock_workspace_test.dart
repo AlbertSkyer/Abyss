@@ -320,5 +320,74 @@ void main() {
       expect(restored.isChatDetached(again), isFalse);
       restored.dispose();
     });
+
+    test(
+      'create(forceNew: true) opens multiple empty new session tabs',
+      () async {
+        final workspace = Workspace(
+          kernels: [kernel],
+          preferences: MemoryPreferenceStore(),
+        );
+        await workspace.load();
+        final project = workspace.threads.first.project;
+        final first = workspace.create(project: project, forceNew: true);
+        final second = workspace.create(project: project, forceNew: true);
+        final third = workspace.create(project: project, forceNew: true);
+
+        expect(first, isNot(same(second)));
+        expect(second, isNot(same(third)));
+        expect(first.untouched, isTrue);
+        expect(second.untouched, isTrue);
+        expect(third.untouched, isTrue);
+        expect(workspace.openChats, containsAll([first, second, third]));
+        expect(workspace.current, same(third));
+
+        final ideFirst = workspace.newIdeChat(project.path, forceNew: true);
+        final ideSecond = workspace.newIdeChat(project.path, forceNew: true);
+        expect(ideFirst, isNot(same(ideSecond)));
+        expect(workspace.ideChats(project.path), containsAll([ideFirst, ideSecond]));
+        workspace.dispose();
+      },
+    );
+
+    test(
+      'selectInPlace replaces parent tab without opening a new tab while select opens a new tab',
+      () async {
+        final workspace = Workspace(
+          kernels: [kernel],
+          preferences: MemoryPreferenceStore(),
+        );
+        await workspace.load();
+        final parent = workspace.threads.firstWhere((t) => t.id == 'a');
+        final child = workspace.threads.firstWhere((t) => t.id == 'b');
+        workspace.attachChild(child, parent);
+
+        workspace.openChatTab(parent);
+        final countWithParent = workspace.openChats.length;
+        expect(workspace.openChats, contains(parent));
+        expect(workspace.openChats, isNot(contains(child)));
+
+        // From main session: replace in place, no new tab.
+        workspace.selectInPlace(child);
+        expect(workspace.openChats.length, countWithParent);
+        expect(workspace.openChats, contains(child));
+        expect(workspace.openChats, isNot(contains(parent)));
+        expect(workspace.current, same(child));
+
+        // Back to parent: replace in place again.
+        workspace.selectInPlace(parent);
+        expect(workspace.openChats.length, countWithParent);
+        expect(workspace.openChats, contains(parent));
+        expect(workspace.openChats, isNot(contains(child)));
+        expect(workspace.current, same(parent));
+
+        // From sidebar: select opens a new tab alongside parent (replacing any
+        // preview tab, never the pinned parent).
+        workspace.select(child);
+        expect(workspace.openChats, containsAll([parent, child]));
+        expect(workspace.current, same(child));
+        workspace.dispose();
+      },
+    );
   });
 }
