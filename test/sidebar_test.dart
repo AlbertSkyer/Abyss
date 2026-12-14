@@ -16,6 +16,7 @@ import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/mock_claude_code_transport.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/kernel/mock/mock_kernels.dart';
+import 'package:baocode/ide/ide_command_center.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_commands.dart' show ideUsesMacKeys;
 import 'package:baocode/ide/ide_list.dart';
@@ -650,7 +651,12 @@ void main() {
       expect(inSidebar(find.text(label)), findsOneWidget);
     }
 
-    await tester.tap(inSidebar(find.text('Search')));
+    await tester.tap(
+      find.descendant(
+        of: find.byType(IdeCommandCenter),
+        matching: find.text('Search'),
+      ),
+    );
     await tester.pumpAndSettle();
     final palette = find.byType(SearchPalette);
     Finder inPalette(Finder finder) =>
@@ -887,11 +893,13 @@ void main() {
 
     // Not listed under a project of its own, but among the archived ones,
     // under a heading of its folder, as any there.
-    expect(inSidebar(find.text(r'C:\here · archived')), findsOneWidget);
-    expect(inSidebar(find.text(r'C:\monad · archived')), findsOneWidget);
+    final here = keptThread(workspace, 'here0').project.name;
+    final monad = keptThread(workspace, 'monad0').project.name;
+    expect(inSidebar(find.text('$here · archived')), findsOneWidget);
+    expect(inSidebar(find.text('$monad · archived')), findsOneWidget);
     expect(inSidebar(find.text('Chat here0')), findsOneWidget);
     expect(inSidebar(find.text('Chat monad0')), findsOneWidget);
-    expect(inSidebar(find.text(r'C:\monad')), findsNothing);
+    expect(inSidebar(find.text(monad)), findsNothing);
   });
 
   testWidgets('shown, the archived agents are scrolled to', (tester) async {
@@ -1217,7 +1225,7 @@ void main() {
   testWidgets('its icon buttons have the workbench hover, with the key that '
       'does the same', (tester) async {
     await pumpApp(tester);
-    final button = inSidebar(find.bySemanticsLabel('Hide sidebar'));
+    final button = find.bySemanticsLabel('Hide sidebar');
     expect(button, findsOneWidget);
     final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
     addTearDown(mouse.removePointer);

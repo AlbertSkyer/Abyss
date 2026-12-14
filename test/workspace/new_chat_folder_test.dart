@@ -13,6 +13,7 @@ import 'package:baocode/kernel/mock/mock_kernels.dart';
 import 'package:baocode/main.dart';
 import 'package:baocode/remote/open_remote.dart';
 import 'package:baocode/remote/remote_browser_view.dart';
+import 'package:baocode/remote/remote_files.dart' show defaultWslHosts;
 import 'package:baocode/remote/remote_host_dialog.dart';
 import 'package:baocode/remote/ssh_host.dart';
 import 'package:baocode/workspace/new_chat_folder_bar.dart';
@@ -295,6 +296,9 @@ void main() {
     expect(find.text('Open Remote Project...'), findsOneWidget);
 
     // Picking it walks to a host; nothing is connected to yet.
+    final wsl = defaultWslHosts;
+    defaultWslHosts = () async => [];
+    addTearDown(() => defaultWslHosts = wsl);
     final configHosts = OpenRemoteFlow.defaultConfigHosts;
     OpenRemoteFlow.defaultConfigHosts = () async => ['dev', 'prod'];
     addTearDown(() => OpenRemoteFlow.defaultConfigHosts = configHosts);
@@ -336,6 +340,7 @@ void main() {
     expect(find.byType(RemoteBrowserDialog), findsOneWidget);
     expect(picked, isFalse);
     await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+    await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
     expect(find.byType(RemoteBrowserDialog), findsNothing);
   }, variant: _mac);

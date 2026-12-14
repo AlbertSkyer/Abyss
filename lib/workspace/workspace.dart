@@ -2251,7 +2251,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   void removeSshHost(String host) {
     _sshHosts.remove(host);
     _sshServers.remove(host);
-    final now = DateTime.now();
+    // addSshHost identifies this batch by timestamp. A coarse clock can
+    // otherwise group a project hidden individually with the host removal.
+    var now = DateTime.now();
+    for (final entry in _hiddenProjects.entries) {
+      if (!entry.value.isBefore(now) &&
+          RemoteLocation.hostOf(entry.key) == host) {
+        now = entry.value.add(const Duration(microseconds: 1));
+      }
+    }
     for (final project in _projects) {
       // Those off already stay as they were (see [addSshHost]).
       if (project.host == host) {
@@ -4753,6 +4761,19 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   final List<AgentThread> _agentsForward = [];
   static const _agentsKept = 50;
 
+  bool _navigable(AgentThread thread) =>
+      !identical(thread, _selected) &&
+      !thread.archived &&
+      !isChatDetached(thread) &&
+      _threads.contains(thread) &&
+      _projects.contains(thread.project);
+
+  /// Whether [navigate] with `back: true` has an agent to go back to.
+  bool get canNavigateBack => _agentsBack.any(_navigable);
+
+  /// Whether [navigate] with `back: false` has an agent to go forward to.
+  bool get canNavigateForward => _agentsForward.any(_navigable);
+
   /// Selects the agent before, or (not [back]) the one gone back from; not
   /// those archived or deleted since. Whether there was one.
   bool navigate({required bool back}) {
@@ -4760,11 +4781,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final to = back ? _agentsForward : _agentsBack;
     while (from.isNotEmpty) {
       final thread = from.removeLast();
-      if (identical(thread, _selected) ||
-          thread.archived ||
-          !_threads.contains(thread) ||
-          !_projects.contains(thread.project) ||
-          isChatDetached(thread)) {
+      if (!_navigable(thread)) {
         continue;
       }
       if (_selected case final here?) to.add(here);
@@ -5013,10 +5030,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         }
       }
     }
-    final thread = _newThread(
-      project,
-      desktopInteractive: desktopInteractive,
-    );
+    final thread = _newThread(project, desktopInteractive: desktopInteractive);
     notifyListeners();
     return thread;
   }
