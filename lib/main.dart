@@ -27,6 +27,7 @@ import 'browser/browser_bridge.dart';
 import 'browser/browser_tools.dart' show BrowserHistory;
 import 'chat/composer/composer_files.dart' show ComposerFile, pastedAsPicture;
 import 'chat/chat_width.dart';
+import 'chat/chat_word_wrap.dart';
 import 'chat/reply_scroll.dart';
 import 'chat/edit_detail.dart';
 import 'chat/message_times.dart';
@@ -35,6 +36,7 @@ import 'chat/widgets/chat_minimap.dart';
 import 'chat/widgets/pixel_loader.dart';
 import 'chat/resume_after_reset.dart';
 import 'chat/rewind_files_setting.dart';
+import 'chat/widgets/reply_image.dart' show ReplyImageBranding;
 import 'chat/widgets/turn_footer.dart' show LiveTurnStatsSetting;
 import 'customize/customization_store.dart';
 import 'dispatch/dispatch_controller.dart';
@@ -496,6 +498,7 @@ Future<void> main(List<String> arguments) async {
               locale.setting ??
               switch (WidgetsBinding.instance.platformDispatcher.locale) {
                 Locale(languageCode: 'zh') => AppLocale.simplifiedChinese,
+                Locale(languageCode: 'vi') => AppLocale.vietnamese,
                 _ => AppLocale.english,
               },
         );
@@ -747,6 +750,13 @@ void followSettingsFiles(SettingsFiles files) {
     files.settings,
     () => files.settings[MessageTimes.settingKey],
   );
+  // Settings → Appearance: whether copied reply images show the BaoCode mark.
+  ReplyImageBranding.follow(
+    files.settings,
+    () => files.settings[ReplyImageBranding.settingKey],
+  );
+  // Whether overflowing code blocks and tables in chat messages wrap.
+  ChatWordWrap.follow(files.settings);
   // Settings → Browser: whether the agents may use the user's browsers,
   // and which one they use.
   BrowserBridge.instance

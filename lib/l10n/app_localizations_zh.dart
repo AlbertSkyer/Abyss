@@ -2821,6 +2821,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get turnCopy => '复制回复';
 
   @override
+  String get turnCopyAsImage => '复制为图片';
+
+  @override
   String get turnFork => '从这里 Fork';
 
   @override
@@ -3206,6 +3209,9 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get usageReservedForCompaction => '为压缩预留';
+
+  @override
+  String get usageCompactContext => '压缩上下文';
 
   @override
   String get usagePromptCache => '提示缓存';
@@ -4257,6 +4263,27 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get scmInitializeRepository => '初始化仓库';
+
+  @override
+  String get scmRefusedOwnership =>
+      '当前打开的文件夹里有 Git 仓库，但 Git 拒绝读取：它的 .git 文件夹属于其他用户。重装系统、更换账户或从备份还原后会出现这种情况。出于安全考虑，Git 拒绝读取这类仓库（CVE-2022-24765）。';
+
+  @override
+  String get scmMarkSafe => '标记为安全并打开';
+
+  @override
+  String get scmMarkSafeConfirmTitle => '将这个仓库标记为安全？';
+
+  @override
+  String get scmMarkSafeConfirmAction => '确认标记为安全';
+
+  @override
+  String scmMarkSafeConfirmDetail(String path) {
+    return 'Git 会把这个文件夹原样加入 safe.directory：\n\n$path\n\n之后 Git 会信任该仓库的配置和钩子。只标记你信任的文件夹。';
+  }
+
+  @override
+  String get scmGitUnavailable => '源代码管理需要 Git，但 Git 无法运行。';
 
   @override
   String get scmChanges => '更改';
@@ -8003,6 +8030,13 @@ class AppLocalizationsZh extends AppLocalizations {
       '在对话中的用户消息和助手回复旁显示发送时间，并在跨天对话中插入日期分隔线。悬停或点击时间可查看完整日期时间。';
 
   @override
+  String get appearanceSettingsReplyImageBranding => '复制图片品牌标识';
+
+  @override
+  String get appearanceSettingsReplyImageBrandingDescription =>
+      '将回复复制为图片时，在右下角显示 BaoCode 品牌标识。';
+
+  @override
   String chatDateYearMonthDay(int year, String month, int day) {
     return '$year年$month月$day日';
   }
@@ -10071,6 +10105,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashSortManual => '自定义（拖动排序）';
 
   @override
+  String get stashGroupingDefault => '默认';
+
+  @override
   String get stashSortUpdated => '最近编辑';
 
   @override
@@ -11530,11 +11567,6 @@ class AppLocalizationsZh extends AppLocalizations {
   String get stashNewsMarked => '标为未读';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news（与你无关）';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -11543,9 +11575,6 @@ class AppLocalizationsZh extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => '所有新动态';
 
   @override
   String get stashMarkSeen => '标为已读';
@@ -13806,6 +13835,11 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get ustatQuotaDetail => 'Claude Code 自带模型这段时间用掉了多少订阅额度，按每次调用后记下的额度计算。';
+
+  @override
+  String ustatNextResetAt(String value) {
+    return '下次重置：$value';
+  }
 
   @override
   String get ustatQuotaFiveHour => '5 小时额度';

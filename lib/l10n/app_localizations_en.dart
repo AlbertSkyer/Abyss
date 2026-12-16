@@ -2904,6 +2904,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get turnCopy => 'Copy reply';
 
   @override
+  String get turnCopyAsImage => 'Copy as Image';
+
+  @override
   String get turnFork => 'Fork from here';
 
   @override
@@ -3305,6 +3308,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get usageReservedForCompaction => 'Reserved for compaction';
+
+  @override
+  String get usageCompactContext => 'Compact context';
 
   @override
   String get usagePromptCache => 'Prompt cache';
@@ -4508,6 +4514,28 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get scmInitializeRepository => 'Initialize Repository';
+
+  @override
+  String get scmRefusedOwnership =>
+      'The folder currently open has a Git repository that Git refuses to read: its .git folder is owned by another user. This happens after reinstalling the system, switching accounts, or restoring from a backup. Git refuses such repositories for security (CVE-2022-24765).';
+
+  @override
+  String get scmMarkSafe => 'Mark Repository as Safe';
+
+  @override
+  String get scmMarkSafeConfirmTitle => 'Mark this repository as safe?';
+
+  @override
+  String get scmMarkSafeConfirmAction => 'Mark as Safe';
+
+  @override
+  String scmMarkSafeConfirmDetail(String path) {
+    return 'Git will add this exact folder to its safe.directory list:\n\n$path\n\nGit will then trust this repository\'s configuration and hooks. Only mark a folder you trust.';
+  }
+
+  @override
+  String get scmGitUnavailable =>
+      'Source Control needs Git, and Git could not be run.';
 
   @override
   String get scmChanges => 'Changes';
@@ -8467,6 +8495,13 @@ class AppLocalizationsEn extends AppLocalizations {
       'Show when each message and reply was sent, and date dividers across days. Hover or click a time for the full date and time.';
 
   @override
+  String get appearanceSettingsReplyImageBranding => 'Reply Image Branding';
+
+  @override
+  String get appearanceSettingsReplyImageBrandingDescription =>
+      'Show the BaoCode mark in the bottom-right corner when copying a reply as an image.';
+
+  @override
   String chatDateYearMonthDay(int year, String month, int day) {
     String _temp0 = intl.Intl.selectLogic(month, {
       '1': 'Jan $day, $year',
@@ -10627,6 +10662,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashSortManual => 'Custom (drag to order)';
 
   @override
+  String get stashGroupingDefault => 'Default';
+
+  @override
   String get stashSortUpdated => 'Last edited';
 
   @override
@@ -12171,11 +12209,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get stashNewsMarked => 'Marked as unread';
 
   @override
-  String stashNewsOther(String news) {
-    return '$news (not about you)';
-  }
-
-  @override
   String stashNewsSidebar(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -12185,9 +12218,6 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0';
   }
-
-  @override
-  String get stashFilterAllNews => 'Any updates';
 
   @override
   String get stashMarkSeen => 'Mark as Read';
@@ -14589,6 +14619,11 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get ustatQuotaDetail =>
       'How much of the plan\'s limits Claude Code\'s own models took in this time, from the limits as they stood after each call.';
+
+  @override
+  String ustatNextResetAt(String value) {
+    return 'Next reset: $value';
+  }
 
   @override
   String get ustatQuotaFiveHour => '5-hour limit';

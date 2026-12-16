@@ -3,6 +3,8 @@ import 'dart:math' as math;
 
 import 'package:bao_markdown/bao_markdown.dart';
 import 'package:flutter/foundation.dart' show defaultTargetPlatform, listEquals;
+import 'package:flutter/gestures.dart'
+    show PointerScrollEvent, PointerSignalEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -28,6 +30,8 @@ import '../l10n/l10n.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/material_file_icons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
@@ -1651,7 +1655,7 @@ class StashAttachments extends StatefulWidget {
     super.key,
     required this.controller,
     required this.store,
-    this.padding = const EdgeInsets.fromLTRB(20, 4, 20, 8),
+    this.padding = const EdgeInsets.fromLTRB(16, 16, 16, 14),
   });
 
   final MarkdownController controller;
@@ -1665,6 +1669,7 @@ class StashAttachments extends StatefulWidget {
 }
 
 class _StashAttachmentsState extends State<StashAttachments> {
+  final ScrollController _scroll = ScrollController();
   List<StashAttachment> _found = const [];
   int _version = -1;
 
@@ -1683,12 +1688,14 @@ class _StashAttachmentsState extends State<StashAttachments> {
       widget.controller.addListener(_changed);
       _version = -1;
       _found = _read();
+      if (_scroll.hasClients) _scroll.jumpTo(0);
     }
   }
 
   @override
   void dispose() {
     widget.controller.removeListener(_changed);
+    _scroll.dispose();
     super.dispose();
   }
 
@@ -1705,26 +1712,63 @@ class _StashAttachmentsState extends State<StashAttachments> {
     setState(() => _found = found);
   }
 
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || !_scroll.hasClients) return;
+    if (event.scrollDelta.dx != 0 || event.scrollDelta.dy == 0) return;
+    final position = _scroll.position;
+    if (position.maxScrollExtent <= 0) return;
+    final target = (_scroll.offset + event.scrollDelta.dy).clamp(
+      position.minScrollExtent,
+      position.maxScrollExtent,
+    );
+    if (target != _scroll.offset) _scroll.jumpTo(target);
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_found.isEmpty) return const SizedBox.shrink();
+    final theme = ScrollbarTheme.of(context);
+    final scrollbarPadding = EdgeInsets.only(
+      left: widget.padding.left,
+      right: widget.padding.right,
+      bottom: 2,
+    );
     return SizedBox(
       height: StashAttachments.tileSize + widget.padding.vertical,
-      child: ScrollEdgeFade(
-        axis: Axis.horizontal,
-        child: ListView.separated(
-          scrollDirection: Axis.horizontal,
-          padding: widget.padding,
-          itemCount: _found.length,
-          separatorBuilder: (_, _) => const SizedBox(width: 8),
-          itemBuilder: (context, index) => _AttachmentTile(
-            attachment: _found[index],
-            store: widget.store,
-            gallery: [
-              for (final found in _found)
-                if (found.picture && !isRemoteStashPicture(found.path))
-                  widget.store.absolute(found.path),
-            ],
+      child: Listener(
+        onPointerSignal: _handlePointerSignal,
+        child: RawScrollbar(
+          key: const ValueKey('stash-attachments-scrollbar'),
+          controller: _scroll,
+          thumbVisibility: true,
+          interactive: true,
+          padding: scrollbarPadding,
+          thickness: 5,
+          radius: theme.radius ?? const Radius.circular(3),
+          thumbColor: theme.thumbColor?.resolve(const {}),
+          minThumbLength: theme.minThumbLength ?? 24,
+          child: ScrollConfiguration(
+            behavior: ScrollConfiguration.of(context)
+                .copyWith(scrollbars: false),
+            child: ScrollEdgeFade(
+              axis: Axis.horizontal,
+              child: ListView.separated(
+                controller: _scroll,
+                scrollDirection: Axis.horizontal,
+                padding: widget.padding,
+                itemCount: _found.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 8),
+                itemBuilder: (context, index) => _AttachmentTile(
+                  attachment: _found[index],
+                  store: widget.store,
+                  gallery: [
+                    for (final found in _found)
+                      if (found.picture && !isRemoteStashPicture(found.path))
+                        widget.store.absolute(found.path),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       ),
@@ -2061,10 +2105,13 @@ class _DialogButton extends StatelessWidget {
   Widget build(BuildContext context) => HoverBuilder(
     cursor: SystemMouseCursors.click,
     builder: (context, hovered) => GestureDetector(
+      behavior: HitTestBehavior.opaque,
       onTap: onTap,
-      child: Container(
+      child: OpticalControlSurface(
+        tier: primary ? OpticalControlTier.primary : OpticalControlTier.glass,
+        hovered: hovered,
         padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 5),
-        decoration: BoxDecoration(
+        fallbackDecoration: BoxDecoration(
           color: primary
               ? (hovered
                     ? themeColors['button.hoverBackground']
@@ -2078,7 +2125,11 @@ class _DialogButton extends StatelessWidget {
         child: Text(
           label,
           style: TextStyle(
-            color: primary ? themeColors['button.foreground'] : AppColors.text,
+            color: primary
+                ? themeColors['button.foreground']
+                : ThemeSurfaceStyle.current != null && hovered
+                ? AppColors.textPrimary
+                : AppColors.text,
             fontSize: 12.5,
           ),
         ),

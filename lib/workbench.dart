@@ -136,6 +136,7 @@ import 'theme/code_font.dart';
 import 'theme/codicons.dart';
 import 'icons/project_icon_view.dart';
 import 'theme/app_theme.dart';
+import 'theme/theme_optical_widgets.dart';
 import 'theme/workbench_theme.dart' show WorkbenchThemeService, themeColors;
 import 'tips/feature_tip.dart';
 import 'tips/feature_tips_controller.dart';
@@ -3098,6 +3099,20 @@ class _WorkbenchState extends State<Workbench>
   void _newIdeChat(String folder) =>
       _focusChat(_workspace.newIdeChat(folder, forceNew: AppEdition.isAbyss));
 
+  /// [files] in [folder]'s chat (a new one, if it has none), the keyboard
+  /// there: the IDE's Add to Chat. Without a folder, the chat of the file's
+  /// in front, if one shows.
+  void _addFilesToIdeChat(String folder, List<ComposerFile> files) {
+    if (files.isEmpty) return;
+    final chatFolder = folder == _noFolder ? _looseChatFolder.value : folder;
+    if (chatFolder == null) return;
+    if (_ideHistory.value == chatFolder) _ideHistory.value = null;
+    final thread =
+        _workspace.ideChat(chatFolder) ?? _workspace.newIdeChat(chatFolder);
+    thread.session.draft.insertFiles(files);
+    _focusChat(thread);
+  }
+
   /// [code] after what is typed in [folder]'s chat (a new one, if it has
   /// none), the keyboard there: the IDE's Add Selection to Chat. Without a
   /// folder, the chat of the file's in front, if one shows.
@@ -3414,15 +3429,22 @@ class _WorkbenchState extends State<Workbench>
               // The header too: it opens the current session's project.
               ListenableBuilder(
                 listenable: _workspace,
-                builder: (context, _) => Column(
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: [
-                    // Windows draws its own header over both columns (see
-                    // window_header/); elsewhere the system's is above them.
-                    if (WindowControls.drawsHeader) _buildHeader(),
-                    Expanded(child: _buildContent(narrow)),
-                  ],
-                ),
+                builder: (context, _) {
+                  final column = Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      // Windows draws its own header over both columns (see
+                      // window_header/); elsewhere the system's is above them.
+                      if (WindowControls.drawsHeader) _buildHeader(),
+                      Expanded(child: _buildContent(narrow)),
+                    ],
+                  );
+                  if (!WindowControls.drawsHeader || _showsIde) return column;
+                  return ColoredBox(
+                    color: AppColors.sidebarSurface,
+                    child: OpticalAmbientBackdrop(child: column),
+                  );
+                },
               ),
               ChatDragLayer(drag: _drag),
               if (widget.settings?.link?.screenHost case final screenHost?)
@@ -3614,13 +3636,9 @@ class _WorkbenchState extends State<Workbench>
                 // On the IDE's card for it, its tabs on the window's color.
                 ? _buildIdeChat(path)
                 : const SizedBox.shrink(),
-            onAddToChat: _workspace.ideChat(path) == null
+            onAddToChat: path == _noFolder
                 ? null
-                : (files) => _workspace
-                      .ideChat(path)
-                      ?.session
-                      .draft
-                      .insertFiles(files),
+                : (files) => _addFilesToIdeChat(path, files),
             onAddCodeToChat: (code) => _addCodeToIdeChat(path, code),
             onAskInChat: _workspace.ideChat(path) == null
                 ? null
@@ -3715,22 +3733,24 @@ class _WorkbenchState extends State<Workbench>
         ],
       ),
     );
-    // One backdrop for the sidebar and the cards' gaps: two, meeting at a
-    // fractional x (a dragged width), would each half cover the pixel
-    // there, and the material would show through the seam.
+    // One backdrop for the header, sidebar and the cards' gaps: two, meeting
+    // at a fractional x (a dragged width) or under the title bar, would show a
+    // seam between them.
+    final bodyStack = Stack(
+      fit: StackFit.expand,
+      children: [row, if (_dragging) _resizeCursorLayer],
+    );
+    if (WindowControls.drawsHeader) return bodyStack;
     return ColoredBox(
       color: AppColors.sidebarSurface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (!WindowControls.drawsHeader) _buildMacChatTitleBar(),
-          Expanded(
-            child: Stack(
-              fit: StackFit.expand,
-              children: [row, if (_dragging) _resizeCursorLayer],
-            ),
-          ),
-        ],
+      child: OpticalAmbientBackdrop(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildMacChatTitleBar(),
+            Expanded(child: bodyStack),
+          ],
+        ),
       ),
     );
   }
@@ -3842,14 +3862,17 @@ class _WorkbenchState extends State<Workbench>
         if (_dragging) _resizeCursorLayer,
       ],
     );
+    if (WindowControls.drawsHeader) return stack;
     return ColoredBox(
       color: AppColors.sidebarSurface,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          if (!WindowControls.drawsHeader) _buildMacChatTitleBar(),
-          Expanded(child: stack),
-        ],
+      child: OpticalAmbientBackdrop(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            _buildMacChatTitleBar(),
+            Expanded(child: stack),
+          ],
+        ),
       ),
     );
   }

@@ -3,6 +3,7 @@
 // across full-page workspace views (Plugins / Customize, Stash, and their
 // detail views).
 
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -10,6 +11,8 @@ import 'package:flutter/material.dart';
 import '../chat/chat_width.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
+import '../theme/theme_optical_widgets.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart' show themeColors;
 
 /// Shared spacing and sizing constants for full-page workspace views
@@ -74,7 +77,7 @@ class WorkspaceWidthBuilder extends StatelessWidget {
 }
 
 /// Unified pill-shaped search input used by both Plugins and Stash pages.
-class WorkspaceSearchField extends StatelessWidget {
+class WorkspaceSearchField extends StatefulWidget {
   const WorkspaceSearchField({
     super.key,
     required this.controller,
@@ -89,22 +92,41 @@ class WorkspaceSearchField extends StatelessWidget {
   final VoidCallback? onSubmit;
 
   @override
+  State<WorkspaceSearchField> createState() => _WorkspaceSearchFieldState();
+}
+
+class _WorkspaceSearchFieldState extends State<WorkspaceSearchField> {
+  FocusNode? _ownedFocus;
+
+  FocusNode get _focus => widget.focusNode ?? (_ownedFocus ??= FocusNode());
+
+  @override
+  void dispose() {
+    _ownedFocus?.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final colors = themeColors;
-    return ValueListenableBuilder<TextEditingValue>(
-      valueListenable: controller,
+    final optical = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(WorkspacePageMetrics.searchRadius);
+    final field = ValueListenableBuilder<TextEditingValue>(
+      valueListenable: widget.controller,
       builder: (context, value, _) => SizedBox(
         height: WorkspacePageMetrics.searchHeight,
         child: TextField(
-          controller: controller,
-          focusNode: focusNode,
-          onSubmitted: onSubmit == null ? null : (_) => onSubmit!(),
+          controller: widget.controller,
+          focusNode: _focus,
+          onSubmitted: widget.onSubmit == null
+              ? null
+              : (_) => widget.onSubmit!(),
           style: TextStyle(color: colors['input.foreground'], fontSize: 13),
           cursorColor: AppColors.text,
           cursorHeight: 15,
           decoration: InputDecoration(
             isDense: true,
-            hintText: placeholder,
+            hintText: widget.placeholder,
             hintStyle: TextStyle(
               color: colors['input.placeholderForeground'],
               fontSize: 13,
@@ -121,7 +143,7 @@ class WorkspaceSearchField extends StatelessWidget {
                     cursor: SystemMouseCursors.click,
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: controller.clear,
+                      onTap: widget.controller.clear,
                       child: Icon(
                         Codicons.close,
                         size: 13,
@@ -134,22 +156,33 @@ class WorkspaceSearchField extends StatelessWidget {
               minHeight: 30,
             ),
             contentPadding: const EdgeInsets.symmetric(vertical: 9),
-            filled: true,
+            filled: optical == null,
             fillColor: colors['input.background'],
-            enabledBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(
-                WorkspacePageMetrics.searchRadius,
-              ),
-              borderSide: BorderSide(color: AppColors.borderStrong),
-            ),
-            focusedBorder: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(
-                WorkspacePageMetrics.searchRadius,
-              ),
-              borderSide: BorderSide(color: colors['focusBorder']),
-            ),
+            enabledBorder: optical == null
+                ? OutlineInputBorder(
+                    borderRadius: radius,
+                    borderSide: BorderSide(color: AppColors.borderStrong),
+                  )
+                : InputBorder.none,
+            focusedBorder: optical == null
+                ? OutlineInputBorder(
+                    borderRadius: radius,
+                    borderSide: BorderSide(color: colors['focusBorder']),
+                  )
+                : InputBorder.none,
           ),
         ),
+      ),
+    );
+    if (optical == null) return field;
+    return ListenableBuilder(
+      listenable: _focus,
+      child: field,
+      builder: (context, child) => OpticalInputSurface(
+        style: optical,
+        focused: _focus.hasFocus,
+        borderRadius: radius,
+        child: child!,
       ),
     );
   }
@@ -235,4 +268,69 @@ class WorkspaceSearchHeader extends StatelessWidget {
       ],
     ),
   );
+}
+
+/// Debounces search input from a [TextEditingController], ignoring active IME
+/// composition (e.g. pinyin before commit) while flushing clears immediately.
+class SearchQueryDebouncer {
+  SearchQueryDebouncer(
+    this.controller, {
+    required this.onChanged,
+    this.delay = const Duration(milliseconds: 180),
+  }) : _applied = controller.text {
+    controller.addListener(_onValue);
+  }
+
+  final TextEditingController controller;
+  final VoidCallback onChanged;
+  final Duration delay;
+
+  Timer? _timer;
+  String _applied;
+
+  /// The committed, debounced query text used for filtering.
+  String get text => _applied;
+
+  void _onValue() {
+    final value = controller.value;
+    // Do not filter half-typed pinyin/kana while the IME is composing.
+    if (value.composing.isValid && !value.composing.isCollapsed) return;
+    final next = value.text;
+    if (next == _applied) {
+      _timer?.cancel();
+      return;
+    }
+    _timer?.cancel();
+    if (next.trim().isEmpty) {
+      _applied = next;
+      onChanged();
+      return;
+    }
+    _timer = Timer(delay, () {
+      _applied = next;
+      onChanged();
+    });
+  }
+
+  /// Applies the current controller text immediately (e.g. on Enter).
+  void flush() {
+    _timer?.cancel();
+    final next = controller.text;
+    if (next == _applied) return;
+    _applied = next;
+    onChanged();
+  }
+
+  /// Clears both the controller and the debounced query without firing
+  /// [onChanged] (for programmatic resets inside an existing `setState`).
+  void clear() {
+    _timer?.cancel();
+    _applied = '';
+    controller.clear();
+  }
+
+  void dispose() {
+    _timer?.cancel();
+    controller.removeListener(_onValue);
+  }
 }
