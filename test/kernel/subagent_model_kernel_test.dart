@@ -43,13 +43,17 @@ const _providers = [_first, _second];
 void main() {
   final automatic = AbyssWorkbenchSettings.automatic;
   final concurrency = AbyssWorkbenchSettings.autoDispatchConcurrency;
+  final inherit = AbyssWorkbenchSettings.inheritSubagentModel;
   setUp(() {
     AbyssWorkbenchSettings.automatic = () => false;
     AbyssWorkbenchSettings.autoDispatchConcurrency = () => 3;
+    // Inheritance is the setting under test in its own test alone.
+    AbyssWorkbenchSettings.inheritSubagentModel = () => false;
   });
   tearDown(() {
     AbyssWorkbenchSettings.automatic = automatic;
     AbyssWorkbenchSettings.autoDispatchConcurrency = concurrency;
+    AbyssWorkbenchSettings.inheritSubagentModel = inherit;
   });
   test('Abyss routes selected pool models through CLI aliases without changing agent type', () async {
     final providers = ModelProviders.memory(providers: _providers);
@@ -189,6 +193,76 @@ void main() {
     },
     skip: !AppEdition.isAbyss,
   );
+
+  test('a left-out model is the parent\'s when the pool has it', () async {
+    AbyssWorkbenchSettings.automatic = () => true;
+    AbyssWorkbenchSettings.inheritSubagentModel = () => true;
+    final providers = ModelProviders.memory(providers: _providers);
+    await providers.setSubagentPool(['@fx/gpt-6.1-sol']);
+    Future<(FakeCli, ClaudeCodeKernel)> start(String model) async {
+      final cli = FakeCli();
+      final kernel = ClaudeCodeKernel(
+        MockKernels.claudeCode,
+        KernelContext(cwd: '/p', settings: {'model': model}),
+        start: (_) async => cli,
+        providers: providers,
+        providerEnvironment: (_, model) async => {'ANTHROPIC_MODEL': model},
+      );
+      addTearDown(kernel.dispose);
+      kernel.prepare();
+      await pumpEventQueue(times: 20);
+      return (cli, kernel);
+    }
+
+    Future<Map> dispatch(FakeCli cli, String id) async {
+      cli.push({
+        'type': 'control_request',
+        'request_id': id,
+        'request': {
+          'subtype': 'hook_callback',
+          'callback_id': 'baocode-approve-agent',
+          'input': {
+            'tool_name': 'Agent',
+            'tool_use_id': id,
+            'tool_input': {
+              'description': 'Independent analysis',
+              'prompt': 'Read only',
+              'subagent_type': 'general-purpose',
+            },
+          },
+        },
+      });
+      await pumpEventQueue();
+      final message = cli.written.lastWhere(
+        (m) =>
+            m['type'] == 'control_response' &&
+            (m['response'] as Map)['request_id'] == id,
+      );
+      return ((message['response'] as Map)['response']
+              as Map)['hookSpecificOutput']
+          as Map;
+    }
+
+    final (cli, kernel) = await start('@fx/gpt-6.1-sol');
+    // What the parent is told: the aliases to pass, and that a call without
+    // one inherits its model.
+    kernel.send(const KernelTurn(id: 'guide', text: 'Go'));
+    await pumpEventQueue();
+    expect(cli.users.join(), contains('runs its child on this session'));
+    expect(
+      cli.users.join(),
+      contains('Agent.model takes one of these aliases'),
+    );
+    final chosen = await dispatch(cli, 'inherit');
+    expect(chosen['permissionDecision'], 'allow');
+    expect((chosen['updatedInput'] as Map)['model'], 'sonnet');
+
+    // The same left-out model, but the parent's is not in the pool: still
+    // refused rather than swapped for the pool's only entry.
+    final (outsideCli, _) = await start('@ap/gpt-6.1-sol');
+    final refused = await dispatch(outsideCli, 'outside');
+    expect(refused['permissionDecision'], 'deny');
+  }, skip: !AppEdition.isAbyss);
 
   for (final initialLimit in [1, 2, 5]) {
     test(

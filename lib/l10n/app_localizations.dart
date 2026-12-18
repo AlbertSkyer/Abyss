@@ -25465,6 +25465,30 @@ abstract class AppLocalizations {
   /// **'Per main session, the maximum automatically dispatched subagents running or holding a pending-start reservation at once. Standby members do not count. Lowering the limit does not stop running tasks; the choice is kept while automatic dispatch is off.'**
   String get generalSettingsAutoDispatchConcurrencyDescription;
 
+  /// No description provided for @generalSettingsInheritSubagentModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Let a subagent inherit its parent\'s model'**
+  String get generalSettingsInheritSubagentModel;
+
+  /// No description provided for @generalSettingsInheritSubagentModelDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'A subagent call that names no model runs on the parent\'s, which is what the CLI means by it; some models rarely name one. The inherited model must still be in the pool, and when it is not the call is refused. Off, every subagent must name a pool model itself.'**
+  String get generalSettingsInheritSubagentModelDescription;
+
+  /// No description provided for @generalSettingsDock.
+  ///
+  /// In en, this message translates to:
+  /// **'Draggable panels and floating windows'**
+  String get generalSettingsDock;
+
+  /// No description provided for @generalSettingsDockDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Tabs can be dragged out into a window of their own, dragged between panels, and an agent dropped onto the conversations to dock it; the layout is kept across runs. Off, the workbench is laid out as BaoCode\'s: panels stay put and each run starts from the default layout.'**
+  String get generalSettingsDockDescription;
+
   /// No description provided for @generalSettingsAutoDispatchConcurrencyLabel.
   ///
   /// In en, this message translates to:

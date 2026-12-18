@@ -214,6 +214,93 @@ void main() {
     expect(AbyssWorkbenchSettings.automatic(), isFalse);
   });
 
+  test('a left-out subagent model inherits unless turned off', () async {
+    expect(
+      AbyssWorkbenchSettings.inheritSubagentModelKey,
+      'abyss.agents.inheritModel',
+    );
+    for (final value in [null, true, 'x']) {
+      expect(
+        AbyssWorkbenchSettings.parseInheritSubagentModel(value),
+        AppEdition.isAbyss,
+      );
+    }
+    expect(AbyssWorkbenchSettings.parseInheritSubagentModel(false), isFalse);
+    await files.settings.update(
+      AbyssWorkbenchSettings.inheritSubagentModelKey,
+      false,
+    );
+    expect(AbyssWorkbenchSettings.inheritSubagentModel(), isFalse);
+    await files.settings.update(
+      AbyssWorkbenchSettings.inheritSubagentModelKey,
+      null,
+    );
+    expect(AbyssWorkbenchSettings.inheritSubagentModel(), AppEdition.isAbyss);
+    final original = AbyssWorkbenchSettings.inheritSubagentModel;
+    addTearDown(() => AbyssWorkbenchSettings.inheritSubagentModel = original);
+    AbyssWorkbenchSettings.inheritSubagentModel = () => false;
+    expect(AbyssWorkbenchSettings.inheritSubagentModel(), isFalse);
+  });
+
+  test('the draggable dock is on for Abyss unless turned off', () async {
+    expect(AbyssWorkbenchSettings.dockKey, 'abyss.workbench.dock');
+    for (final value in [null, true, 'x']) {
+      expect(AbyssWorkbenchSettings.parseDock(value), AppEdition.isAbyss);
+    }
+    expect(AbyssWorkbenchSettings.parseDock(false), isFalse);
+    await files.settings.update(AbyssWorkbenchSettings.dockKey, false);
+    expect(AbyssWorkbenchSettings.dock(), isFalse);
+    await files.settings.update(AbyssWorkbenchSettings.dockKey, null);
+    expect(AbyssWorkbenchSettings.dock(), AppEdition.isAbyss);
+    final original = AbyssWorkbenchSettings.dock;
+    addTearDown(() => AbyssWorkbenchSettings.dock = original);
+    AbyssWorkbenchSettings.dock = () => false;
+    expect(AbyssWorkbenchSettings.dock(), isFalse);
+  });
+
+  testWidgets('the inheritance switch persists off and removes on', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1000, 1800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: GeneralSettingsPage(settings: files.settings)),
+      ),
+    );
+    await tester.pump();
+    final label = find.text("Let a subagent inherit its parent's model");
+    expect(label, findsOneWidget);
+    await tester.ensureVisible(label);
+    await tester.runAsync(() async {
+      await tester.tap(label);
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+    });
+    await tester.pump();
+    expect(
+      files.settings[AbyssWorkbenchSettings.inheritSubagentModelKey],
+      isFalse,
+    );
+    await tester.ensureVisible(label);
+    await tester.runAsync(() async {
+      await tester.tap(label);
+      final deadline = DateTime.now().add(const Duration(seconds: 3));
+      while (files.settings[AbyssWorkbenchSettings.inheritSubagentModelKey] !=
+              null &&
+          DateTime.now().isBefore(deadline)) {
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+      }
+    });
+    await tester.pump();
+    expect(
+      files.settings[AbyssWorkbenchSettings.inheritSubagentModelKey],
+      isNull,
+    );
+    expect(AbyssWorkbenchSettings.inheritSubagentModel(), AppEdition.isAbyss);
+    await tester.pumpWidget(const SizedBox());
+  }, skip: !AppEdition.isAbyss);
+
   test('automatic dispatch concurrency accepts only integers from 1 to 16', () {
     expect(
       AbyssWorkbenchSettings.autoDispatchConcurrencyKey,

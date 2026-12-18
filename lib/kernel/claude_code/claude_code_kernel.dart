@@ -2626,14 +2626,31 @@ class ClaudeCodeKernel
     final members = _sessionId == null
         ? <AgentMemberRecord>[]
         : _taskLedger?.membersFor(_sessionId!) ?? <AgentMemberRecord>[];
+    // The CLI takes only its own aliases in Agent.model: a pool ref put there
+    // is refused, so the aliases are what the model is told to use.
+    final aliases = [
+      for (final ref in pool)
+        if (_cliAgentModels[ref] case final alias?) alias,
+    ];
+    final inherits =
+        !_launchedOnBuiltinCore &&
+        aliases.isNotEmpty &&
+        AbyssWorkbenchSettings.inheritSubagentModel() &&
+        _cliAgentModels.containsKey(_ownModel(_baseOf(_model ?? '')));
+    const inheritNote =
+        "A call that leaves model out runs its child on this session's own "
+        'model. ';
     final modelGuidance = _launchedOnBuiltinCore
         ? 'Allowed child models supported by this built-in core session: ${jsonEncode(pool)}. '
               'For a new Agent call, select a pool entry based on task fit and put its '
               'listed model ref into Agent.model. '
         : 'Allowed child models supported by this CLI session: ${jsonEncode(pool)}. '
-              'CLI model aliases: ${jsonEncode({for (final ref in pool) ref: _cliAgentModels[ref]})}. '
+              'Agent.model takes one of these aliases and nothing else: '
+              '${jsonEncode(aliases.toSet().toList())}; each stands for one of the '
+              'models above, and a full ref such as "@provider/model" is refused. '
+              '${inherits ? inheritNote : ''}'
               'For a new Agent call, select a pool entry based on task fit and put its '
-              'listed alias into Agent.model (the CLI schema accepts aliases, not full refs). ';
+              'listed alias into Agent.model. ';
     return '<system-reminder>Abyss dispatch mode: '
         '${AbyssWorkbenchSettings.automatic() ? 'automatic' : 'manual approval'}. '
         '${AbyssWorkbenchSettings.automatic() ? 'Automatic dispatch concurrency limit for this main session: ${AbyssWorkbenchSettings.autoDispatchConcurrency()}. Running tasks and pending starts occupy slots; standby members do not. When full, wait for a task to finish; do not retry rejected calls or create replacements. ' : ''}'
@@ -2743,9 +2760,20 @@ class ClaudeCodeKernel
               .where((m) => m.cliAgentId == recipient)
               .firstOrNull
         : null;
-    final model = continuation
+    final asked = continuation
         ? member?.model ?? ''
         : '${input['model'] ?? request['model'] ?? ''}';
+    // A child whose call left the model out runs on its parent's: that is
+    // what the CLI means by it, and some models (DeepSeek's, often) never
+    // name one. Told so, it starts where the parent's model is one of the
+    // pool's; nothing is guessed from an empty choice otherwise.
+    final model =
+        asked.isEmpty &&
+            hook &&
+            !continuation &&
+            AbyssWorkbenchSettings.inheritSubagentModel()
+        ? _ownModel(_baseOf(_model ?? ''))
+        : asked;
     final assigned = hook
         ? _cliAgentModels.entries
                   .where((entry) => entry.value == model)
@@ -2834,8 +2862,10 @@ class ClaudeCodeKernel
       return;
     }
     if ((hook || abyssAuto) && AbyssWorkbenchSettings.automatic()) {
-      // Never choose the first alias merely because the model omitted its
-      // choice. The parent receives the pool inventory in its turn context.
+      // Never choose the first alias because the model omitted its choice: a
+      // left-out model is the parent's own ([model], filled in above), and it
+      // must be the pool's as any other. The parent receives the pool
+      // inventory in its turn context.
       final picked = continuation
           ? model
           : hook
@@ -5626,8 +5656,7 @@ class ClaudeCodeKernel
     _ => ClaudeTranslator.claudeCodeKernelId,
   };
 
-  String get _activeKernelId =>
-      guardedAcp != null || _lockedToAcp
+  String get _activeKernelId => guardedAcp != null || _lockedToAcp
       ? ClaudeTranslator.antigravityKernelId
       : _kernelIdOf(_model);
 

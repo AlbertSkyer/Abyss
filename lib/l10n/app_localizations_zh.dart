@@ -14817,6 +14817,20 @@ class AppLocalizationsZh extends AppLocalizations {
       '每个主会话中，自动模式下正在运行的子代理和待启动预留合计占用的名额上限，待命成员不占名额。调低上限不会停止正在运行的任务；关闭自动派工后仍保留此设置。';
 
   @override
+  String get generalSettingsInheritSubagentModel => '允许子代理继承父会话的模型';
+
+  @override
+  String get generalSettingsInheritSubagentModelDescription =>
+      '子代理调用没指定模型时，按 CLI 的语义沿用父会话的模型；部分模型很少主动指定。继承来的模型仍必须在模型池里，不在池里就照旧拒绝。关闭后，每次子代理调用都必须自己指定池内模型。';
+
+  @override
+  String get generalSettingsDock => '可拖拽面板与浮动窗口';
+
+  @override
+  String get generalSettingsDockDescription =>
+      '标签可以拖出成独立窗口、在面板之间拖动，会话也可以从侧边栏拖进来停靠；布局会跨次启动保留。关闭后按 BaoCode 的版式：面板固定不动，每次启动都是默认布局。';
+
+  @override
   String generalSettingsAutoDispatchConcurrencyLabel(int count) {
     return '子代理并发上限：$count';
   }

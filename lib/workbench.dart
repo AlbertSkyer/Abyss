@@ -549,7 +549,9 @@ class _WorkbenchState extends State<Workbench>
   }
 
   late final DockController _dock =
-      (AppEdition.isAbyss ? _workspace.chatDock.controller : DockController())
+      (AbyssWorkbenchSettings.dock()
+            ? _workspace.chatDock.controller
+            : DockController())
         ..addListener(_dockChanged);
   final bool _dockRestoring = false;
   final Map<String, Object?> _dockPresets = {};
@@ -580,7 +582,9 @@ class _WorkbenchState extends State<Workbench>
   }
 
   void _keepDock() {
-    if (!_dockRestoring && AppEdition.isAbyss && _workspace.dockReady) {
+    if (!_dockRestoring &&
+        AbyssWorkbenchSettings.dock() &&
+        _workspace.dockReady) {
       final view = <String, Object?>{
         ...?_workspace.workbenchView,
         'shown': _docked,
@@ -647,7 +651,7 @@ class _WorkbenchState extends State<Workbench>
       return;
     }
     final asked = _sidePanel.asks != _sidePanelAsks;
-    if (AppEdition.isAbyss && asked && _workspace.current != null) {
+    if (AbyssWorkbenchSettings.dock() && asked && _workspace.current != null) {
       _showDockTool(_sidePanel.tabsOf(_workspace.current!.session).shown.name);
     }
     final gaveWay = _sidePanel.gaveWay();
@@ -712,7 +716,7 @@ class _WorkbenchState extends State<Workbench>
 
   /// An agent dragged from the sidebar onto the conversations.
   late final ChatDrag _drag = ChatDrag(onDrop: _drop, onStart: _closeDrawer)
-    ..resolve = AppEdition.isAbyss ? _resolveDockDrag : null;
+    ..resolve = AbyssWorkbenchSettings.dock() ? _resolveDockDrag : null;
 
   ChatDrop? _resolveDockDrag(AgentThread thread, Offset position) {
     if (_replacingChat || _showsIde) return null;
@@ -886,7 +890,8 @@ class _WorkbenchState extends State<Workbench>
     widget.window?.attach(this);
     _windows?.addListener(_windowsChanged);
     if (_main) {
-      if ((AppEdition.isAbyss ? _windows : null) case final windows?) {
+      if ((AbyssWorkbenchSettings.dock() ? _windows : null)
+          case final windows?) {
         windows.prepareDockPanelRestore = _prepareFloatingPanelRestore;
         windows.undoDockPanelRestore = _undoFloatingPanelRestore;
         windows.onDockPanelClosed = _onFloatingPanelClosed;
@@ -912,10 +917,13 @@ class _WorkbenchState extends State<Workbench>
       PortForwards.instance.watch();
       OpenRequests.listen((paths) => unawaited(_openPaths(paths)));
       _workspace.addListener(_syncRecentMenu);
-      _embeddedRevealSubscription = EmbeddedBrowserService.instance
+      _embeddedRevealSubscription = EmbeddedBrowserService
+          .instance
           .revealRequests
           .listen((_) {
-            if (mounted && AppEdition.isAbyss) _showDockTool('browser');
+            if (mounted && AbyssWorkbenchSettings.dock()) {
+              _showDockTool('browser');
+            }
           });
       _syncRecentMenu();
       _lifecycle = AppLifecycleListener(
@@ -950,7 +958,7 @@ class _WorkbenchState extends State<Workbench>
     _restoreWorkbench();
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
-    if (_main && AppEdition.isAbyss) {
+    if (_main && AbyssWorkbenchSettings.dock()) {
       _workspace.addListener(_refreshFilesOwnerIds);
     }
   }
@@ -1249,9 +1257,9 @@ class _WorkbenchState extends State<Workbench>
     }
     _dockSaveTimer?.cancel();
     unawaited(_embeddedRevealSubscription?.cancel());
-    if (AppEdition.isAbyss) _keepDock();
+    if (AbyssWorkbenchSettings.dock()) _keepDock();
     _dock.removeListener(_dockChanged);
-    if (!AppEdition.isAbyss) _dock.dispose();
+    if (!AbyssWorkbenchSettings.dock()) _dock.dispose();
     ChannelGate.current?.removeListener(_channelGateChanged);
     for (final edits in _ideAgentEdits.values) {
       edits.dispose();
@@ -5305,7 +5313,7 @@ class _WorkbenchState extends State<Workbench>
   /// [showToggle]: the window's sidebar hidden, the panel at the
   /// conversations' left is at the window's, under the traffic lights.
   Widget _withSidePanel(Widget child, {required bool showToggle}) =>
-      AppEdition.isAbyss && !_replacingChat
+      AbyssWorkbenchSettings.dock() && !_replacingChat
       ? DockHost(
           key: _dockHostKey,
           maximizeLabel: context.l10n.windowMaximize,
@@ -5659,7 +5667,8 @@ class _WorkbenchState extends State<Workbench>
         child: _buildChat(showToggle: false, pane: chat, docked: true),
       );
     }
-    if (id == 'browser') return BrowserDockPanel(service: EmbeddedBrowserService.instance);
+    if (id == 'browser')
+      return BrowserDockPanel(service: EmbeddedBrowserService.instance);
     final thread = isFilesPanelId(id)
         ? _filesOwner(id)
         : _returnedToolOwner(id) ?? _agentThread ?? _workspace.current;

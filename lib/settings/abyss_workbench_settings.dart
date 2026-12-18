@@ -13,6 +13,8 @@ abstract final class AbyssWorkbenchSettings {
   static const autoDispatchKey = 'abyss.agents.autoDispatch';
   static const autoDispatchConcurrencyKey =
       'abyss.agents.autoDispatchConcurrency';
+  static const inheritSubagentModelKey = 'abyss.agents.inheritModel';
+  static const dockKey = 'abyss.workbench.dock';
   static const defaultAutoDispatchConcurrency = AppEdition.isAbyss ? 16 : 3;
   static const minAutoDispatchConcurrency = 1;
   static const maxAutoDispatchConcurrency = 16;
@@ -42,6 +44,30 @@ abstract final class AbyssWorkbenchSettings {
       parseAutoDispatchConcurrency(
         SettingsFiles.instance.settings[autoDispatchConcurrencyKey],
       );
+
+  /// On for Abyss unless explicitly disabled: a child whose model the Agent
+  /// call left out runs on its parent's, which is what the CLI means by it.
+  /// Some models (DeepSeek's, often) never name one; off, every such call is
+  /// refused instead. Either way the child must be a pool model.
+  static bool parseInheritSubagentModel(Object? value) =>
+      AppEdition.isAbyss && value != false;
+
+  /// Read by the kernel when a dispatch came with no model of its own.
+  /// Tests can replace this without attaching a settings file.
+  static bool Function() inheritSubagentModel = () => parseInheritSubagentModel(
+    SettingsFiles.instance.settings[inheritSubagentModelKey],
+  );
+
+  /// On for Abyss unless explicitly disabled: the workbench keeps its dock
+  /// across runs, a tab can be dragged out into a window of its own, and an
+  /// agent can be dropped onto the conversations to dock it. Off, it behaves
+  /// as BaoCode's does: a fresh layout each run, and panels that stay put.
+  static bool parseDock(Object? value) => AppEdition.isAbyss && value != false;
+
+  /// Read by the workbench wherever it would do one of those.
+  /// Tests can replace this without attaching a settings file.
+  static bool Function() dock = () =>
+      parseDock(SettingsFiles.instance.settings[dockKey]);
 
   /// Set by [attach]; a notifier keeps this a display-only concern of the
   /// sidebar rather than adding workspace or session state.

@@ -511,6 +511,31 @@ class GeneralSettingsPage extends StatelessWidget {
                     ),
                   ),
                 if (AppEdition.isAbyss)
+                  SettingsSwitchRow(
+                    label: l10n.generalSettingsInheritSubagentModel,
+                    description:
+                        l10n.generalSettingsInheritSubagentModelDescription,
+                    value: AbyssWorkbenchSettings.parseInheritSubagentModel(
+                      settings?[AbyssWorkbenchSettings.inheritSubagentModelKey],
+                    ),
+                    onChanged: (on) => _write(
+                      AbyssWorkbenchSettings.inheritSubagentModelKey,
+                      on ? null : false,
+                    ),
+                  ),
+                if (AppEdition.isAbyss)
+                  SettingsSwitchRow(
+                    label: l10n.generalSettingsDock,
+                    description: l10n.generalSettingsDockDescription,
+                    value: AbyssWorkbenchSettings.parseDock(
+                      settings?[AbyssWorkbenchSettings.dockKey],
+                    ),
+                    onChanged: (on) => _write(
+                      AbyssWorkbenchSettings.dockKey,
+                      on ? null : false,
+                    ),
+                  ),
+                if (AppEdition.isAbyss)
                   SettingsRow(
                     label: l10n.generalSettingsAutoDispatchConcurrency,
                     description:
