@@ -84,6 +84,76 @@ Uint8List? _encode(
   return img.encodeJpg(image, quality: job.quality);
 }
 
+/// [image] encoded off the UI isolate at [quality]: JPEG when every pixel is
+/// opaque, WebP (which keeps transparency) when one is not. Null when it does
+/// not encode, or does not decode back at its size.
+Future<({Uint8List bytes, String mediaType})?> imageAsPicture(
+  ui.Image image, {
+  int quality = 80,
+}) async {
+  final rgba = await image.toByteData(
+    format: ui.ImageByteFormat.rawStraightRgba,
+  );
+  if (rgba == null) return null;
+  final width = image.width;
+  final height = image.height;
+  try {
+    final encoded = await compute(_encodePicture, (
+      pixels: rgba.buffer.asUint8List(rgba.offsetInBytes, rgba.lengthInBytes),
+      width: width,
+      height: height,
+      quality: quality,
+    ));
+    if (encoded == null) return null;
+    final check = await ui.instantiateImageCodec(encoded.bytes);
+    final frame = (await check.getNextFrame()).image;
+    check.dispose();
+    final same = frame.width == width && frame.height == height;
+    frame.dispose();
+    return same ? encoded : null;
+  } on Object catch (error) {
+    debugPrint('Not made a picture: $error');
+    return null;
+  }
+}
+
+({Uint8List bytes, String mediaType})? _encodePicture(
+  ({Uint8List pixels, int width, int height, int quality}) job,
+) {
+  final pixels = job.pixels;
+  if (pixels.length != job.width * job.height * 4) return null;
+  var opaque = true;
+  for (var i = 3; i < pixels.length; i += 4) {
+    if (pixels[i] != 0xFF) {
+      opaque = false;
+      break;
+    }
+  }
+  final image = img.Image.fromBytes(
+    width: job.width,
+    height: job.height,
+    bytes: pixels.buffer,
+    bytesOffset: pixels.offsetInBytes,
+    numChannels: 4,
+    order: img.ChannelOrder.rgba,
+  );
+  if (opaque) {
+    return (
+      bytes: img.encodeJpg(image, quality: job.quality),
+      mediaType: 'image/jpeg',
+    );
+  }
+  return (
+    bytes: img.encodeWebP(
+      image,
+      lossless: false,
+      quality: job.quality,
+      method: 4,
+    ),
+    mediaType: 'image/webp',
+  );
+}
+
 bool _isPng(Uint8List bytes) =>
     bytes.length > 8 &&
     bytes[0] == 0x89 &&

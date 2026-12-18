@@ -7,6 +7,7 @@ import 'dart:typed_data';
 
 import 'package:bao_websearch/bao_websearch.dart';
 import 'package:flutter/foundation.dart';
+import 'package:path/path.dart' as p;
 
 import '../../network/tls.dart';
 import '../../usage/usage_capture.dart';
@@ -18,8 +19,12 @@ import '../codex/codex_accounts_io.dart';
 import '../codex/codex_api.dart';
 import '../codex/codex_service.dart';
 import '../launch_environment.dart';
+import '../model_brand.dart';
 import '../model_provider.dart';
 import '../upstream.dart';
+import 'image_offload.dart';
+import 'image_offload_store.dart';
+import 'image_revision.dart';
 import 'prompt_cache_key.dart';
 import 'translate/antigravity_request.dart';
 import 'translate/antigravity_response.dart';
@@ -75,6 +80,10 @@ class ModelProxy {
     this._antigravity,
     this._signatures,
     this._usage,
+    this._imageOffload,
+    this._pastesImages,
+    this._imageRevisions,
+    this._imageBudget = deepSeekImages,
     WebSearch? webSearch,
     NativeSearchSupport? searchSupport,
     @visibleForTesting String? token,
@@ -106,6 +115,24 @@ class ModelProxy {
   /// Where each request to an upstream is kept (see [UsageLedger]); none
   /// kept without it.
   final UsageLedger Function()? _usage;
+
+  /// What each conversation's requests have had their oldest images taken
+  /// out for (see [_offloadImages]); none taken out without it.
+  final ImageOffloadStore? _imageOffload;
+
+  /// Where this machine keeps the pictures sent to it, by their digest
+  /// (`pastes/images`): where an image left out of a request is found again.
+  final String Function()? _pastesImages;
+
+  /// Where the request-sized copy of each picture is kept, by its digest
+  /// (`cache/image-revisions`): made once, then read back.
+  final String Function()? _imageRevisions;
+
+  /// Those copies, as read or made this run.
+  final Map<String, ({Uint8List bytes, String mediaType})> _revisions = {};
+
+  /// What a DeepSeek request may carry of images (see [_offloadImages]).
+  final ImageOffloadBudget _imageBudget;
 
   /// The HTTP proxy to reach the upstreams through, a connection each
   /// (the app's `NetworkProxy`); straight to them without one.
@@ -342,7 +369,7 @@ class ModelProxy {
         );
       }
       final providerId = segments[1];
-      final (text, body) = await _readJson(request);
+      var (text, body) = await _readJson(request);
       if (body is! Map<String, Object?>) {
         return await _fail(response, 400, 'The request is not a JSON object');
       }
@@ -424,6 +451,15 @@ class ModelProxy {
       if (search != null && native == false) {
         return await _searchHere(body, search, response);
       }
+      // What is sent, which may not be what was asked for (see
+      // [_offloadImages]), and the bytes of it.
+      if (!countTokens) {
+        final offloaded = await _offloadImages(provider, body, request);
+        if (!identical(offloaded, body)) {
+          body = offloaded;
+          text = jsonEncode(body);
+        }
+      }
       // Not known: found out from its answer.
       final probe = search != null && native == null
           ? (search: search, model: modelName)
@@ -503,6 +539,193 @@ class ModelProxy {
       }
       if (meter != null) ledger?.end(meter);
     }
+  }
+
+  /// What a DeepSeek request sends of its pictures: each as a request-sized
+  /// copy (see [reviseImage]), then the oldest left out for text where they
+  /// still outgrow the [deepSeekImages] budget (see [ImageOffloadStore]).
+  ///
+  /// A conversation's pictures go again with every request; what it leaves
+  /// out stays left out — the first [OffloadedImages.count] pictures, kept
+  /// from the last request while those are the same pictures, and grown only
+  /// when the budget asks. Pictures sent since are never held back.
+  /// Null-safe: without a store, or for another upstream, [body] is returned
+  /// as it came.
+  Future<Map<String, Object?>> _offloadImages(
+    ModelProvider provider,
+    Map<String, Object?> body,
+    HttpRequest request,
+  ) async {
+    final store = _imageOffload;
+    if (store == null || ModelBrand.ofProvider(provider) != 'deepseek') {
+      return body;
+    }
+    var occurrences = imageOccurrences(body);
+    if (occurrences.isEmpty) return body;
+    final revised = await _reviseImages(occurrences);
+    if (revised.isNotEmpty) {
+      body = withImagesReplaced(body, revised);
+      occurrences = imageOccurrences(body);
+    }
+    final session = sessionId(
+      body,
+      header: request.headers.value(sessionHeaderName),
+    );
+    if (session == null) return body;
+    final remembered = store.remembered(session);
+    final reused = remembered != null && _samePictures(remembered, occurrences)
+        ? remembered
+        : null;
+    var count = reused?.count ?? 0;
+    final needed = offloadCountFor([
+      for (final occurrence in occurrences) occurrence.byteLength,
+    ], _imageBudget);
+    if (needed > count) count = needed;
+    if (count > occurrences.length) count = occurrences.length;
+    if (count == 0) return body;
+
+    OffloadedImage imageAt(int index) {
+      if (reused case final kept? when index < kept.count) {
+        return kept.images[index];
+      }
+      return _offloadedImage(occurrences[index]);
+    }
+
+    final images = [for (var index = 0; index < count; index++) imageAt(index)];
+    // Kept for the next request, and for the one after the app restarts.
+    if (reused?.count != count) {
+      store.remember(session, OffloadedImages(images));
+      debugPrint(
+        'DeepSeek images: $count of ${occurrences.length} left out '
+        '($session).',
+      );
+    }
+    return withOffloadedImages(body, occurrences, count, (index, occurrence) {
+      final image = images[index];
+      return offloadedImageText(
+        digest: image.digest,
+        mediaType: occurrence.mediaType,
+        bytes: image.bytes,
+        path: _pastedImage(image.digest, occurrence.mediaType),
+        width: image.width,
+        height: image.height,
+      );
+    });
+  }
+
+  /// The pictures of [occurrences] that are over the per-image target, each
+  /// as the copy a request sends: read back from where it was kept, or made
+  /// now and kept there (see [reviseImage]).
+  Future<List<(ImageOccurrence, Uint8List, String)>> _reviseImages(
+    List<ImageOccurrence> occurrences,
+  ) async {
+    final revised = <(ImageOccurrence, Uint8List, String)>[];
+    for (final occurrence in occurrences) {
+      // The target is before base64; the request's length is after it.
+      if (occurrence.byteLength * 3 ~/ 4 <= revisionMaxBytes) continue;
+      final bytes = occurrence.bytes;
+      final digest = imageDigest(bytes);
+      if (_revisions[digest] case final kept?) {
+        revised.add((occurrence, kept.bytes, kept.mediaType));
+        continue;
+      }
+      if (_keptRevision(digest) case final kept?) {
+        _revisions[digest] = kept;
+        revised.add((occurrence, kept.bytes, kept.mediaType));
+        continue;
+      }
+      final made = await reviseImage(bytes);
+      if (made == null) continue;
+      _revisions[digest] = made;
+      _keepRevision(digest, made.bytes, made.mediaType);
+      revised.add((occurrence, made.bytes, made.mediaType));
+    }
+    return revised;
+  }
+
+  /// The picture a revision is kept as, and its file's extension.
+  static const _revisionTypes = {'image/jpeg': 'jpg', 'image/webp': 'webp'};
+
+  ({Uint8List bytes, String mediaType})? _keptRevision(String digest) {
+    final directory = _imageRevisions;
+    if (directory == null) return null;
+    for (final MapEntry(key: mediaType, value: extension)
+        in _revisionTypes.entries) {
+      try {
+        final file = File(
+          p.join(directory(), '${digest.substring(0, 20)}.$extension'),
+        );
+        if (!file.existsSync()) continue;
+        final bytes = file.readAsBytesSync();
+        if (bytes.isEmpty) continue;
+        return (bytes: bytes, mediaType: mediaType);
+      } on FileSystemException {
+        continue;
+      }
+    }
+    return null;
+  }
+
+  void _keepRevision(String digest, Uint8List bytes, String mediaType) {
+    final directory = _imageRevisions;
+    if (directory == null) return;
+    final extension = _revisionTypes[mediaType] ?? 'jpg';
+    try {
+      final target = File(
+        p.join(directory(), '${digest.substring(0, 20)}.$extension'),
+      );
+      target.parent.createSync(recursive: true);
+      final aside = File('${target.path}.$pid.tmp');
+      aside.writeAsBytesSync(bytes, flush: true);
+      aside.renameSync(target.path);
+    } on FileSystemException {
+      // Kept in memory alone, while the app runs.
+    }
+  }
+
+  /// Whether [remembered] names the same pictures [occurrences] starts with:
+  /// its own history, not one compacted or edited since.
+  static bool _samePictures(
+    OffloadedImages remembered,
+    List<ImageOccurrence> occurrences,
+  ) {
+    if (remembered.count > occurrences.length) return false;
+    for (var index = 0; index < remembered.count; index++) {
+      if (remembered.images[index].length != occurrences[index].byteLength) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// [occurrence], read: its digest names the file it was kept as, and its
+  /// header says its size.
+  static OffloadedImage _offloadedImage(ImageOccurrence occurrence) {
+    final bytes = occurrence.bytes;
+    final size = imageSize(bytes);
+    return OffloadedImage(
+      length: occurrence.byteLength,
+      digest: imageDigest(bytes),
+      width: size?.width,
+      height: size?.height,
+    );
+  }
+
+  /// Where the picture whose bytes digest to [digest] was kept, as the one
+  /// sent with a message is (see `PasteStore.saveImage`); null where this
+  /// machine does not have it, or keeps none.
+  String? _pastedImage(String digest, String mediaType) {
+    final directory = _pastesImages;
+    if (directory == null) return null;
+    final extension = switch (mediaType) {
+      'image/jpeg' => 'jpg',
+      'image/gif' => 'gif',
+      'image/webp' => 'webp',
+      _ => 'png',
+    };
+    final name = '${digest.substring(0, min(20, digest.length))}.$extension';
+    final path = p.join(directory(), name);
+    return File(path).existsSync() ? path : null;
   }
 
   /// Follows [body]'s request to [provider] for the [UsageLedger].

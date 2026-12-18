@@ -180,4 +180,39 @@ void main() {
     expect(jpeg, isNotNull);
     expect(jpeg!.length, lessThan(png.length ~/ 2));
   });
+
+  Future<({Uint8List bytes, String mediaType})?> picture(
+    WidgetTester tester,
+    img.Image source,
+  ) => tester.runAsync<({Uint8List bytes, String mediaType})?>(() async {
+    final codec = await ui.instantiateImageCodec(img.encodePng(source));
+    final image = (await codec.getNextFrame()).image;
+    codec.dispose();
+    try {
+      return await imageAsPicture(image);
+    } finally {
+      image.dispose();
+    }
+  });
+
+  testWidgets('a picture as a request carries it: JPEG when opaque', (
+    tester,
+  ) async {
+    final encoded = await picture(tester, _page(800, 500, numChannels: 4));
+    expect(encoded?.mediaType, 'image/jpeg');
+    expect(_isJpeg(encoded!.bytes), isTrue);
+  });
+
+  testWidgets('WebP when a pixel is transparent, and the alpha survives', (
+    tester,
+  ) async {
+    final clear = _page(800, 500, numChannels: 4);
+    clear.getPixel(10, 10).a = 0;
+    final encoded = await picture(tester, clear);
+    expect(encoded?.mediaType, 'image/webp');
+    final decoded = await tester.runAsync(() => _decode(encoded!.bytes));
+    final (width, height, pixels) = decoded!;
+    expect((width, height), (800, 500));
+    expect(pixels[(10 * 800 + 10) * 4 + 3], 0);
+  });
 }

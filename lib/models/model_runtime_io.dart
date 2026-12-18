@@ -23,6 +23,7 @@ import 'model_provider.dart';
 import 'model_providers.dart';
 import 'model_runtime.dart';
 import 'provider_accounts_io.dart';
+import 'proxy/image_offload_store.dart';
 import 'proxy/model_proxy.dart';
 import 'upstream.dart';
 
@@ -65,6 +66,14 @@ final ModelProxy _proxy = ModelProxy(
     path: () =>
         p.join(DataDirectory.current.path, 'cache', 'web-search-support.json'),
   ),
+  // Which pictures each conversation's DeepSeek requests stopped sending.
+  imageOffload: ImageOffloadStore(
+    () => p.join(DataDirectory.current.path, 'state', 'image-offload.json'),
+  ),
+  pastesImages: () => p.join(DataDirectory.current.pastesDir, 'images'),
+  // Each picture's request-sized copy, made once.
+  imageRevisions: () =>
+      p.join(DataDirectory.current.path, 'cache', 'image-revisions'),
   usage: () => UsageLedger.current,
 );
 
