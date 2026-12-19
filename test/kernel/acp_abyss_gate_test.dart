@@ -8,7 +8,6 @@ import 'package:baocode/kernel/antigravity/agy_runtime.dart';
 import 'package:baocode/kernel/antigravity/agy_transport_io.dart';
 import 'package:baocode/kernel/claude_code/claude_code_kernel.dart';
 import 'package:baocode/kernel/claude_code/claude_code_transport.dart';
-import 'package:baocode/kernel/kernel_event.dart';
 import 'package:baocode/kernel/kernel_types.dart';
 import 'package:baocode/models/model_provider.dart';
 import 'package:baocode/models/model_providers.dart';
@@ -264,22 +263,19 @@ void main() {
     );
 
     test(
-      'Abyss keeps Antigravity ACP closed when unified pre-execution approval cannot be guaranteed',
+      'Abyss supports Antigravity ACP (agy) and keeps legacy direct antigravity disabled',
       () {
+        expect(ProviderProtocol.agy.supportedInEdition, isTrue);
+        expect(AgyRuntime.local, isA<AgyRuntime>());
         if (AppEdition.isAbyss) {
-          expect(ProviderProtocol.agy.supportedInEdition, isFalse);
           expect(ProviderProtocol.antigravity.supportedInEdition, isFalse);
-          expect(() => AgyRuntime.local, throwsUnsupportedError);
-        } else {
-          expect(ProviderProtocol.agy.supportedInEdition, isTrue);
         }
       },
     );
 
     test(
-      'Abyss ClaudeCodeKernel refuses ProviderProtocol.agy sessions fail-closed',
+      'Abyss ClaudeCodeKernel offers and launches ProviderProtocol.agy even for non-desktop (mobile Link) sessions',
       () async {
-        if (!AppEdition.isAbyss) return;
         final agyProvider = ModelProvider.fromJson({
           'id': 'agy-1',
           'name': 'Antigravity',
@@ -289,7 +285,7 @@ void main() {
           ],
         })!;
         final providers = ModelProviders.memory(providers: [agyProvider]);
-        var started = false;
+        ClaudeLaunch? launched;
         final kernel = ClaudeCodeKernel(
           KernelDescriptor(
             id: 'claude-code',
@@ -300,32 +296,31 @@ void main() {
           ),
           KernelContext(
             cwd: Directory.current.path,
+            desktopInteractive: false,
             settings: {
               KernelChoiceKind.model.name: modelRef('agy-1', 'gemini-3-pro'),
             },
           ),
           providers: providers,
-          start: (_) async {
-            started = true;
-            throw StateError('should not launch');
+          start: (launch) async {
+            launched = launch;
+            throw const ClaudeUnavailable('stubbed launch');
           },
         );
         addTearDown(kernel.dispose);
 
-        final errors = <Object?>[];
-        final sub = kernel.events.listen((event) {
-          if (event is KernelInfoChanged &&
-              kernel.health.status == KernelHealthStatus.failed) {
-            errors.add(kernel.health.message);
-          }
-        });
-        addTearDown(sub.cancel);
+        expect(
+          kernel.model.options.map((o) => o.id),
+          contains(modelRef('agy-1', 'gemini-3-pro')),
+        );
+        expect(kernel.executionCore, 'agy');
+        expect(kernel.executionCoreLabel, 'Antigravity ACP');
 
         kernel.send(const KernelTurn(id: 'turn-1', text: 'run via acp'));
         await Future<void>.delayed(const Duration(milliseconds: 100));
-        expect(started, isFalse);
-        expect(kernel.health.status, KernelHealthStatus.failed);
-        expect(errors, isNotEmpty);
+        expect(launched, isNotNull);
+        expect(launched!.agy, isTrue);
+        expect(launched!.model, 'gemini-3-pro');
       },
     );
   });

@@ -2,14 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/acp.dart' as acp;
 import 'package:bao_websearch/bao_websearch.dart';
 import 'package:path/path.dart' as p;
 
-import '../kernel/antigravity/abyss_agy_preview_runtime.dart';
 import '../kernel/antigravity/agy_runtime.dart';
 import '../network/network_proxy_io.dart';
-import '../platform/app_edition.dart';
 import '../platform/data_dir.dart';
 import '../network/tls.dart';
 import '../usage/usage_ledger.dart';
@@ -95,12 +92,9 @@ Future<List<RemoteModel>> listUpstreamModels(
     return _antigravity.listModels(provider);
   }
   if (provider.protocol == ProviderProtocol.agy) {
-    final acp.AgyRuntime runtime = AppEdition.isAbyss
-        ? AbyssAgyPreviewRuntime.instance
-        : AgyRuntime.local;
     try {
       return [
-        for (final model in await runtime.models(refresh: true))
+        for (final model in await AgyRuntime.local.models(refresh: true))
           RemoteModel(
             model.id,
             label: model.label,

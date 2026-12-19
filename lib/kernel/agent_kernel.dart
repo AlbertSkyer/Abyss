@@ -506,12 +506,6 @@ abstract interface class ReportsExecutionCore {
   String? get executionCoreLabel;
 }
 
-/// Identifies a selected or persisted standalone desktop ACP preview before
-/// its first turn, so composers and non-desktop callers can keep it separate.
-abstract interface class ReportsStandaloneAcp {
-  bool get standaloneAcp;
-}
-
 /// The sessions a kernel has kept, by project.
 abstract interface class SessionCatalog {
   Future<List<ProjectRecord>> projects();

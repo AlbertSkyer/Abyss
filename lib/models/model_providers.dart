@@ -4,7 +4,6 @@ import 'package:flutter/foundation.dart';
 
 import '../channel/channel_setup.dart' show ChannelSetup;
 import '../kernel/claude_code/claude_core_setting.dart';
-import '../platform/app_edition.dart';
 import '../settings/user_settings.dart';
 import 'model_provider.dart';
 import 'secret_store.dart';
@@ -130,10 +129,6 @@ class ModelProviders extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// The standalone ACP account's verified model catalog is runtime state,
-  /// not credentials or model-provider configuration.
-  void refreshAcpPreviewAvailability() => notifyListeners();
-
   /// All of them, in the order they were added (or kept by [reorder]).
   List<ModelProvider> get providers => _cache ??= [
     for (final json in switch (_read(providersKey)) {
@@ -190,28 +185,6 @@ class ModelProviders extends ChangeNotifier {
             (id) => this.provider(id)?.protocol == ProviderProtocol.antigravity,
           );
 
-  /// Resolves the exact ACP selection without falling back to another
-  /// model. Availability and the account are checked by the guarded route.
-  (ModelProvider, ProviderModel)? resolveAbyssAcp(String? ref) {
-    final parsed = parseModelRef(ref);
-    if (parsed == null) return null;
-    final upstream = provider(parsed.provider);
-    if (upstream == null ||
-        !upstream.enabled ||
-        upstream.protocol != ProviderProtocol.agy) {
-      return null;
-    }
-    final model = upstream.model(parsed.model);
-    if (model == null ||
-        !model.enabled ||
-        model.missing ||
-        model.kind.generatesImages ||
-        upstream.protocolOf(model) != ProviderProtocol.agy) {
-      return null;
-    }
-    return (upstream, model);
-  }
-
   /// The provider and model [ref] (a [modelRef]) picks, if both are there;
   /// the provider's main model when the one picked is gone, or is an image
   /// model (not one to converse with).
@@ -220,9 +193,6 @@ class ModelProviders extends ChangeNotifier {
     if (parsed == null) return null;
     final provider = this.provider(parsed.provider);
     if (provider == null || !provider.protocol.supportedInEdition) return null;
-    if (AppEdition.isAbyss && provider.protocol == ProviderProtocol.agy) {
-      return resolveAbyssAcp(ref);
-    }
     ProviderModel? chat(String id) => switch (provider.model(id)) {
       final model?
           when !model.kind.generatesImages &&

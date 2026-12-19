@@ -11,11 +11,8 @@ import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart' show IdeMenuColors;
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
-import '../kernel/antigravity/abyss_agy_preview_runtime.dart'
-    show AbyssAgyPreviewRuntime;
 import '../kernel/antigravity/agy_runtime.dart'
     show AgyQuota, AgyRuntime, AgyUnavailable, agyLocalQuotaUpdates, maskEmail;
-import '../platform/app_edition.dart';
 import '../l10n/l10n.dart';
 import '../models/antigravity/agy_quota_windows.dart';
 import '../models/codex/codex_quota_format.dart';
@@ -85,11 +82,7 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   void _listen() {
     _providers = widget.providers ?? ModelProviders.current;
     _codex = widget.codex ?? codexService;
-    _agy =
-        widget.agy ??
-        (AppEdition.isAbyss
-            ? AbyssAgyPreviewRuntime.instance
-            : AgyRuntime.local);
+    _agy = widget.agy ?? AgyRuntime.local;
     widget.session.addListener(_sessionChanged);
     _providers.addListener(_providersChanged);
     _codex.addListener(_quotaChanged);

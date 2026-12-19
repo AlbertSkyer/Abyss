@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/acp.dart' as acp;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -16,9 +15,6 @@ import '../../ide/ide_menu.dart';
 import '../../icons/brand_logos.dart';
 import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
-import '../../kernel/antigravity/abyss_acp_desktop_host.dart';
-import '../../kernel/antigravity/abyss_acp_preview_settings.dart';
-import '../../kernel/antigravity/abyss_agy_preview_runtime.dart';
 import '../../kernel/antigravity/agy_runtime.dart';
 import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
@@ -99,8 +95,6 @@ class ModelsSettingsPage extends StatefulWidget {
     this.featured,
     this.magpie,
     this.claudeResets,
-    this.previewRuntime,
-    this.previewInstall,
     this.claudeSettingsGuard,
   });
 
@@ -111,15 +105,6 @@ class ModelsSettingsPage extends StatefulWidget {
   /// The limit resets of Claude Code's sign-in here; the app's when null.
   final ClaudeResetsService? claudeResets;
 
-  /// Abyss's standalone Antigravity ACP preview runtime, taken instead of
-  /// the production singleton ([AbyssAgyPreviewRuntime.instance]) — never
-  /// the legacy local runtime. Tests pass a fake here; the app leaves it
-  /// null.
-  final acp.AgyRuntime? previewRuntime;
-
-  /// Installs the preview's pinned official build, when the app's host does
-  /// it. Null where the runtime installs itself.
-  final AgyInstaller? previewInstall;
   /// Audit & restore guard for `~/.claude/settings.json`; the app's when null.
   final ClaudeSettingsGuard? claudeSettingsGuard;
 
@@ -289,8 +274,6 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
           codex: widget.codex ?? codexService,
           workspace: widget.workspace,
           magpie: _magpie,
-          previewRuntime: widget.previewRuntime,
-          previewInstall: widget.previewInstall,
           onBack: () => setState(() => _open = null),
           onOpen: (id) => setState(() => _open = id),
         );
@@ -543,10 +526,6 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
         SettingsGroup(
           title: l10n.modelsProviders,
           children: [
-            if (AppEdition.isAbyss && !abyssAcpSetupOffered)
-              _AbyssAcpUnavailableRow(
-                previewAvailable: AbyssAcpPreviewSettings.supported,
-              ),
             // Claude Code as set up on this machine: the CLI's alone, not
             // BaoCode's own core's.
             if (_providers.builtinAvailable)
@@ -604,16 +583,7 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                     else if (provider.protocol.usesAccounts)
                       l10n.modelsAccountCount(provider.accounts.length)
                     else if (provider.protocol == ProviderProtocol.agy)
-                      AppEdition.isAbyss
-                          ? (AbyssAgyPreviewRuntime.instance.signedInAccount ??
-                                (AbyssAcpPreviewSettings.supported
-                                    ? _abyssPreviewText(
-                                        context,
-                                        'ACP 独立预览',
-                                        'ACP preview',
-                                      )
-                                    : 'ACP'))
-                          : AgyRuntime.local.signedInAccount ?? 'ACP'
+                      AgyRuntime.local.signedInAccount ?? 'ACP'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
                     else
@@ -669,43 +639,6 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
       ],
     );
   }
-}
-
-/// The Abyss-specific preview copy, which has no generated strings: the same
-/// bilingual switch the row below uses.
-String _abyssPreviewText(BuildContext context, String zh, String en) =>
-    Localizations.localeOf(context).languageCode == 'zh' ? zh : en;
-
-class _AbyssAcpUnavailableRow extends StatelessWidget {
-  const _AbyssAcpUnavailableRow({this.previewAvailable = false});
-
-  /// Whether the standalone preview can be opted into here.
-  final bool previewAvailable;
-
-  @override
-  Widget build(BuildContext context) => previewAvailable
-      ? SettingsRow(
-          label: _abyssPreviewText(
-            context,
-            'ACP 独立预览',
-            'ACP standalone preview',
-          ),
-          description: _abyssPreviewText(
-            context,
-            '在 Antigravity 上游的设置里单独启用。提示词不是沙箱或执行前审批；'
-                '支持通过 MCP 接入 Abyss 常驻子代理团队。',
-            'Opt in separately on an Antigravity upstream\'s settings page. '
-                'The prompt is not a sandbox or a pre-execution approval; '
-                'supports Abyss persistent subagent teams via MCP.',
-          ),
-        )
-      : SettingsRow(
-          label: 'Antigravity ACP',
-          description: Localizations.localeOf(context).languageCode == 'zh'
-              ? '尚不可用：当前官方运行时未提供可验证的原生派工执行前限制。'
-              : 'Unavailable: the official runtime has no verified '
-                    'pre-execution restriction for native delegation.',
-        );
 }
 
 /// A model in the subagent pool: its name and upstream, a warning while
@@ -1177,20 +1110,12 @@ class ProviderSettingsPage extends StatefulWidget {
     this.codex,
     this.workspace,
     this.magpie,
-    this.previewRuntime,
-    this.previewInstall,
   });
 
   final ModelProviders providers;
   final ModelProvider provider;
   final ModelLister listModels;
   final VoidCallback onBack;
-
-  /// See [ModelsSettingsPage.previewRuntime].
-  final acp.AgyRuntime? previewRuntime;
-
-  /// See [ModelsSettingsPage.previewInstall].
-  final AgyInstaller? previewInstall;
 
   /// Opens upstream [id]'s page in its place: a copy of it, made.
   final ValueChanged<String>? onOpen;
@@ -1256,14 +1181,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
 
   /// Whether it follows magpie: its address and models are magpie's.
   bool get _follows => _provider.followsMagpie;
-
-  /// Whether this is Abyss's standalone ACP preview (where the protected
-  /// Abyss-hosted team path is not offered).
-  bool get _standalonePreview =>
-      AppEdition.isAbyss &&
-      _provider.protocol == ProviderProtocol.agy &&
-      AbyssAcpPreviewSettings.supported &&
-      !abyssAcpSetupOffered;
 
   @override
   void initState() {
@@ -1726,30 +1643,10 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         _connection(context),
         if (provider.protocol == ProviderProtocol.agy) ...[
           const SizedBox(height: 16),
-          if (!AppEdition.isAbyss)
-            AgySettingsGroup(
-              key: ValueKey(provider.id),
-              onModels: _mergeAgyModels,
-            )
-          else if (abyssAcpSetupOffered)
-            // The protected, Abyss-hosted team path, where a reviewed
-            // release offers one.
-            AgySettingsGroup(
-              key: ValueKey(provider.id),
-              onModels: _mergeAgyModels,
-              runtime: AbyssAcpDesktopHost.production!.setupRuntime,
-            )
-          else if (AbyssAcpPreviewSettings.supported)
-            // The standalone official preview: its own runtime and folder,
-            // never AgyRuntime.local.
-            AbyssAcpPreviewGroup(
-              key: ValueKey(provider.id),
-              onModels: _mergeAgyModels,
-              runtime: widget.previewRuntime,
-              install: widget.previewInstall,
-            )
-          else
-            const _AbyssAcpUnavailableRow(),
+          AgySettingsGroup(
+            key: ValueKey(provider.id),
+            onModels: _mergeAgyModels,
+          ),
         ],
         if (provider.protocol.usesAccounts) ...[
           const SizedBox(height: 16),
@@ -1784,12 +1681,8 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
 
   /// Speaks [protocol] from now on: a new provider's name, left as it was
   /// made, becomes ChatGPT's or Antigravity's when it is that.
-  static bool _canConfigure(ProviderProtocol protocol) {
-    if (AppEdition.isAbyss && protocol == ProviderProtocol.agy) {
-      return AbyssAcpPreviewSettings.supported || abyssAcpSetupOffered;
-    }
-    return protocol.supportedInEdition;
-  }
+  static bool _canConfigure(ProviderProtocol protocol) =>
+      protocol.supportedInEdition;
 
   Future<void> _setProtocol(ProviderProtocol protocol) {
     if (!_canConfigure(protocol)) return Future.value();
@@ -2142,14 +2035,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
               if (_canConfigure(value))
                 IdeMenuAction(
                   ModelsSettingsPage.protocolName(context, value),
-                  // In Abyss, the CLI is reachable only through the
-                  // standalone preview, which its settings opt into.
-                  enabled:
-                      value.selectable ||
-                      value == provider.protocol ||
-                      (AppEdition.isAbyss &&
-                          value == ProviderProtocol.agy &&
-                          AbyssAcpPreviewSettings.supported),
+                  enabled: value.selectable || value == provider.protocol,
                   checked: value == provider.protocol,
                   onSelected: () => unawaited(_setProtocol(value)),
                 ),
@@ -2358,17 +2244,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       title: l10n.modelsModelsGroup,
       description: l10n.modelsModelsDescription,
       children: [
-        if (_standalonePreview)
-          SettingsRow(
-            label: _abyssPreviewText(context, 'ACP 独立预览', 'Antigravity ACP'),
-            description: _abyssPreviewText(
-              context,
-              '模型来自官方账户目录。支持文字和图片、工作区上下文，并可在此直接拉取与测试模型。',
-              'Models come from the official account catalog. You can send '
-                  'text and images, pass workspace context, and fetch or test '
-                  'models here.',
-            ),
-          ),
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
           // The search above the buttons, which wrap when the page is narrow.

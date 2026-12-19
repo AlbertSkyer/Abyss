@@ -17,7 +17,6 @@ import '../icons/emoji_sheet.dart';
 import '../icons/icon_library.dart';
 import '../icons/project_icon.dart';
 import '../kernel/agent_kernel.dart';
-import '../kernel/antigravity/abyss_acp_preview_settings.dart';
 import '../kernel/claude_code/claude_core_setting.dart' show ClaudeCore;
 import '../kernel/kernel_registry.dart';
 import '../kernel/kernel_types.dart';
@@ -136,11 +135,8 @@ class AgentThread {
     this.pinned = false,
     this.archived = false,
     bool unread = false,
-    this.persistedStandaloneAcp = false,
   }) : _seenSeq = unread ? -1 : 0,
        _wantsTitle = record == null && _title.isEmpty;
-
-  final bool persistedStandaloneAcp;
 
   /// Its project: replaced by one of the new name when a workspace is
   /// renamed.
@@ -252,9 +248,6 @@ class AgentThread {
   void _markSeen() => _seenSeq = _session?.lastTurnEndSeq ?? 0;
 
   KernelDescriptor get kernel => _session?.kernel ?? _kernel;
-
-  /// Preview sessions are not accessible through Link or scheduled senders.
-  bool get standaloneAcp => _session?.standaloneAcp ?? persistedStandaloneAcp;
 
   ThreadStatus get status {
     final session = _session;
@@ -1093,10 +1086,6 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         project: project,
         kernel: kernel,
         record: session,
-        persistedStandaloneAcp:
-            AppEdition.isAbyss &&
-            _agentSettings[id]?[ClaudeCore.sessionKey] ==
-                AbyssAcpPreviewSettings.executionCore,
         title:
             _names[id] ??
             (session.title.isEmpty ? l10n().agentImageUntitled : session.title),

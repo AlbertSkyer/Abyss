@@ -717,11 +717,6 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     _ => null,
   };
 
-  bool get standaloneAcp => switch (_kernel) {
-    final ReportsStandaloneAcp kernel => kernel.standaloneAcp,
-    _ => false,
-  };
-
   /// The choice [kind] as it stands, e.g. for a new agent to start with.
   String? selected(KernelChoiceKind kind) => switch (kind) {
     KernelChoiceKind.model => models?.selected.id,

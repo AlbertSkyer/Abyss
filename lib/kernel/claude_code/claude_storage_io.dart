@@ -3,9 +3,7 @@ import 'dart:io';
 import 'package:bao_remote/local.dart';
 import 'package:path/path.dart' as p;
 
-import '../../platform/app_edition.dart';
 import '../../platform/data_dir.dart';
-import '../antigravity/abyss_agy_preview_runtime.dart';
 import '../antigravity/agy_transport_io.dart';
 import '../agent_kernel.dart';
 import 'claude_environment.dart' as local;
@@ -45,7 +43,6 @@ class ClaudeStorage implements SessionCatalog, MovesSessions {
       await AgyTransport.forget(
         id,
         configDir ?? await local.ClaudeEnvironment.configDir(),
-        runtime: AppEdition.isAbyss ? AbyssAgyPreviewRuntime.instance : null,
       );
     } on Object {
       // The conversation goes all the same.

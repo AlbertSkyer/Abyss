@@ -4,11 +4,8 @@ import 'package:flutter/foundation.dart' show ChangeNotifier, Listenable;
 
 import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
-import '../kernel/antigravity/abyss_agy_preview_runtime.dart'
-    show AbyssAgyPreviewRuntime;
 import '../kernel/antigravity/agy_runtime.dart'
     show AgyQuota, AgyRuntime, agyLocalQuotaUpdates, maskEmail;
-import '../platform/app_edition.dart';
 import '../kernel/kernel_types.dart';
 import '../models/antigravity/agy_quota_windows.dart';
 import '../models/codex/codex_service.dart';
@@ -27,11 +24,7 @@ class LinkQuota {
     required this.codex,
     AgyRuntime Function()? agy,
     Stream<AgyQuota?>? agyUpdates,
-  }) : _agy =
-           agy ??
-           (() => AppEdition.isAbyss
-               ? AbyssAgyPreviewRuntime.instance
-               : AgyRuntime.local),
+  }) : _agy = agy ?? (() => AgyRuntime.local),
        _agyChanges = _StreamListenable(agyUpdates ?? agyLocalQuotaUpdates);
 
   final ModelProviders providers;

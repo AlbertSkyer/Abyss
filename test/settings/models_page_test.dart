@@ -9,7 +9,6 @@ import 'package:baocode/ide/ide_back_button.dart';
 import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/models/featured_upstreams.dart';
 import 'package:baocode/theme/codicons.dart';
-import 'package:baocode/kernel/antigravity/abyss_acp_preview_settings.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
 import 'package:baocode/kernel/claude_code/claude_haiku.dart';
 import 'package:baocode/models/claude_resets.dart';
@@ -220,29 +219,6 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pump();
   }
-
-  testWidgets('the Antigravity ACP entry tells how it can be set up in Abyss', (
-    tester,
-  ) async {
-    await pump(tester);
-    if (AbyssAcpPreviewSettings.supported) {
-      // The standalone preview is offered where the protected team path
-      // is not; it is not opened from here.
-      expect(find.text('ACP standalone preview'), findsOneWidget);
-      expect(find.textContaining('not a sandbox'), findsOneWidget);
-      await tester.tap(find.text('ACP standalone preview'));
-      await tester.pump();
-    } else {
-      expect(find.text('Antigravity ACP'), findsOneWidget);
-      expect(
-        find.textContaining('no verified pre-execution restriction'),
-        findsOneWidget,
-      );
-      await tester.tap(find.text('Antigravity ACP'));
-      await tester.pump();
-    }
-    expect(find.text('Connection'), findsNothing);
-  }, skip: !AppEdition.isAbyss);
 
   testWidgets('the built-in provider is listed, hidden but not removed', (
     tester,

@@ -1,9 +1,6 @@
 import 'package:flutter/material.dart';
 
 import 'agent_kernel.dart';
-import 'antigravity/abyss_acp_desktop_host.dart';
-import 'antigravity/abyss_acp_preview_host.dart';
-import 'antigravity/abyss_acp_preview_settings.dart';
 import 'claude_code/agent_task_ledger.dart';
 import 'claude_code/claude_code_kernel.dart';
 import '../remote/remote_claude.dart';
@@ -16,30 +13,23 @@ abstract final class KernelRegistry {
     label: 'Claude Code',
     icon: Icons.auto_awesome_rounded,
     description: 'Anthropic’s coding agent',
-    create: (context) => _createClaude(context, AbyssAcpDesktopHost.production),
+    create: (context) => _createClaude(context),
     catalog: const ClaudeCatalog(),
   );
 
   @visibleForTesting
   static ClaudeCodeKernel createClaude(
     KernelContext context, {
-    required AbyssAcpDesktopHost abyssAcp,
     required Future<AgentTaskLedger> taskLedger,
-  }) => _createClaude(context, abyssAcp, taskLedger: taskLedger);
+  }) => _createClaude(context, taskLedger: taskLedger);
 
   static ClaudeCodeKernel _createClaude(
-    KernelContext context,
-    AbyssAcpDesktopHost? abyssAcp, {
+    KernelContext context, {
     Future<AgentTaskLedger>? taskLedger,
   }) => ClaudeCodeKernel(
     claudeCode,
     context,
-    abyssAcpHost: abyssAcp,
-    abyssAcpPreview: abyssAcp == null && AbyssAcpPreviewSettings.supported
-        ? AbyssAcpPreviewHost.instance
-        : null,
     taskLedger: taskLedger,
-    // Normal transports never handle an Abyss ACP selection.
     // On the project's host: this machine, or a remote one's.
     start: startClaude,
     readHistory: readClaudeHistory,

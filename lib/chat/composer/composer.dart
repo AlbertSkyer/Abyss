@@ -9,7 +9,6 @@ import 'package:flutter/services.dart';
 import 'package:bao_markdown/bao_markdown.dart';
 
 import '../../kernel/agent_kernel.dart';
-import '../../kernel/antigravity/abyss_acp_preview_settings.dart';
 import '../../kernel/claude_code/claude_haiku.dart' show ClaudeHaikuCancelled;
 import '../../kernel/kernel_types.dart';
 import '../../keybindings/chat_keybindings.dart';
@@ -2348,7 +2347,6 @@ class ChatComposerState extends State<ChatComposer>
                                 switch (session.executionCore) {
                                   'builtin' =>
                                     l10n.generalSettingsClaudeCoreBuiltin,
-                                  AbyssAcpPreviewSettings.executionCore ||
                                   'agy' => 'ACP',
                                   _ => 'CLI',
                                 },
