@@ -5,7 +5,11 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../../tool/build_windows.dart'
-    show checkWindowsIrohAbi, checkWindowsSqlite, mergeBuildEnvironment;
+    show
+        checkRemoteServerVersion,
+        checkWindowsIrohAbi,
+        checkWindowsSqlite,
+        mergeBuildEnvironment;
 
 void main() {
   test('rejects a loadable DLL missing the screen transport export', () {
@@ -206,6 +210,38 @@ function Stop-Process {
   test('empty override inherits the complete environment', () {
     final environment = mergeBuildEnvironment({'Path': r'C:\Tools'}, {});
     expect(environment, {'Path': r'C:\Tools'});
+  });
+
+  test('checkRemoteServerVersion accepts matching build and rejects stale', () async {
+    final scratch = await Directory.systemTemp.createTemp('remote-ver-');
+    addTearDown(() => scratch.delete(recursive: true));
+    final versionFile = File('${scratch.path}\\VERSION');
+
+    expect(
+      () => checkRemoteServerVersion(versionFile, '2.0.14+75'),
+      throwsArgumentError,
+    );
+
+    versionFile.writeAsStringSync('2.0.13.71-401701ac3504\n');
+    expect(
+      () => checkRemoteServerVersion(versionFile, '2.0.14+75'),
+      throwsA(
+        isA<ArgumentError>().having(
+          (e) => e.message,
+          'message',
+          allOf(contains('2.0.13.71-401701ac3504'), contains('2.0.14+75')),
+        ),
+      ),
+    );
+
+    versionFile.writeAsStringSync('2.0.14.75-\n');
+    expect(
+      () => checkRemoteServerVersion(versionFile, '2.0.14+75'),
+      throwsArgumentError,
+    );
+
+    versionFile.writeAsStringSync('2.0.14.75-abcdef123456\n');
+    checkRemoteServerVersion(versionFile, '2.0.14+75');
   });
 }
 

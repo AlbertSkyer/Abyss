@@ -351,6 +351,11 @@ Future<void> main(List<String> arguments) async {
           '(expected VERSION and abyss-server-*).',
         );
       }
+      try {
+        checkRemoteServerVersion(File('${remote.path}\\VERSION'), version.full);
+      } on ArgumentError catch (error) {
+        _fail('$error');
+      }
     } else {
       _step('Building the Abyss remote server');
       await _run(Platform.resolvedExecutable, [
@@ -374,6 +379,11 @@ Future<void> main(List<String> arguments) async {
     _step('Using the remote server already built');
     if (!File('${remote.path}\\servers.json').existsSync()) {
       _fail('No remote server built in ${remote.path}.');
+    }
+    try {
+      checkRemoteServerVersion(File('${remote.path}\\VERSION'), version.full);
+    } on ArgumentError catch (error) {
+      _fail('$error');
     }
   } else {
     _step('Building the remote server');
@@ -550,6 +560,23 @@ void checkWindowsSqlite(File dll, String arch) {
   if (sha256.convert(dll.readAsBytesSync()).toString() != hashes[arch]) {
     throw ArgumentError(
       '${dll.path} does not match the pinned SQLite for $arch.',
+    );
+  }
+}
+
+/// Rejects a cached remote server build whose VERSION does not match
+/// [appVersion] from pubspec.yaml (e.g. `2.0.14+75` -> `2.0.14.75-<hash>`).
+void checkRemoteServerVersion(File versionFile, String appVersion) {
+  if (!versionFile.existsSync()) {
+    throw ArgumentError('${versionFile.path} is missing.');
+  }
+  final actual = versionFile.readAsStringSync().trim();
+  final prefix = '${appVersion.replaceAll(RegExp(r'[^A-Za-z0-9._-]'), '.')}-';
+  if (!actual.startsWith(prefix) || actual.length <= prefix.length) {
+    throw ArgumentError(
+      '${versionFile.path} has remote server version "$actual", '
+      'which does not match pubspec.yaml version "$appVersion" '
+      '(expected prefix "$prefix"). Rebuild without --remote-built.',
     );
   }
 }
