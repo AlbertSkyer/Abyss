@@ -2,12 +2,13 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:bao_remote/local.dart' show AppPaths, ClaudeEnvironment;
+import 'package:bao_remote/local.dart' show AppPaths;
 import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:path/path.dart' as p;
 
 import '../../platform/data_dir.dart'
     show expandDataDirectory, writeFileAtomically;
+import '../claude_code/claude_environment.dart';
 import 'plugin_icon.dart' show maxPluginIconBytes;
 import 'plugin_locales.dart';
 import 'plugin_manifest.dart';

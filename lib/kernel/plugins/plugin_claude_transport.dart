@@ -14,12 +14,12 @@ import 'package:bao_remote/acp.dart'
         McpHttpServer,
         handoffReminder,
         handoffTranscript;
-import 'package:bao_remote/local.dart' show ClaudeEnvironment;
 import 'package:path/path.dart' as p;
 
 import '../../chat/chat_models.dart';
 import '../agent_kernel.dart';
 import '../claude_code/claude_code_transport.dart';
+import '../claude_code/claude_environment.dart';
 import '../extension_switches.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
