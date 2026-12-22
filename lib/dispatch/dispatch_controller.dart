@@ -224,8 +224,6 @@ Future<Map<String, String>> resolveDispatchProviderEnvironment({
 }) async {
   bool usable(ModelProvider provider, ProviderModel model) =>
       provider.enabled &&
-      provider.protocol != ProviderProtocol.agy &&
-      provider.protocolOf(model) != ProviderProtocol.agy &&
       provider.protocolOf(model).supportedInEdition &&
       model.enabled &&
       !model.missing &&

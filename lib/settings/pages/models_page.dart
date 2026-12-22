@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/foundation.dart';
@@ -15,7 +14,6 @@ import '../../ide/ide_menu.dart';
 import '../../icons/brand_logos.dart';
 import '../../icons/project_icon.dart';
 import '../../icons/project_icon_picker.dart';
-import '../../kernel/antigravity/agy_runtime.dart';
 import '../../kernel/claude_code/claude_settings_guard.dart';
 import '../../kernel/claude_code/claude_haiku.dart';
 import '../../l10n/l10n.dart';
@@ -43,7 +41,6 @@ import '../../chat/widgets/hover_builder.dart';
 import '../../chat/widgets/pixel_loader.dart';
 import '../../workspace/workspace.dart';
 import '../../workspace/window_controls.dart';
-import 'agy_settings.dart';
 import 'claude_settings_guard_dialog.dart';
 import 'codex_import_dialog.dart';
 import 'featured_upstreams_strip.dart';
@@ -68,8 +65,7 @@ const modelTestPrompt =
     'No commas, no newlines, no explanation.';
 
 /// Tests [model] as a session reaches it: through Claude Code (the
-/// provider's environment, the proxy, the upstream), or over ACP for
-/// [ProviderProtocol.agy] models.
+/// provider's environment, the proxy, the upstream).
 Future<ClaudeTimedAnswer> testModelThroughClaudeCode(
   ModelProvider provider,
   ProviderModel model, {
@@ -149,7 +145,6 @@ class ModelsSettingsPage extends StatefulWidget {
       ProviderProtocol.gemini => l10n.modelsProtocolGemini,
       ProviderProtocol.codex => 'ChatGPT (Codex)',
       ProviderProtocol.antigravity => 'Antigravity',
-      ProviderProtocol.agy => 'Antigravity ACP',
     };
   }
 
@@ -544,7 +539,8 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
             if (_claudeSettingsGuard.audit case final audit?
                 when audit.hasOverrides)
               _ClaudeSettingsWarningRow(
-                count: audit.overrides.length,
+                fileCount: audit.fileOverrides.length,
+                envCount: audit.environmentOverrides.length,
                 onReview: () => unawaited(
                   showClaudeSettingsGuardDialog(
                     context,
@@ -582,8 +578,6 @@ class _ModelsSettingsPageState extends State<ModelsSettingsPage> {
                           : _hostAndPort(provider)
                     else if (provider.protocol.usesAccounts)
                       l10n.modelsAccountCount(provider.accounts.length)
-                    else if (provider.protocol == ProviderProtocol.agy)
-                      AgyRuntime.local.signedInAccount ?? 'ACP'
                     else if (provider.host.isEmpty)
                       l10n.modelsProviderNoUrl
                     else
@@ -1555,7 +1549,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       style: SettingsText.title,
     );
     final actions = [
-      if (!_follows && provider.protocol != ProviderProtocol.agy)
+      if (!_follows)
         IdeHover(
           message: l10n.modelsDuplicateProviderDescription,
           child: IdeButton(
@@ -1606,24 +1600,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     child: _page(context),
   );
 
-  void _mergeAgyModels(List<RemoteModel> listed) {
-    final now = _providerNow;
-    final merged = mergeModelList(
-      now.models,
-      listed,
-      // Listed first: all of them on.
-      enable: now.models.isEmpty
-          ? {for (final model in listed) model.id}
-          : const {},
-      follow: true,
-    );
-    if (jsonEncode([for (final m in merged) m.toJson()]) ==
-        jsonEncode([for (final m in now.models) m.toJson()])) {
-      return;
-    }
-    unawaited(_save(now.copyWith(models: merged)));
-  }
-
   Widget _page(BuildContext context) {
     final l10n = context.l10n;
     final provider = _provider;
@@ -1641,13 +1617,6 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         _header(context),
         const SizedBox(height: 16),
         _connection(context),
-        if (provider.protocol == ProviderProtocol.agy) ...[
-          const SizedBox(height: 16),
-          AgySettingsGroup(
-            key: ValueKey(provider.id),
-            onModels: _mergeAgyModels,
-          ),
-        ],
         if (provider.protocol.usesAccounts) ...[
           const SizedBox(height: 16),
           ListenableBuilder(
@@ -1657,24 +1626,21 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ],
         const SizedBox(height: 16),
         _models(context),
-        // Antigravity's models are its CLI's alone: no roles to give them.
-        if (provider.protocol != ProviderProtocol.agy) ...[
-          const SizedBox(height: 16),
-          SettingsFolding(
-            title: l10n.modelsRoles,
-            description: l10n.modelsRolesDescription,
-            open: _rolesOpen,
-            onToggle: () => setState(() => _rolesOpen = !_rolesOpen),
-            children: _roles(context),
-          ),
-          const SizedBox(height: 16),
-          SettingsFolding(
-            title: l10n.modelsAdvanced,
-            open: _advancedOpen,
-            onToggle: () => setState(() => _advancedOpen = !_advancedOpen),
-            children: _advanced(context),
-          ),
-        ],
+        const SizedBox(height: 16),
+        SettingsFolding(
+          title: l10n.modelsRoles,
+          description: l10n.modelsRolesDescription,
+          open: _rolesOpen,
+          onToggle: () => setState(() => _rolesOpen = !_rolesOpen),
+          children: _roles(context),
+        ),
+        const SizedBox(height: 16),
+        SettingsFolding(
+          title: l10n.modelsAdvanced,
+          open: _advancedOpen,
+          onToggle: () => setState(() => _advancedOpen = !_advancedOpen),
+          children: _advanced(context),
+        ),
       ],
     );
   }
@@ -1691,7 +1657,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
       switch (protocol) {
         case ProviderProtocol.codex:
           provider = provider.copyWith(name: 'ChatGPT');
-        case ProviderProtocol.antigravity || ProviderProtocol.agy:
+        case ProviderProtocol.antigravity:
           provider = provider.copyWith(name: 'Antigravity');
         default:
           break;
@@ -2024,9 +1990,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
     return [
       SettingsRow(
         label: l10n.modelsProtocol,
-        description: provider.protocol == ProviderProtocol.agy
-            ? l10n.agyProtocolDescription
-            : l10n.modelsProtocolDescription,
+        description: l10n.modelsProtocolDescription,
         trailing: SettingsDropdown(
           current: protocol,
           semanticLabel: l10n.modelsChoiceLabel(l10n.modelsProtocol, protocol),
@@ -2042,8 +2006,7 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
           ],
         ),
       ),
-      if (!provider.protocol.usesAccounts &&
-          provider.protocol != ProviderProtocol.agy) ...[
+      if (!provider.protocol.usesAccounts) ...[
         SettingsRow(
           label: l10n.modelsBaseUrl,
           description: switch (provider.protocol) {
@@ -2100,31 +2063,30 @@ class _ProviderSettingsPageState extends State<ProviderSettingsPage> {
         ),
         ..._customUrls(context),
       ],
-      if (provider.protocol != ProviderProtocol.agy)
-        SettingsRow(
-          label: l10n.modelsTest,
-          below: [
-            if (_testing)
-              Text(l10n.modelsTesting, style: SettingsText.description)
-            else if (_testResult case final result?)
-              SelectableText(
-                result,
-                style: SettingsText.description.copyWith(
-                  color: _testFailed
-                      ? themeColors['errorForeground']
-                      : AppColors.added,
-                ),
+      SettingsRow(
+        label: l10n.modelsTest,
+        below: [
+          if (_testing)
+            Text(l10n.modelsTesting, style: SettingsText.description)
+          else if (_testResult case final result?)
+            SelectableText(
+              result,
+              style: SettingsText.description.copyWith(
+                color: _testFailed
+                    ? themeColors['errorForeground']
+                    : AppColors.added,
               ),
-          ],
-          trailing: IdeButton(
-            label: l10n.modelsTest,
-            icon: Codicons.plug,
-            secondary: true,
-            onPressed: _testing || !provider.connected
-                ? null
-                : () => unawaited(_test()),
-          ),
+            ),
+        ],
+        trailing: IdeButton(
+          label: l10n.modelsTest,
+          icon: Codicons.plug,
+          secondary: true,
+          onPressed: _testing || !provider.connected
+              ? null
+              : () => unawaited(_test()),
         ),
+      ),
     ];
   }
 
@@ -3592,20 +3554,27 @@ class _FieldState extends State<_Field> {
 }
 
 /// Persistent banner inside Settings → Models when `~/.claude/settings.json`
-/// contains external takeover or override entries.
+/// or the process environment contains external takeover or override entries.
 class _ClaudeSettingsWarningRow extends StatelessWidget {
   const _ClaudeSettingsWarningRow({
-    required this.count,
+    required this.fileCount,
+    required this.envCount,
     required this.onReview,
   });
 
-  final int count;
+  final int fileCount;
+  final int envCount;
   final VoidCallback onReview;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
     final warning = themeColors['editorWarning.foreground'];
+    final message = switch ((fileCount > 0, envCount > 0)) {
+      (true, true) => l10n.claudeSettingsGuardBannerBoth(fileCount, envCount),
+      (true, false) => l10n.claudeSettingsGuardBanner(fileCount),
+      _ => l10n.claudeSettingsGuardEnvBanner(envCount),
+    };
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
       child: Row(
@@ -3614,7 +3583,7 @@ class _ClaudeSettingsWarningRow extends StatelessWidget {
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              l10n.claudeSettingsGuardBanner(count),
+              message,
               style: SettingsText.description.copyWith(
                 color: SettingsColors.textPrimary,
               ),
@@ -3622,7 +3591,9 @@ class _ClaudeSettingsWarningRow extends StatelessWidget {
           ),
           const SizedBox(width: 12),
           IdeButton(
-            label: l10n.claudeSettingsGuardReview,
+            label: fileCount > 0
+                ? l10n.claudeSettingsGuardReview
+                : l10n.claudeSettingsGuardReviewEnv,
             secondary: true,
             onPressed: onReview,
           ),

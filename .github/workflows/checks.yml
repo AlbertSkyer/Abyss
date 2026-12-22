@@ -45,6 +45,8 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -59,8 +61,13 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
         run: |
-          git fetch --no-tags --depth=1 origin "$BASE"
-          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$BASE" HEAD -- '*.dart')
+          if git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            REF="HEAD^1"
+          else
+            REF="$BASE"
+            git fetch --no-tags --depth=1 origin "$REF"
+          fi
+          mapfile -t files < <(git diff --name-only --diff-filter=ACMR "$REF" HEAD -- '*.dart')
           if [ ${#files[@]} -eq 0 ]; then
             echo "No Dart file changed"
             exit 0
@@ -69,6 +76,81 @@ jobs:
             echo "::error::Not formatted: run dart format on the files above"
             exit 1
           fi
+
+  kernels:
+    name: Kernels
+    if: github.event_name == 'pull_request' || github.event_name == 'push' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 2
+      - id: changes
+        name: Check whether kernel files changed
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          BEFORE: ${{ github.event.before }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [ "$EVENT" = "pull_request" ] && git rev-parse --verify -q HEAD^2 >/dev/null 2>&1; then
+            REF="HEAD^1"
+          else
+            REF="$BASE"
+            if [ "$EVENT" = "push" ]; then
+              REF="$BEFORE"
+            fi
+            if [ -z "$REF" ] || [ "$REF" = "0000000000000000000000000000000000000000" ] || ! git fetch --no-tags --depth=1 origin "$REF"; then
+              echo "run=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          fi
+          if [ -n "$(git diff --name-only "$REF" HEAD -- kernels assets/kernel_host tool/bundle_kernel_host.dart tool/publish_plugins.dart lib/kernel/plugins/plugin_registry.dart)" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            if [ -n "$(git diff --name-only "$REF" HEAD -- kernels/host kernels/sdk kernels/acp lib/kernel/plugins/plugin_process_io.dart)" ] \
+              && [ -z "$(git diff --name-only "$REF" HEAD -- lib/kernel/plugins/plugin_registry.dart)" ]; then
+              echo "::notice::Plugin host contract files changed without bumping pluginHostApi in lib/kernel/plugins/plugin_registry.dart. Confirm the change is strictly additive/backward-compatible; bump pluginHostApi only for breaking host-contract changes."
+            fi
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "No kernel files changed; skipping."
+          fi
+      - if: steps.changes.outputs.run == 'true'
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.2
+      - if: steps.changes.outputs.run == 'true'
+        name: Run Bun kernel tests
+        working-directory: kernels
+        run: bun test
+      - if: steps.changes.outputs.run == 'true'
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+          pub-cache: true
+      # `dart run tool/bundle_kernel_host.dart` runs bao_iroh's build hook.
+      - id: iroh
+        if: steps.changes.outputs.run == 'true'
+        uses: ./.github/actions/bao-iroh-prebuilt
+      - if: steps.changes.outputs.run == 'true' && steps.iroh.outputs.hit != 'true'
+        uses: ./.github/actions/setup-rust
+      - if: steps.changes.outputs.run == 'true'
+        run: flutter pub get
+      - if: steps.changes.outputs.run == 'true'
+        name: Verify bundled kernel host assets
+        run: dart run tool/bundle_kernel_host.dart --check
+      - if: steps.changes.outputs.run == 'true'
+        name: Smoke-test inlined official plugins against stub sdk/acp
+        run: |
+          tmp=$(mktemp -d)
+          trap 'rm -rf "$tmp"' EXIT
+          dart run tool/publish_plugins.dart --out "$tmp" --no-sign --smoke
 
   test:
     name: Test ${{ matrix.dir }}${{ matrix.shard != '' && format(' ({0}/4)', matrix.shard) || '' }}

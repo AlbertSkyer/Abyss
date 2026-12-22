@@ -540,8 +540,8 @@ final class _WorkerRun {
     if (launch.settingsPath != null) {
       unsafe('The launch reads flag settings from an unverified file.');
     }
-    if (launch.agy) {
-      unsafe('The launch is an Antigravity ACP session.');
+    if (launch.pluginId != null) {
+      unsafe('The launch is a plugin session.');
     }
     if (launch.builtinCore) {
       unsafe('The launch is a built-in core session.');

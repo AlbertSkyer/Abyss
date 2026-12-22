@@ -10,17 +10,17 @@ import '../chat/panels/limit_reset_panel.dart' show resetTime;
 import '../chat/widgets/hover_builder.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart' show IdeMenuColors;
-import '../kernel/agent_kernel.dart' show KernelChoiceKind;
-import '../kernel/antigravity/agy_runtime.dart'
-    show AgyQuota, AgyRuntime, AgyUnavailable, agyLocalQuotaUpdates, maskEmail;
+import '../kernel/agent_kernel.dart' show KernelCapability, KernelChoiceKind;
+import '../kernel/kernel_types.dart' show KernelOption;
+import '../kernel/plugins/kernel_plugin_manager.dart';
 import '../l10n/l10n.dart';
-import '../models/antigravity/agy_quota_windows.dart';
 import '../models/codex/codex_quota_format.dart';
 import '../models/codex/codex_service.dart';
 import '../models/codex/codex_usage.dart';
 import '../models/model_provider.dart';
 import '../models/model_providers.dart';
 import '../models/model_runtime.dart' show codexService;
+import '../models/plugin_quota_windows.dart';
 import '../theme/app_theme.dart';
 import '../theme/codicons.dart';
 import '../theme/theme_optical_widgets.dart';
@@ -34,6 +34,45 @@ import '../theme/workbench_theme.dart' show themeColors;
 /// Kept fresh while shown: the account a reply came from by its headers,
 /// the others asked again each [CodexService.usageMaxAge], and as a
 /// window of one starts over.
+typedef _PluginQuotaTarget = ({
+  KernelPluginManager manager,
+  String pluginId,
+  String? modelId,
+  String? host,
+});
+
+bool _pluginHasQuota(
+  KernelPluginManager manager,
+  String pluginId,
+  String? host,
+) {
+  final record = manager.findByKernelId(pluginId);
+  if (record != null) {
+    if (!record.enabled) return false;
+    if (record.manifest.capabilities.contains(KernelCapability.quota) ||
+        record.manifest.capabilities.contains(KernelCapability.accounts)) {
+      return true;
+    }
+  }
+  final canonicalId = record?.id ?? pluginId;
+  return manager.quotaOf(canonicalId, host: host) != null ||
+      manager.accountsOf(canonicalId, host: host) != null;
+}
+
+bool _pluginUsesAccounts(
+  KernelPluginManager manager,
+  String pluginId,
+  String? host,
+) {
+  final record = manager.findByKernelId(pluginId);
+  if (record != null &&
+      record.enabled &&
+      record.manifest.capabilities.contains(KernelCapability.accounts)) {
+    return true;
+  }
+  return manager.accountsOf(record?.id ?? pluginId, host: host) != null;
+}
+
 class ChatQuotaBar extends StatefulWidget {
   const ChatQuotaBar({
     super.key,
@@ -41,16 +80,14 @@ class ChatQuotaBar extends StatefulWidget {
     required this.branch,
     this.providers,
     this.codex,
-    this.agy,
-    this.agyUpdates,
+    this.plugins,
   });
 
   final ChatSession session;
   final Widget branch;
   final ModelProviders? providers;
   final CodexService? codex;
-  final AgyRuntime? agy;
-  final Stream<AgyQuota?>? agyUpdates;
+  final KernelPluginManager? plugins;
 
   @override
   State<ChatQuotaBar> createState() => _ChatQuotaBarState();
@@ -60,13 +97,14 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     with WidgetsBindingObserver {
   late ModelProviders _providers;
   late CodexService _codex;
-  late AgyRuntime _agy;
-  StreamSubscription<AgyQuota?>? _agySub;
-  final _agyRevision = ValueNotifier<int>(0);
-  String? _agyError;
+  KernelPluginManager? _plugins;
+  Listenable? _pluginQuotaChanges;
 
   /// The provider of the model picked, when its accounts are shown.
   String? _providerId;
+
+  /// The plugin (`<pluginId>\u0000<host>`) picked, when its quota is shown.
+  String? _pluginKey;
   String? _modelId;
   Timer? _poll;
   Timer? _reset;
@@ -82,26 +120,40 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   void _listen() {
     _providers = widget.providers ?? ModelProviders.current;
     _codex = widget.codex ?? codexService;
-    _agy = widget.agy ?? AgyRuntime.local;
     widget.session.addListener(_sessionChanged);
     _providers.addListener(_providersChanged);
     _codex.addListener(_quotaChanged);
-    _agySub = (widget.agyUpdates ?? agyLocalQuotaUpdates).listen((_) {
-      _agyError = null;
-      _agyRevision.value++;
-      if (mounted) _quotaChanged();
-    });
+    KernelPluginManager.currentChanges.addListener(_currentPluginsChanged);
+    _attachPlugins(widget.plugins ?? KernelPluginManager.current);
     _providerId = _provider?.id;
+    _pluginKey = _pluginKeyOf(_pluginTarget);
     _modelId = _model;
     _watch();
+  }
+
+  void _attachPlugins(KernelPluginManager? next) {
+    if (identical(_plugins, next)) return;
+    _detachPlugins();
+    _plugins = next;
+    if (next == null) return;
+    next.addListener(_pluginsChanged);
+    _pluginQuotaChanges = next.quotaChanges;
+    _pluginQuotaChanges!.addListener(_quotaChanged);
+  }
+
+  void _detachPlugins() {
+    _plugins?.removeListener(_pluginsChanged);
+    _pluginQuotaChanges?.removeListener(_quotaChanged);
+    _plugins = null;
+    _pluginQuotaChanges = null;
   }
 
   void _unlisten(ChatSession session) {
     session.removeListener(_sessionChanged);
     _providers.removeListener(_providersChanged);
     _codex.removeListener(_quotaChanged);
-    unawaited(_agySub?.cancel());
-    _agySub = null;
+    KernelPluginManager.currentChanges.removeListener(_currentPluginsChanged);
+    _detachPlugins();
   }
 
   @override
@@ -110,8 +162,7 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     if (oldWidget.session != widget.session ||
         oldWidget.providers != widget.providers ||
         oldWidget.codex != widget.codex ||
-        oldWidget.agy != widget.agy ||
-        oldWidget.agyUpdates != widget.agyUpdates) {
+        oldWidget.plugins != widget.plugins) {
       _unlisten(oldWidget.session);
       _listen();
     }
@@ -121,44 +172,74 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _unlisten(widget.session);
-    _agyRevision.dispose();
     _poll?.cancel();
     _reset?.cancel();
     super.dispose();
   }
 
   /// The provider of the model picked, when it has quota shown here
-  /// (ChatGPT/Antigravity accounts, or Antigravity CLI).
+  /// (ChatGPT or Antigravity Cloud Code accounts).
   ModelProvider? get _provider {
-    final ref = parseModelRef(widget.session.selected(KernelChoiceKind.model));
+    final raw = widget.session.selected(KernelChoiceKind.model);
+    if (parsePluginModelRef(raw) != null) return null;
+    final ref = parseModelRef(raw);
     return switch (_providers.provider(ref?.provider)) {
       final provider?
-          when (provider.protocol.usesAccounts &&
-                  provider.accounts.isNotEmpty) ||
-              provider.protocol == ProviderProtocol.agy =>
+          when provider.protocol.usesAccounts && provider.accounts.isNotEmpty =>
         provider,
       _ => null,
     };
   }
 
-  /// The model picked, by its id at its provider.
-  String? get _model =>
-      parseModelRef(widget.session.selected(KernelChoiceKind.model))?.model;
+  /// The plugin of the model picked, when it supports or reports quota.
+  _PluginQuotaTarget? get _pluginTarget {
+    final manager = _plugins;
+    if (manager == null) return null;
+    final ref = parsePluginModelRef(
+      widget.session.selected(KernelChoiceKind.model),
+    );
+    if (ref == null) return null;
+    // Plugins run locally on desktop even for remote SSH/WSL projects.
+    const String? host = null;
+    final record = manager.findByKernelId(ref.pluginId);
+    final canonicalId = record?.id ?? ref.pluginId;
+    if (!_pluginHasQuota(manager, canonicalId, host)) return null;
+    return (
+      manager: manager,
+      pluginId: canonicalId,
+      modelId: ref.modelId,
+      host: host,
+    );
+  }
 
-  /// The session tells of each streamed word: only another provider or
+  static String? _pluginKeyOf(_PluginQuotaTarget? target) =>
+      target == null ? null : '${target.pluginId}\u0000${target.host ?? ''}';
+
+  /// The model picked, by its id at its provider or plugin.
+  String? get _model {
+    final raw = widget.session.selected(KernelChoiceKind.model);
+    if (parsePluginModelRef(raw) case final ref?) return ref.modelId;
+    return parseModelRef(raw)?.model;
+  }
+
+  /// The session tells of each streamed word: only another provider, plugin, or
   /// model picked matters here (the windows shown are the model's, where
   /// an account's quota is of some); the account a reply took, the quota
   /// tells.
   void _sessionChanged() {
     final id = _provider?.id;
+    final pluginKey = _pluginKeyOf(_pluginTarget);
     final model = _model;
-    if (id == _providerId && model == _modelId) return;
+    if (id == _providerId && pluginKey == _pluginKey && model == _modelId) {
+      return;
+    }
     _modelId = model;
-    if (id == _providerId) {
+    if (id == _providerId && pluginKey == _pluginKey) {
       setState(() {});
       return;
     }
     _providerId = id;
+    _pluginKey = pluginKey;
     setState(() {});
     _watch();
   }
@@ -170,8 +251,23 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     _watch();
   }
 
+  void _currentPluginsChanged() {
+    if (widget.plugins != null || !mounted) return;
+    _attachPlugins(KernelPluginManager.current);
+    _pluginsChanged();
+  }
+
+  void _pluginsChanged() {
+    final nextKey = _pluginKeyOf(_pluginTarget);
+    final changedTarget = nextKey != _pluginKey;
+    _pluginKey = nextKey;
+    if (mounted) setState(() {});
+    if (changedTarget) _watch();
+  }
+
   /// One learned may start over at another time.
   void _quotaChanged() {
+    if (!mounted) return;
     setState(() {});
     _watch(ask: false);
   }
@@ -192,33 +288,75 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   /// starts over. None while the app is hidden.
   void _watch({bool ask = true}) {
     final provider = _provider;
-    if (provider == null || _hidden) {
+    final plugin = provider == null ? _pluginTarget : null;
+    if ((provider == null && plugin == null) || _hidden) {
       _poll?.cancel();
       _poll = null;
       _reset?.cancel();
       _reset = null;
       return;
     }
-    if (ask) _refresh(provider);
+    if (ask) {
+      if (provider != null) {
+        _refreshProvider(provider);
+      } else if (plugin != null) {
+        final key = _pluginKeyOf(plugin);
+        // Defer out of initState/didUpdateWidget/listener ticks because
+        // KernelPluginManager.refreshPluginQuota notifies synchronously.
+        scheduleMicrotask(() {
+          if (!mounted || _hidden || _pluginKeyOf(_pluginTarget) != key) return;
+          _refreshPlugin(plugin);
+        });
+      }
+    }
     _poll ??= Timer.periodic(CodexService.usageMaxAge, (_) {
-      if (_provider case final provider?) _refresh(provider);
+      if (_provider case final p?) {
+        _refreshProvider(p);
+      } else if (_pluginTarget case final t?) {
+        _refreshPlugin(t);
+      }
     });
     _reset?.cancel();
     _reset = null;
     final now = DateTime.now();
     DateTime? next;
-    if (provider.protocol == ProviderProtocol.agy) {
-      final quota = _agy.cachedQuota;
-      for (final window
-          in quota == null
-              ? const <CodexWindow>[]
-              : agyQuotaToCodexUsage(quota).windows) {
-        if (window.resetsAt case final at?
-            when at.isAfter(now) && (next == null || at.isBefore(next))) {
-          next = at;
+    if (plugin != null) {
+      final accounts = plugin.manager.accountsOf(
+        plugin.pluginId,
+        host: plugin.host,
+      );
+      if (accounts != null && accounts.accounts.isNotEmpty) {
+        for (final account in accounts.accounts) {
+          final acctQuota = account.quotaSnapshot;
+          for (final at in [
+            ?account.limitedUntilDateTime,
+            for (final window
+                in acctQuota == null
+                    ? const <CodexWindow>[]
+                    : pluginQuotaWindows(acctQuota))
+              ?window.resetsAt,
+          ]) {
+            if (at.isAfter(now) && (next == null || at.isBefore(next))) {
+              next = at;
+            }
+          }
+        }
+      } else {
+        final quota = plugin.manager.quotaOf(
+          plugin.pluginId,
+          host: plugin.host,
+        );
+        for (final window
+            in quota == null
+                ? const <CodexWindow>[]
+                : pluginQuotaWindows(quota)) {
+          if (window.resetsAt case final at?
+              when at.isAfter(now) && (next == null || at.isBefore(next))) {
+            next = at;
+          }
         }
       }
-    } else {
+    } else if (provider != null) {
       for (final account in provider.accounts) {
         for (final at in [
           ?_codex.limitedUntil(provider.id, account.id),
@@ -242,25 +380,35 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
     }
   }
 
-  void _refresh(ModelProvider provider, {bool force = false}) {
-    if (provider.protocol == ProviderProtocol.agy) {
+  void _refreshPlugin(_PluginQuotaTarget plugin, {bool force = false}) {
+    if (_pluginUsesAccounts(plugin.manager, plugin.pluginId, plugin.host)) {
       unawaited(
-        _agy
-            .quota(refresh: force)
-            .then((_) {
-              _agyError = null;
-              _agyRevision.value++;
-              if (mounted) _quotaChanged();
-            })
+        plugin.manager
+            .refreshPluginAccounts(
+              plugin.pluginId,
+              refresh: force,
+              host: plugin.host,
+            )
             .catchError((Object error) {
-              _agyError = error is AgyUnavailable ? error.message : '$error';
-              _agyRevision.value++;
-              if (mounted) setState(() {});
-              debugPrint('Quota of ${provider.name} not asked: $error');
+              debugPrint(
+                'Accounts of plugin ${plugin.pluginId} not asked: $error',
+              );
+              return null;
             }),
       );
       return;
     }
+    unawaited(
+      plugin.manager
+          .refreshPluginQuota(plugin.pluginId, force: force, host: plugin.host)
+          .catchError((Object error) {
+            debugPrint('Quota of plugin ${plugin.pluginId} not asked: $error');
+            return null;
+          }),
+    );
+  }
+
+  void _refreshProvider(ModelProvider provider, {bool force = false}) {
     unawaited(
       _codex.refreshUsage(provider, force: force).catchError((Object error) {
         // Each account's failure is kept as its error.
@@ -272,7 +420,10 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
   @override
   Widget build(BuildContext context) {
     final provider = _provider;
-    if (provider == null) return widget.branch;
+    final plugin = provider == null ? _pluginTarget : null;
+    if (provider == null && plugin == null) return widget.branch;
+    final sessionOptions =
+        widget.session.models?.options ?? const <KernelOption>[];
     return LayoutBuilder(
       builder: (context, constraints) => Wrap(
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -290,13 +441,19 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
               constraints: BoxConstraints(maxWidth: constraints.maxWidth - 2),
               child: _QuotaPill(
                 provider: provider,
+                plugin: plugin,
                 codex: _codex,
-                agy: _agy,
-                agyListenable: _agyRevision,
-                agyError: () => _agyError,
                 session: widget.session.sessionId,
                 model: _model,
-                onRefresh: () => _refresh(provider, force: true),
+                rawModel: widget.session.selected(KernelChoiceKind.model),
+                sessionOptions: sessionOptions,
+                onRefresh: () {
+                  if (provider != null) {
+                    _refreshProvider(provider, force: true);
+                  } else if (plugin != null) {
+                    _refreshPlugin(plugin, force: true);
+                  }
+                },
               ),
             ),
           ),
@@ -310,25 +467,25 @@ class _ChatQuotaBarState extends State<ChatQuotaBar>
 class _QuotaPill extends StatefulWidget {
   const _QuotaPill({
     required this.provider,
+    required this.plugin,
     required this.codex,
-    required this.agy,
-    required this.agyListenable,
-    required this.agyError,
     required this.session,
     required this.model,
+    required this.rawModel,
+    required this.sessionOptions,
     required this.onRefresh,
   });
 
-  final ModelProvider provider;
+  final ModelProvider? provider;
+  final _PluginQuotaTarget? plugin;
   final CodexService codex;
-  final AgyRuntime agy;
-  final Listenable agyListenable;
-  final String? Function() agyError;
   final String? session;
 
   /// The model picked: where an account's quota is of some models
   /// (Antigravity's groups), only those it draws on show.
   final String? model;
+  final String? rawModel;
+  final List<KernelOption> sessionOptions;
   final VoidCallback onRefresh;
 
   @override
@@ -373,83 +530,198 @@ class _QuotaPillState extends State<_QuotaPill> {
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
     final provider = widget.provider;
+    final plugin = widget.plugin;
     final codex = widget.codex;
     final now = DateTime.now();
-    final inUse = [
-      for (final account in provider.accounts)
-        if (account.enabled && !codex.signedOut(provider.id, account.id))
-          account,
-    ];
-    final free = inUse
-        .where(
-          (account) =>
-              codex.limitedUntilFor(
-                provider.id,
-                account.id,
-                model: widget.model,
-              ) ==
-              null,
-        )
-        .length;
-    final current = codex.accountForModel(
-      provider,
-      session: widget.session,
-      model: widget.model,
-    );
-    final back = codex.backAtFor(provider, model: widget.model);
-    final usage = current == null ? null : codex.usage(provider.id, current.id);
+    final String heading;
     final String label;
     final bool warn;
-    if (provider.protocol == ProviderProtocol.agy) {
-      final quota = widget.agy.cachedQuota;
-      final windows = quota == null
-          ? const <CodexWindow>[]
-          : agyQuotaWindowsFor(quota, widget.model, models: provider.models);
-      final until = agyQuotaLimitedUntil(windows, now);
-      if (until != null) {
-        warn = true;
-        label = l10n.quotaBarBackAt(resetTime(until.toLocal(), l10n, now: now));
-      } else if (quota == null || windows.isEmpty) {
-        warn = false;
-        label = l10n.modelsAccountQuotaUnknown;
-      } else {
-        final codexUsage = agyQuotaToCodexUsage(quota);
-        label = [
-          for (final (i, window) in windows.indexed)
-            l10n.quotaBarWindowLeft(
-              quotaLabelBeforeText(
-                l10n,
-                _windowName(l10n, codexUsage, window, i),
-              ),
-              window.leftPercent.round(),
-            ),
-        ].join(' · ');
-        warn = windows.any((window) => window.usedPercent >= 90);
-      }
-    } else if (back != null) {
-      warn = true;
-      label = l10n.quotaBarAllOut(resetTime(back.toLocal(), l10n, now: now));
-    } else if (current == null) {
-      warn = true;
-      label = l10n.quotaBarNone;
-    } else {
-      label = [
-        if (provider.accounts.length > 1)
-          ?_names(provider.accounts)[current.id],
-        if (usage == null || usage.windows.isEmpty)
-          l10n.modelsAccountQuotaUnknown
-        else
-          for (final (i, window) in usage.windowsFor(widget.model).indexed)
-            l10n.quotaBarWindowLeft(
-              quotaLabelBeforeText(l10n, _windowName(l10n, usage, window, i)),
-              window.leftPercent.round(),
-            ),
-        if (inUse.length > 1) l10n.quotaBarAvailable(free, inUse.length),
-      ].join(' · ');
-      warn = (usage?.windowsFor(widget.model) ?? const <CodexWindow>[]).any(
-        (window) => window.usedPercent >= 90,
+    if (plugin != null) {
+      final manager = plugin.manager;
+      final record = manager.findByKernelId(plugin.pluginId);
+      heading =
+          record?.manifest.labelFor(locale) ??
+          manager.endpointOf(plugin.pluginId)?.label ??
+          plugin.pluginId;
+      final options = <KernelOption>[
+        ...manager.cachedModelsOf(plugin.pluginId, host: plugin.host),
+        ...widget.sessionOptions,
+      ];
+      final accountsSnap = manager.accountsOf(
+        plugin.pluginId,
+        host: plugin.host,
       );
+      if (accountsSnap != null && accountsSnap.accounts.isNotEmpty) {
+        final inUse = [
+          for (final account in accountsSnap.accounts)
+            if (account.enabled &&
+                account.status != PluginAccountStatus.signedOut)
+              account,
+        ];
+        DateTime? untilFor(PluginAccountInfo account) {
+          final acctQuota = account.quotaSnapshot;
+          final w = acctQuota == null
+              ? const <CodexWindow>[]
+              : pluginQuotaWindowsFor(
+                  acctQuota,
+                  widget.rawModel ?? widget.model,
+                  options: options,
+                  locale: locale,
+                );
+          final wu = pluginQuotaLimitedUntil(w, now);
+          final eu = account.limitedUntilDateTime;
+          if (eu != null && eu.isAfter(now)) {
+            return wu == null || eu.isAfter(wu) ? eu : wu;
+          }
+          return wu;
+        }
+
+        final free = inUse.where((a) => untilFor(a) == null).length;
+        DateTime? back;
+        if (inUse.isNotEmpty && free == 0) {
+          for (final a in inUse) {
+            final u = untilFor(a);
+            if (u != null && (back == null || u.isBefore(back))) back = u;
+          }
+        }
+        final current =
+            accountsSnap.activeAccount ??
+            (inUse.isNotEmpty ? inUse.first : null);
+        if (back != null) {
+          warn = true;
+          label = l10n.quotaBarAllOut(
+            resetTime(back.toLocal(), l10n, now: now),
+          );
+        } else if (current == null) {
+          warn = true;
+          label = l10n.quotaBarNone;
+        } else {
+          final acctQuota = current.quotaSnapshot;
+          final windows = acctQuota == null
+              ? const <CodexWindow>[]
+              : pluginQuotaWindowsFor(
+                  acctQuota,
+                  widget.rawModel ?? widget.model,
+                  options: options,
+                  locale: locale,
+                );
+          final codexUsage = acctQuota == null
+              ? null
+              : pluginQuotaToCodexUsage(acctQuota, locale: locale, now: now);
+          final shortLabel = current.label.characters.length > 16
+              ? '${current.label.characters.take(15)}…'
+              : current.label;
+          label = [
+            if (accountsSnap.accounts.length > 1) shortLabel,
+            if (codexUsage == null || windows.isEmpty)
+              l10n.modelsAccountQuotaUnknown
+            else
+              for (final (i, window) in windows.indexed)
+                l10n.quotaBarWindowLeft(
+                  quotaLabelBeforeText(
+                    l10n,
+                    _windowName(l10n, codexUsage, window, i),
+                  ),
+                  window.leftPercent.round(),
+                ),
+            if (inUse.length > 1) l10n.quotaBarAvailable(free, inUse.length),
+          ].join(' · ');
+          warn = windows.any((window) => window.usedPercent >= 90);
+        }
+      } else {
+        final quota = manager.quotaOf(plugin.pluginId, host: plugin.host);
+        final windows = quota == null
+            ? const <CodexWindow>[]
+            : pluginQuotaWindowsFor(
+                quota,
+                widget.rawModel ?? widget.model,
+                options: options,
+                locale: locale,
+              );
+        final until = pluginQuotaLimitedUntil(windows, now);
+        if (until != null) {
+          warn = true;
+          label = l10n.quotaBarBackAt(
+            resetTime(until.toLocal(), l10n, now: now),
+          );
+        } else if (quota == null || windows.isEmpty) {
+          warn = false;
+          label = l10n.modelsAccountQuotaUnknown;
+        } else {
+          final codexUsage = pluginQuotaToCodexUsage(
+            quota,
+            locale: locale,
+            now: now,
+          );
+          label = [
+            for (final (i, window) in windows.indexed)
+              l10n.quotaBarWindowLeft(
+                quotaLabelBeforeText(
+                  l10n,
+                  _windowName(l10n, codexUsage, window, i),
+                ),
+                window.leftPercent.round(),
+              ),
+          ].join(' · ');
+          warn = windows.any((window) => window.usedPercent >= 90);
+        }
+      }
+    } else {
+      final activeProvider = provider!;
+      heading = activeProvider.name;
+      final inUse = [
+        for (final account in activeProvider.accounts)
+          if (account.enabled &&
+              !codex.signedOut(activeProvider.id, account.id))
+            account,
+      ];
+      final free = inUse
+          .where(
+            (account) =>
+                codex.limitedUntilFor(
+                  activeProvider.id,
+                  account.id,
+                  model: widget.model,
+                ) ==
+                null,
+          )
+          .length;
+      final current = codex.accountForModel(
+        activeProvider,
+        session: widget.session,
+        model: widget.model,
+      );
+      final back = codex.backAtFor(activeProvider, model: widget.model);
+      final usage = current == null
+          ? null
+          : codex.usage(activeProvider.id, current.id);
+      if (back != null) {
+        warn = true;
+        label = l10n.quotaBarAllOut(resetTime(back.toLocal(), l10n, now: now));
+      } else if (current == null) {
+        warn = true;
+        label = l10n.quotaBarNone;
+      } else {
+        label = [
+          if (activeProvider.accounts.length > 1)
+            ?_names(activeProvider.accounts)[current.id],
+          if (usage == null || usage.windows.isEmpty)
+            l10n.modelsAccountQuotaUnknown
+          else
+            for (final (i, window) in usage.windowsFor(widget.model).indexed)
+              l10n.quotaBarWindowLeft(
+                quotaLabelBeforeText(l10n, _windowName(l10n, usage, window, i)),
+                window.leftPercent.round(),
+              ),
+          if (inUse.length > 1) l10n.quotaBarAvailable(free, inUse.length),
+        ].join(' · ');
+        warn = (usage?.windowsFor(widget.model) ?? const <CodexWindow>[]).any(
+          (window) => window.usedPercent >= 90,
+        );
+      }
     }
     final color = warn ? AppColors.caution : AppColors.textFaint;
     final colors = themeColors;
@@ -520,7 +792,7 @@ class _QuotaPillState extends State<_QuotaPill> {
         },
         child: Semantics(
           button: true,
-          label: '${provider.name}: $label',
+          label: '$heading: $label',
           excludeSemantics: true,
           child: pill,
         ),
@@ -532,12 +804,12 @@ class _QuotaPillState extends State<_QuotaPill> {
       onTapOutside: () => _setOpen(false),
       builder: (context) => _QuotaPanel(
         provider: provider,
+        plugin: plugin,
         codex: codex,
-        agy: widget.agy,
-        agyListenable: widget.agyListenable,
-        agyError: widget.agyError,
         session: widget.session,
         model: widget.model,
+        rawModel: widget.rawModel,
+        sessionOptions: widget.sessionOptions,
         onRefresh: widget.onRefresh,
       ),
       child: TapRegion(groupId: _tapRegion, child: pill),
@@ -565,52 +837,99 @@ String _windowName(
 class _QuotaPanel extends StatelessWidget {
   const _QuotaPanel({
     required this.provider,
+    required this.plugin,
     required this.codex,
-    required this.agy,
-    required this.agyListenable,
-    required this.agyError,
     required this.session,
     required this.model,
+    required this.rawModel,
+    required this.sessionOptions,
     required this.onRefresh,
   });
 
-  final ModelProvider provider;
+  final ModelProvider? provider;
+  final _PluginQuotaTarget? plugin;
   final CodexService codex;
-  final AgyRuntime agy;
-  final Listenable agyListenable;
-  final String? Function() agyError;
   final String? session;
   final String? model;
+  final String? rawModel;
+  final List<KernelOption> sessionOptions;
   final VoidCallback onRefresh;
 
   @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final isAgy = provider.protocol == ProviderProtocol.agy;
+    final locale =
+        Localizations.maybeLocaleOf(context)?.toLanguageTag() ?? 'en';
+    final plugin = this.plugin;
+    final listenable = plugin != null
+        ? Listenable.merge([plugin.manager, plugin.manager.quotaChanges])
+        : codex;
     // Its quota as it comes: in the overlay, it is not built again with
     // the pill.
     return ListenableBuilder(
-      listenable: isAgy ? agyListenable : codex,
+      listenable: listenable,
       builder: (context, _) {
-        final current = isAgy
-            ? null
-            : codex
-                  .accountForModel(provider, session: session, model: model)
-                  ?.id;
-        final agyQuota = isAgy ? agy.cachedQuota : null;
-        final agyUsage = agyQuota == null
-            ? null
-            : agyQuotaToCodexUsage(agyQuota);
-        final rawEmail = isAgy ? agy.signedInAccount?.trim() : null;
-        final agyAccount = rawEmail != null && rawEmail.isNotEmpty
-            ? maskEmail(rawEmail)
-            : provider.name;
-        final agyLimited = agyQuota == null
-            ? null
-            : agyQuotaLimitedUntil(
-                agyQuotaWindowsFor(agyQuota, model, models: provider.models),
-                DateTime.now(),
-              );
+        final String heading;
+        final String? current;
+        String? pluginAccount;
+        CodexUsage? pluginUsage;
+        String? pluginError;
+        DateTime? pluginLimited;
+        PluginAccountsSnapshot? pluginAccounts;
+        List<KernelOption> pluginOptions = const [];
+        if (plugin != null) {
+          final manager = plugin.manager;
+          final record = manager.findByKernelId(plugin.pluginId);
+          heading =
+              record?.manifest.labelFor(locale) ??
+              manager.endpointOf(plugin.pluginId)?.label ??
+              plugin.pluginId;
+          pluginOptions = <KernelOption>[
+            ...manager.cachedModelsOf(plugin.pluginId, host: plugin.host),
+            ...sessionOptions,
+          ];
+          pluginAccounts = manager.accountsOf(
+            plugin.pluginId,
+            host: plugin.host,
+          );
+          current = pluginAccounts?.activeAccount?.id;
+          if (pluginAccounts == null || pluginAccounts.accounts.isEmpty) {
+            final quota = manager.quotaOf(plugin.pluginId, host: plugin.host);
+            pluginUsage = quota == null
+                ? null
+                : pluginQuotaToCodexUsage(quota, locale: locale);
+            final rawEmail =
+                quota?.account?.trim() ??
+                manager
+                    .statusOf(plugin.pluginId, host: plugin.host)
+                    ?.account
+                    ?.trim();
+            pluginAccount = rawEmail != null && rawEmail.isNotEmpty
+                ? maskPluginAccount(rawEmail)
+                : heading;
+            pluginError = manager.quotaError(
+              plugin.pluginId,
+              host: plugin.host,
+            );
+            pluginLimited = quota == null
+                ? null
+                : pluginQuotaLimitedUntil(
+                    pluginQuotaWindowsFor(
+                      quota,
+                      rawModel ?? model,
+                      options: pluginOptions,
+                      locale: locale,
+                    ),
+                    DateTime.now(),
+                  );
+          }
+        } else {
+          final activeProvider = provider!;
+          heading = activeProvider.name;
+          current = codex
+              .accountForModel(activeProvider, session: session, model: model)
+              ?.id;
+        }
         return OpticalDialogSurface.wrap(
           width: 320,
           constraints: const BoxConstraints(maxHeight: 420),
@@ -634,7 +953,7 @@ class _QuotaPanel extends StatelessWidget {
                   children: [
                     Expanded(
                       child: Text(
-                        provider.name,
+                        heading,
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
                         style: TextStyle(
@@ -660,27 +979,77 @@ class _QuotaPanel extends StatelessWidget {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      if (isAgy)
+                      if (plugin != null &&
+                          pluginAccounts != null &&
+                          pluginAccounts.accounts.isNotEmpty)
+                        for (final account in pluginAccounts.accounts)
+                          () {
+                            final acctQuota = account.quotaSnapshot;
+                            final acctUsage = acctQuota == null
+                                ? null
+                                : pluginQuotaToCodexUsage(
+                                    acctQuota,
+                                    locale: locale,
+                                  );
+                            final now = DateTime.now();
+                            final wu = acctQuota == null
+                                ? null
+                                : pluginQuotaLimitedUntil(
+                                    pluginQuotaWindowsFor(
+                                      acctQuota,
+                                      rawModel ?? model,
+                                      options: pluginOptions,
+                                      locale: locale,
+                                    ),
+                                    now,
+                                  );
+                            final eu = account.limitedUntilDateTime;
+                            final limited =
+                                eu != null &&
+                                    eu.isAfter(now) &&
+                                    (wu == null || eu.isAfter(wu))
+                                ? eu
+                                : wu;
+                            return _AccountQuota(
+                              key: ValueKey(
+                                'plugin:${plugin.pluginId}:${account.id}',
+                              ),
+                              account: ProviderAccount(
+                                id: account.id,
+                                email: maskPluginAccount(account.label),
+                                plan: account.plan,
+                                enabled:
+                                    account.enabled &&
+                                    account.status !=
+                                        PluginAccountStatus.signedOut,
+                              ),
+                              current: account.id == current,
+                              usage: acctUsage,
+                              error: account.error,
+                              limitedUntil: limited,
+                            );
+                          }()
+                      else if (plugin != null)
                         _AccountQuota(
                           account: ProviderAccount(
-                            id: 'agy',
-                            email: agyAccount,
+                            id: 'plugin:${plugin.pluginId}',
+                            email: pluginAccount ?? heading,
                           ),
                           current: false,
-                          usage: agyUsage,
-                          error: agyError(),
-                          limitedUntil: agyLimited,
+                          usage: pluginUsage,
+                          error: pluginError,
+                          limitedUntil: pluginLimited,
                         )
                       else
-                        for (final account in provider.accounts)
+                        for (final account in provider!.accounts)
                           _AccountQuota(
                             key: ValueKey(account.id),
                             account: account,
                             current: account.id == current,
-                            usage: codex.usage(provider.id, account.id),
-                            error: codex.error(provider.id, account.id),
+                            usage: codex.usage(provider!.id, account.id),
+                            error: codex.error(provider!.id, account.id),
                             limitedUntil: codex.limitedUntilFor(
-                              provider.id,
+                              provider!.id,
                               account.id,
                               model: model,
                             ),

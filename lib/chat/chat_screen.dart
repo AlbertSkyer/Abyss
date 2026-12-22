@@ -12,6 +12,7 @@ import '../base/mouse_navigation.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_notifications.dart';
 import '../platform/native_path.dart';
+import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_code_translator.dart'
     show ClaudeTranslator;
 import '../kernel/kernel_types.dart';
@@ -21,8 +22,8 @@ import '../models/model_welcome.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../platform/app_edition.dart';
-import '../remote/remote_agy_card.dart' show RemoteAgySetupCard;
 import '../remote/remote_location.dart';
+import '../remote/remote_plugin_setup_card.dart' show RemotePluginSetupCard;
 import '../remote/remote_status.dart' show ClaudeInstallBanner, SshHostBanner;
 import '../stash/stash_actions.dart';
 import '../stash/stash_store.dart';
@@ -1817,17 +1818,18 @@ class _ChatScreenState extends State<ChatScreen>
               Builder(
                 builder: (context) {
                   final location = _session.kernelContext.cwd;
-                  final model = _session.models?.selected.id;
-                  final agyController = RemoteAgySetupCard.resolveController(
-                    location: location,
-                    model: model,
-                  );
+                  final model = _session.selected(KernelChoiceKind.model);
+                  final pluginSetupController =
+                      RemotePluginSetupCard.resolveController(
+                        location: location,
+                        model: model,
+                      );
                   Widget buildPanels(BuildContext context) {
                     final health = _session.health;
                     final suppressHealth =
-                        RemoteAgySetupCard.suppressesHealthBanner(
+                        RemotePluginSetupCard.suppressesHealthBanner(
                           health,
-                          agyController,
+                          pluginSetupController,
                         );
                     final showHealthBanner =
                         HealthBanner.shows(health) && !suppressHealth;
@@ -1856,15 +1858,15 @@ class _ChatScreenState extends State<ChatScreen>
                         // Claude Code being downloaded for this machine, or put
                         // on a remote project's host.
                         ClaudeInstallBanner(location: location),
-                        // Remote SSH Antigravity ACP setup (confirm install,
-                        // progress, and inline headless OAuth sign-in).
-                        // Suppressed while an unrelated HealthBanner is shown
-                        // so the two banners never stack.
+                        // Remote SSH/WSL plugin setup (confirm install,
+                        // progress, and sign-in). Suppressed while an
+                        // unrelated HealthBanner is shown so the two banners
+                        // never stack.
                         if (!showHealthBanner)
-                          RemoteAgySetupCard(
+                          RemotePluginSetupCard(
                             location: location,
                             model: model,
-                            controller: agyController,
+                            controller: pluginSetupController,
                             onReady: () {
                               if (HealthBanner.shows(_session.health)) {
                                 _session.restart();
@@ -1875,11 +1877,11 @@ class _ChatScreenState extends State<ChatScreen>
                     );
                   }
 
-                  if (agyController == null) {
+                  if (pluginSetupController == null) {
                     return buildPanels(context);
                   }
                   return ListenableBuilder(
-                    listenable: agyController,
+                    listenable: pluginSetupController,
                     builder: (context, _) => buildPanels(context),
                   );
                 },
@@ -1893,7 +1895,9 @@ class _ChatScreenState extends State<ChatScreen>
                 BaoBashHint(bash: bash),
               // Reset credits of the model's ChatGPT accounts about to
               // expire: a plan to use them.
-              ResetCreditsHint(model: _session.models?.selected.id),
+              ResetCreditsHint(
+                model: _session.selected(KernelChoiceKind.model),
+              ),
               _PanelSlot(
                 child: switch (_session.pendingInteraction) {
                   final AgentApprovalRequest _ when AppEdition.isAbyss => null,

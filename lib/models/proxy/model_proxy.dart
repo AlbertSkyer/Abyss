@@ -388,7 +388,6 @@ class ModelProxy {
             !exact.enabled ||
             exact.missing ||
             exact.kind.generatesImages ||
-            found.protocolOf(exact) == ProviderProtocol.agy ||
             found.protocolOf(exact) == ProviderProtocol.antigravity) {
           return await _fail(
             response,
@@ -1057,7 +1056,10 @@ class ModelProxy {
       await _fail(response, 501, 'ChatGPT accounts are not available here');
       return null;
     }
-    prepareCodexRequest(outgoing);
+    prepareCodexRequest(
+      outgoing,
+      supportedEfforts: provider.model(modelId)?.efforts,
+    );
     final cacheKey = promptCacheKey(body, header: sessionHeader);
     // The user's own headers on the Codex backend too, with the same
     // session and model variables.

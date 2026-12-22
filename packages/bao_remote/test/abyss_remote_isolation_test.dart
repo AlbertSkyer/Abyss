@@ -333,38 +333,6 @@ void main() {
         ),
         throwsA(isA<ClaudeUnavailable>()),
       );
-      await expectLater(
-        pair.client.startClaude(
-          cwd: temp.path,
-          arguments: const [],
-          core: 'agy',
-        ),
-        throwsA(isA<ClaudeUnavailable>()),
-      );
-      await expectLater(
-        pair.client.agyVersion(),
-        throwsA(isA<ClaudeUnavailable>()),
-      );
-      await expectLater(
-        pair.client.agyModels(),
-        throwsA(isA<ClaudeUnavailable>()),
-      );
-      await expectLater(
-        pair.client.agySignOut(),
-        throwsA(isA<ClaudeUnavailable>()),
-      );
-      await expectLater(
-        pair.client.agyDeleteSession('s1'),
-        throwsA(isA<ClaudeUnavailable>()),
-      );
-      await expectLater(
-        pair.client.agySwarmSnapshot('sw1'),
-        throwsA(isA<ClaudeUnavailable>()),
-      );
-      await expectLater(
-        pair.client.agySwarmTranscript('c1'),
-        throwsA(isA<ClaudeUnavailable>()),
-      );
     });
 
     test('claude/start CLI launch strips BAOCODE_CLAUDE_DATA_PATH and pins CLAUDE_CONFIG_DIR + ABYSS_CLAUDE_DATA_PATH even when launch args try to override them', () async {
@@ -754,7 +722,7 @@ void main() {
               p.absolute('packages', 'bao_remote', 'bin', 'baocode_server.dart'),
             );
       final dart = _findDartExecutable();
-      for (final subcommand in const ['agent', 'agy']) {
+      for (final subcommand in const ['agent']) {
         final result = await Process.run(dart, [
           '-DAPP_EDITION=Abyss',
           scriptFile,
