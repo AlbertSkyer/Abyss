@@ -72,7 +72,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     Future<Map<String, String>> Function()? environment,
     Future<bool> Function(Uri url)? onOpenUrl,
     this._channelFactoryFor,
-    this.modelRefreshTimeout = const Duration(seconds: 5),
+    this.modelRefreshTimeout = const Duration(seconds: 12),
     AppVersion? appVersion,
     this._hostApi = pluginHostApi,
     this._baselineGeneration = pluginBaselineGeneration,
@@ -982,7 +982,8 @@ class IoKernelPluginManager extends KernelPluginManager {
     final prevEfforts = _cachedEfforts[key];
     final prevContexts = _cachedContexts[key];
     final prevFast = _cachedFast[key];
-    final modelsChanged = !listEquals(prevModels, normalizedModels);
+    final modelsChanged =
+        normalizedModels.isNotEmpty && !listEquals(prevModels, normalizedModels);
     final effortsChanged =
         normalizedEfforts.isNotEmpty &&
         !_effortMapsEqual(prevEfforts, normalizedEfforts);

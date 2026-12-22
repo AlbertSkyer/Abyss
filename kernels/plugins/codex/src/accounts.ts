@@ -728,7 +728,9 @@ export const codexAccountsHandler: KernelAccountsHandler = {
   async add(ctx, params, signal): Promise<PluginAccountActionResult> {
     const store = codexAccountStoreFor(ctx);
     store.adoptAmbientIfNeeded(ctx.env);
-    const stagingHome = mkdtempSync(path.join(tmpdir(), "baocode-codex-add-"));
+    const dataBase = ctx.dataDir ? path.basename(ctx.dataDir).toLowerCase() : "";
+    const tempPrefix = `${dataBase === "abyss" ? "abyss" : "baocode"}-codex-add-`;
+    const stagingHome = mkdtempSync(path.join(tmpdir(), tempPrefix));
     try {
       const userHome = (ctx.env.HOME ?? ctx.env.USERPROFILE ?? homedir()).trim();
       const ambientHome =
@@ -788,7 +790,20 @@ export const codexAccountsHandler: KernelAccountsHandler = {
             ),
       };
     } finally {
-      rmSync(stagingHome, { recursive: true, force: true });
+      try {
+        rmSync(stagingHome, {
+          recursive: true,
+          force: true,
+          maxRetries: 5,
+          retryDelay: 100,
+        });
+      } catch (cleanupErr) {
+        ctx.log?.("warn", "Codex addAccount staging cleanup failed", {
+          error: redactDiagnostics(
+            cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+          ),
+        });
+      }
     }
   },
 

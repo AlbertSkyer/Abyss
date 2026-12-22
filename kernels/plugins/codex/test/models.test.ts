@@ -242,11 +242,11 @@ describe("Codex model discovery", () => {
     expect(result.fastByModel["no-tier-metadata"]).toBeUndefined();
   });
 
-  test("interrupts a hung server within the desktop's five-second budget", async () => {
+  test("interrupts a hung server within the configured timeout budget", async () => {
     const { ctx, assertClosed } = picker("timeout");
     const start = Date.now();
-    await expect(getModels(ctx)).rejects.toThrow("timed out");
-    expect(Date.now() - start).toBeLessThan(5_000);
+    await expect(getModels(ctx, { timeoutMs: 1_500 })).rejects.toThrow("timed out");
+    expect(Date.now() - start).toBeLessThan(3_000);
     assertClosed();
-  }, 6_000);
+  }, 5_000);
 });

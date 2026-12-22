@@ -203,11 +203,21 @@ export async function listModels(client: CodexClient): Promise<CodexModelList> {
   };
 }
 
-/** Read the picker without creating a thread. The host allows five seconds,
+/** Default timeout for `getModels` (leaves headroom under the host's 12s budget). */
+export const GET_MODELS_TIMEOUT_MS = 10_000;
+
+/** Read the picker without creating a thread. The host allows 12 seconds,
  * including up to ~1 second for terminating an unresponsive CLI. */
-export async function getModels(ctx: KernelHostContext): Promise<ModelListResult> {
+export async function getModels(
+  ctx: KernelHostContext,
+  opts?: { refresh?: boolean; timeoutMs?: number },
+): Promise<ModelListResult> {
+  const effectiveTimeoutMs =
+    typeof opts?.timeoutMs === "number" && Number.isFinite(opts.timeoutMs) && opts.timeoutMs > 0
+      ? opts.timeoutMs
+      : GET_MODELS_TIMEOUT_MS;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 3_500);
+  const timer = setTimeout(() => controller.abort(), effectiveTimeoutMs);
   let client: CodexClient | undefined;
   try {
     client = await openCodex(ctx, controller.signal);
@@ -222,7 +232,10 @@ export async function getModels(ctx: KernelHostContext): Promise<ModelListResult
       ...(Object.keys(fastByModel).length > 0 ? { fastByModel } : {}),
     };
   } catch (error) {
-    if (controller.signal.aborted) throw new Error("Codex model discovery timed out");
+    if (controller.signal.aborted) {
+      ctx.log?.("warn", "Codex model discovery timed out", { timeoutMs: effectiveTimeoutMs });
+      throw new Error("Codex model discovery timed out");
+    }
     if (client && error instanceof CodexRpcError && error.code === -32601) {
       return {
         models: [...DEFAULT_MODELS],

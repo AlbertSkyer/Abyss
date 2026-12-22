@@ -1543,7 +1543,8 @@ class PluginClaudeTransport implements ClaudeCodeTransport {
         });
       }
     }
-    if (plugin case final SelectsModel s) {
+    if (plugin case final SelectsModel s
+        when plugin.health.status == KernelHealthStatus.ready) {
       final models = s.model.options;
       final efforts = _extractEfforts(plugin);
       final contexts = _extractContexts(plugin);

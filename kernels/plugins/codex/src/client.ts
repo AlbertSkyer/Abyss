@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { resolveSpawnCommand, type RpcId } from "@baocode/kernel-sdk";
 
 const CODEX_WINDOWS_PLATFORMS: Record<string, { triple: string; pkg: string }> = {
@@ -34,7 +34,30 @@ export function resolveCodexSpawnCommand(
   },
 ): CodexSpawnResolution {
   const platform = opts?.platform ?? process.platform;
-  const resolved = resolveSpawnCommand(executable, args, {
+  let effectiveExecutable = executable;
+  if (platform === "win32" && /\.exe$/i.test(executable)) {
+    // Author Software NVM4W / similar shim proxies live in `<nvmRoot>\.shim\codex.exe`
+    // or `<nvmRoot>\.nodejs\codex.exe` and delegate through `cmd.exe /c`, which fails
+    // when `<nvmRoot>` contains spaces (e.g. `Author Software`) and args contain quotes
+    // (e.g. `-c mcp_servers.baocode={url = "..."}`). Prefer the active install's `.cmd`
+    // shim so `resolveSpawnCommand` unwraps directly to the native `codex.exe`.
+    const exeDir = dirname(executable);
+    const dirName = basename(exeDir).toLowerCase();
+    if (dirName === ".shim" || dirName === ".nodejs") {
+      const nvmRoot = dirname(exeDir);
+      const baseName = basename(executable).replace(/\.exe$/i, "");
+      for (const candidate of [
+        join(nvmRoot, ".link", "nodejs", `${baseName}.cmd`),
+        join(nvmRoot, "installs", "nodejs", `${baseName}.cmd`),
+      ]) {
+        if (existsSync(candidate)) {
+          effectiveExecutable = candidate;
+          break;
+        }
+      }
+    }
+  }
+  const resolved = resolveSpawnCommand(effectiveExecutable, args, {
     env: opts?.env,
     platform,
     runtimeFallback: opts?.runtimeFallback,

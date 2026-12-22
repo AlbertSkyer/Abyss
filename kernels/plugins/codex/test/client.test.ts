@@ -270,6 +270,42 @@ describe("Codex app-server transport", () => {
         expect(viaNative.args).toEqual(args);
         expect(viaNative.env).toEqual({ CODEX_MANAGED_PACKAGE_ROOT: codexPkg });
       }
+      // Author Software NVM shim proxies (`<nvmRoot>\.shim\codex.exe` or `.nodejs\codex.exe`)
+      // should unwrap through `<nvmRoot>\installs\nodejs\codex.cmd` to native `codex.exe`.
+      const nvmRoot = join(dir, "Author Software", "nvm");
+      const nvmShimExe = join(nvmRoot, ".shim", "codex.exe");
+      const nvmActive = join(nvmRoot, ".link", "nodejs");
+      const nvmCodexPkg = join(nvmActive, "node_modules", "@openai", "codex");
+      const nvmCodexJs = join(nvmCodexPkg, "bin", "codex.js");
+      const nvmNativeExe = join(
+        nvmCodexPkg,
+        "node_modules",
+        "@openai",
+        "codex-win32-x64",
+        "vendor",
+        "x86_64-pc-windows-msvc",
+        "bin",
+        "codex.exe",
+      );
+      mkdirSync(join(nvmRoot, ".shim"), { recursive: true });
+      mkdirSync(join(nvmCodexPkg, "bin"), { recursive: true });
+      mkdirSync(join(nvmCodexPkg, "node_modules", "@openai", "codex-win32-x64", "vendor", "x86_64-pc-windows-msvc", "bin"), {
+        recursive: true,
+      });
+      writeFileSync(nvmShimExe, "");
+      writeFileSync(nvmCodexJs, "// codex launcher\n");
+      writeFileSync(nvmNativeExe, "");
+      writeFileSync(
+        join(nvmActive, "codex.cmd"),
+        '@ECHO off\r\n"%_prog%"  "%dp0%\\node_modules\\@openai\\codex\\bin\\codex.js" %*\r\n',
+      );
+      const viaNvmShim = resolveCodexSpawnCommand(nvmShimExe, args, {
+        platform: "win32",
+        arch: "x64",
+        env: { PATH: "" },
+      });
+      expect(viaNvmShim.command).toBe(nvmNativeExe);
+      expect(viaNvmShim.args).toEqual(args);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
