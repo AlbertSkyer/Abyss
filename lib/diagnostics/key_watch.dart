@@ -139,7 +139,7 @@ abstract final class KeyWatch {
     if (data.isControlPressed || data.isMetaPressed || data.isAltPressed) {
       return;
     }
-    if (!_isTextField(FocusManager.instance.primaryFocus)) {
+    if (!isTextField(FocusManager.instance.primaryFocus)) {
       return;
     }
     final physical = raw.physicalKey.usbHidUsage;
@@ -159,10 +159,13 @@ abstract final class KeyWatch {
     );
   }
 
-  static bool _isTextField(FocusNode? focus) {
+  /// Whether [focus] is currently inside an editable text field or markdown
+  /// editor.
+  static bool isTextField(FocusNode? focus) {
     final context = focus?.context;
     if (context == null) return false;
-    if (context.findAncestorStateOfType<EditableTextState>() != null) {
+    if (context.widget is EditableText ||
+        context.findAncestorStateOfType<EditableTextState>() != null) {
       return true;
     }
     final markdown = context.findAncestorStateOfType<MarkdownEditorState>();

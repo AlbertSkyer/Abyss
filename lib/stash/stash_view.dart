@@ -13,6 +13,7 @@ import '../chat/widgets/scroll_edge_fade.dart';
 import '../customize/agent_plugins_pane.dart'
     show PluginDetailFrame, PluginPillButton, PluginSectionHeading;
 import '../customize/plugins_view.dart' show CompactSearchField;
+import '../diagnostics/key_watch.dart';
 import '../icons/brand_logos.dart' show BaoCodeLogo;
 import '../ide/file_views.dart';
 import '../ide/ide_dialog.dart';
@@ -214,7 +215,10 @@ class StashViewState extends State<StashView> with _StashActions {
     if (!mounted || _open != null || event is! KeyDownEvent) return false;
     if (FloatingRegistry.isPopoverOpen) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
+    final focus = FocusManager.instance.primaryFocus;
+    if (widget.embedded && !_isFocusInside(focus)) return false;
     if (event.logicalKey == LogicalKeyboardKey.escape && _picked.isNotEmpty) {
+      if (KeyWatch.isTextField(focus)) return false;
       setState(_picked.clear);
       return true;
     }
@@ -226,10 +230,16 @@ class StashViewState extends State<StashView> with _StashActions {
         hw.isShiftPressed) {
       return false;
     }
-    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
-    if (focusWidget is EditableText) return false;
+    if (KeyWatch.isTextField(focus)) return false;
     _searchFocus.requestFocus();
     return true;
+  }
+
+  bool _isFocusInside(FocusNode? focus) {
+    final focusContext = focus?.context;
+    if (focusContext == null) return false;
+    return identical(focusContext, context) ||
+        focusContext.findAncestorStateOfType<StashViewState>() == this;
   }
 
   void _changed() {

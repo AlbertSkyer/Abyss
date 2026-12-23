@@ -965,6 +965,96 @@ void main() {
       await unmount(tester);
     },
   );
+
+  testWidgets('embedded stash does not steal slash key from external focus', (
+    tester,
+  ) async {
+    final externalFocus = FocusNode();
+    final externalController = TextEditingController();
+    addTearDown(externalFocus.dispose);
+    addTearDown(externalController.dispose);
+    var externalSawSlash = false;
+
+    tester.view.physicalSize = const Size(1400, 800);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        localizationsDelegates: const [AppLocalizations.delegate],
+        home: Scaffold(
+          body: Row(
+            children: [
+              Expanded(
+                child: Focus(
+                  onKeyEvent: (_, event) {
+                    if (event is KeyDownEvent &&
+                        event.logicalKey == LogicalKeyboardKey.slash) {
+                      externalSawSlash = true;
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: TextField(
+                    focusNode: externalFocus,
+                    controller: externalController,
+                  ),
+                ),
+              ),
+              Expanded(
+                child: StashView(
+                  controller: controller,
+                  embedded: true,
+                  onOpenAgent: (_) {},
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+
+    externalFocus.requestFocus();
+    await tester.pump();
+    expect(externalFocus.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+    await tester.pump();
+
+    expect(externalSawSlash, isTrue);
+    expect(externalFocus.hasFocus, isTrue);
+
+    await unmount(tester);
+  });
+
+  testWidgets('stash search field does not swallow slash when focused', (
+    tester,
+  ) async {
+    await pumpView(tester);
+    final searchFinder = find.byType(TextField).first;
+    final field = tester.widget<TextField>(searchFinder);
+    var sawSlashAfterStash = false;
+    bool trailingHandler(KeyEvent event) {
+      if (event is KeyDownEvent &&
+          event.logicalKey == LogicalKeyboardKey.slash) {
+        sawSlashAfterStash = true;
+      }
+      return false;
+    }
+
+    HardwareKeyboard.instance.addHandler(trailingHandler);
+    addTearDown(() => HardwareKeyboard.instance.removeHandler(trailingHandler));
+
+    await tester.tap(searchFinder);
+    await tester.pump();
+    expect(field.focusNode!.hasFocus, isTrue);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.slash);
+    await tester.pump();
+
+    expect(sawSlashAfterStash, isTrue);
+    await unmount(tester);
+  });
 }
 
 void _noop() {}

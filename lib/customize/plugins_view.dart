@@ -24,6 +24,7 @@ import '../base/smooth_scroll.dart';
 import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
+import '../diagnostics/key_watch.dart';
 import '../ide/ide_hover.dart' show IdeActionButton;
 import '../ide/ide_switch.dart';
 import '../kernel/plugins/kernel_plugin_manager.dart';
@@ -270,8 +271,7 @@ class PluginsViewState extends State<PluginsView> {
         ? (_paneKey.currentState?.isDetailOpen ?? false)
         : _remoteSelectedId != null;
     if (detailOpen) return false;
-    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
-    if (focusWidget is EditableText) return false;
+    if (KeyWatch.isTextField(FocusManager.instance.primaryFocus)) return false;
     _searchFocus.requestFocus();
     return true;
   }

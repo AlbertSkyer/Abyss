@@ -12,6 +12,7 @@ import '../chat/floating/floating_placement.dart';
 import '../chat/floating/floating_registry.dart';
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
+import '../diagnostics/key_watch.dart';
 import '../ide/file_service.dart' show readFileBytes;
 import '../ide/ide_code_editor.dart';
 import '../ide/ide_dialog.dart';
@@ -269,8 +270,7 @@ class CustomizeViewState extends State<CustomizeView> {
     }
     if (FloatingRegistry.isPopoverOpen) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
-    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
-    if (focusWidget is EditableText) return false;
+    if (KeyWatch.isTextField(FocusManager.instance.primaryFocus)) return false;
     _searchFocus.requestFocus();
     return true;
   }

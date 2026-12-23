@@ -23,6 +23,7 @@ import '../chat/floating/floating_registry.dart';
 import '../chat/panels/limit_reset_panel.dart' show resetTime;
 import '../chat/widgets/hover_builder.dart';
 import '../chat/widgets/scroll_edge_fade.dart';
+import '../diagnostics/key_watch.dart';
 import '../ide/ide_button.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_input.dart';
@@ -1820,8 +1821,7 @@ class _PluginDetailFrameState extends State<PluginDetailFrame> {
     }
     if (FloatingRegistry.isPopoverOpen) return false;
     if (ModalRoute.of(context)?.isCurrent == false) return false;
-    final focusWidget = FocusManager.instance.primaryFocus?.context?.widget;
-    if (focusWidget is EditableText) return false;
+    if (KeyWatch.isTextField(FocusManager.instance.primaryFocus)) return false;
     widget.onBack();
     return true;
   }
