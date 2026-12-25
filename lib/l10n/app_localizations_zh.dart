@@ -1935,7 +1935,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarExpandAll => '全部展开';
 
   @override
-  String get sidebarAttentionTitle => '最近关注';
+  String get sidebarAttentionTitle => '优先关注';
 
   @override
   String get sidebarAttentionNeedsYou => '需要关注';
@@ -1960,6 +1960,15 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get sidebarAttentionNewReply => '新回复';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => '搜索对话…';
+
+  @override
+  String get sidebarAttentionFilterAll => '全部';
+
+  @override
+  String get sidebarAttentionNoMatch => '暂无匹配的对话';
 
   @override
   String get sidebarNoMatchingAgents => '没有匹配的智能体';
@@ -2989,6 +2998,18 @@ class AppLocalizationsZh extends AppLocalizations {
   String get activityPlanning => '正在规划下一步';
 
   @override
+  String get activityRetrying => '正在重试请求';
+
+  @override
+  String get activityRunningTool => '正在执行工具';
+
+  @override
+  String get activityWaitingSubagent => '正在等待子智能体';
+
+  @override
+  String get activityStalled => '长时间无进展，可能已卡住';
+
+  @override
   String get activityMusings =>
       '冥思苦想\n琢磨一下\n慢慢酝酿\n深思熟虑\n文火慢炖\n修修补补\n融会贯通\n反复掂量\n连点成线\n追一个直觉\n酝酿计划\n孵化方案\n权衡利弊\n理清头绪\n赶着一群 token\n召唤上下文\n请教小黄鸭\n在餐巾纸上打草稿\n眯眼看 diff\n数括号\n和编译器交朋友\n与类型系统谈判\n驯服边界情况\n追踪调用栈\n翻阅文档\n探索代码库\n摇一摇魔法 8 号球\n绑定 Monad\n求问神谕\n打磨计划\n打个腹稿\n掐指一算\n抽丝剥茧\n顺藤摸瓜\n在脑子里跑一遍\n把思路捋直\n拆解问题';
 
@@ -3461,6 +3482,33 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get stopConfirmStop => '停止';
+
+  @override
+  String get stopConfirmOrchestratorMessage => '要停止全部编排器吗？';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '当前有 $count 个编排成员仍在运行，停止后可随时继续。',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    return '当前运行中的 $orchestratorCount 个编排成员和 $backgroundCount 个后台任务都会一并停止。';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => '全部停止';
+
+  @override
+  String get composerStopOrchestrator => '停止全部编排器';
 
   @override
   String get tabClose => '关闭';
@@ -4089,7 +4137,7 @@ class AppLocalizationsZh extends AppLocalizations {
   String get themeSelectPlaceholder => '选择颜色主题';
 
   @override
-  String get themeObsidianIndigo => '曜石靛光 (Alpha)';
+  String get themeObsidianIndigo => '曜石靛光 (Beta)';
 
   @override
   String get themeObsidianShaula => '曜石蝎光 · 夏乌拉';
@@ -8004,7 +8052,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get appearanceSettingsWordWrapDescription =>
-      '长行在编辑器宽度处折行，所有编辑器共用。编辑器右键菜单和命令面板（切换自动换行）也能切换。超过 5000 行的文件不折行。';
+      '长行在编辑器宽度处折行，所有编辑器共用。编辑器右键菜单和命令面板（切换自动换行）也能切换。';
 
   @override
   String get appearanceSettingsCodeMinimap => '代码缩略图';
@@ -15508,4 +15556,63 @@ class AppLocalizationsZh extends AppLocalizations {
   String stashListHint(String modifier) {
     return '$modifier 点击多选 · 点击左侧图标快速完成 · 拖拽条目到输入框可引用';
   }
+
+  @override
+  String get orchestratorSavedModesHeading => '已保存的编排模式';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count 个';
+  }
+
+  @override
+  String get orchestratorEditModeAction => '编辑';
+
+  @override
+  String get orchestratorEditModeTooltip => '在对话中调整此编排模式';
+
+  @override
+  String get orchestratorDeleteModeTooltip => '删除此编排模式';
+
+  @override
+  String orchestratorDeleteModeConfirm(String name) {
+    return '删除编排模式「$name」？';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail => '删除后无法撤销，不会影响已有对话记录。';
+
+  @override
+  String get orchestratorCreateModeAction => '新建编排模式…';
+
+  @override
+  String get orchestratorDesigningMode => '设计编排模式';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty =>
+      '描述你想要的协作分工，或让 AI 结合当前项目给出方案…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine => '继续告诉 AI 怎么调整角色、模型或规则…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder => '直接发消息给指挥官，或使用 @角色 向团队成员插话…';
+
+  @override
+  String get orchestratorTeamMembersLabel => '当前群成员：';
+
+  @override
+  String get orchestratorTeamBarHint => '点成员即可 @ 发言';
+
+  @override
+  String get orchestratorChimeInLabel => '插话给：';
+
+  @override
+  String get orchestratorCoordinatorName => '指挥官';
+
+  @override
+  String get orchestratorFallbackActive => '已替补接力';
+
+  @override
+  String get orchestratorExitDesignAction => '退出设计';
 }

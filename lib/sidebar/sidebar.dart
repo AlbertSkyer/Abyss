@@ -1591,6 +1591,13 @@ class _SidebarState extends State<Sidebar>
               surface: widget.surface,
               onSelect: _open,
             ),
+            priority: 1,
+            compact: SidebarAttentionButton(
+              workspace: _workspace,
+              surface: widget.surface,
+              onSelect: _open,
+              compact: true,
+            ),
           ),
           GiveWay(collapseAll ?? const SizedBox.shrink()),
           GiveWay(
@@ -1642,58 +1649,65 @@ class _SidebarState extends State<Sidebar>
       ],
       builder: (context, menu) {
         final style = ThemeSurfaceStyle.current;
-        final trigger = HoverBuilder(
-          cursor: SystemMouseCursors.click,
-          builder: (context, hovered) => GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onTap: menu.open,
-            child: OpticalControlSurface(
-              tier: OpticalControlTier.menuTrigger,
-              hovered: hovered,
-              selected: menu.isOpen,
-              height: 20,
-              padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
-              borderRadius: BorderRadius.circular(5),
-              fallbackDecoration: BoxDecoration(
-                color: hovered || menu.isOpen
-                    ? AppColors.hover
-                    : Colors.transparent,
-                borderRadius: BorderRadius.circular(4),
-              ),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  if (compact)
-                    Icon(
-                      _grouping.icon,
-                      size: 13,
-                      color: style != null && (hovered || menu.isOpen)
-                          ? AppColors.textPrimary
-                          : AppColors.textMuted,
-                    )
-                  else
-                    Text(
-                      label,
-                      style: TextStyle(
+        final trigger = Semantics(
+          button: true,
+          label: label,
+          excludeSemantics: !compact,
+          child: HoverBuilder(
+            cursor: SystemMouseCursors.click,
+            builder: (context, hovered) => GestureDetector(
+              behavior: HitTestBehavior.opaque,
+              onTap: menu.open,
+              child: OpticalControlSurface(
+                tier: OpticalControlTier.menuTrigger,
+                hovered: hovered,
+                selected: menu.isOpen,
+                height: 20,
+                padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
+                borderRadius: BorderRadius.circular(5),
+                fallbackDecoration: BoxDecoration(
+                  color: hovered || menu.isOpen
+                      ? AppColors.hover
+                      : Colors.transparent,
+                  borderRadius: BorderRadius.circular(4),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    if (compact)
+                      Icon(
+                        _grouping.icon,
+                        size: 13,
                         color: style != null && (hovered || menu.isOpen)
                             ? AppColors.textPrimary
                             : AppColors.textMuted,
-                        fontSize: 11.5,
+                      )
+                    else
+                      Text(
+                        label,
+                        style: TextStyle(
+                          color: style != null && (hovered || menu.isOpen)
+                              ? AppColors.textPrimary
+                              : AppColors.textMuted,
+                          fontSize: 11.5,
+                        ),
                       ),
+                    Icon(
+                      Icons.keyboard_arrow_down_rounded,
+                      size: 14,
+                      color: style != null && menu.isOpen
+                          ? AppColors.accent
+                          : AppColors.textFaint,
                     ),
-                  Icon(
-                    Icons.keyboard_arrow_down_rounded,
-                    size: 14,
-                    color: style != null && menu.isOpen
-                        ? AppColors.accent
-                        : AppColors.textFaint,
-                  ),
-                ],
+                  ],
+                ),
               ),
             ),
           ),
         );
-        return compact ? IdeHover(message: label, child: trigger) : trigger;
+        return compact
+            ? IdeHover(message: label, excludeFromSemantics: true, child: trigger)
+            : trigger;
       },
     );
   }
@@ -2240,12 +2254,17 @@ class _SidebarState extends State<Sidebar>
     final radius = BorderRadius.circular(
       Islands.on(context) ? Islands.rowRadius : 4,
     );
-    final colors = themeColors;
-    final outline =
-        colors.get('list.focusAndSelectionOutline') ??
-        colors.get('contrastActiveBorder') ??
-        colors.get('list.focusOutline');
-    if (foreground && outline == null) return const SizedBox.shrink();
+    final outline = IdeListColors.selectionOutline(
+      focused: _listFocus.hasFocus,
+    );
+    final focusBorder = foreground && outline != null
+        ? ThemeSurfaceStyle.focusOutlineBorder(
+            context,
+            fallback: outline,
+            selected: true,
+          )
+        : null;
+    if (foreground && focusBorder == null) return const SizedBox.shrink();
     return Flow(
       delegate: _SelectionSlideDelegate(
         offsetOf: _selectionSlideScreenY,
@@ -2260,10 +2279,7 @@ class _SidebarState extends State<Sidebar>
             height: _rowHeight,
             margin: const EdgeInsets.symmetric(horizontal: IdeListColors.inset),
             decoration: foreground
-                ? BoxDecoration(
-                    borderRadius: radius,
-                    border: Border.all(color: outline!),
-                  )
+                ? BoxDecoration(borderRadius: radius, border: focusBorder)
                 : BoxDecoration(
                     borderRadius: radius,
                     color: IdeListColors.activeSelection,
@@ -3649,9 +3665,7 @@ class _NewAgentButtonState extends State<_NewAgentButton> {
                       showInnerTopHighlight: true,
                       outsetShadows: hc
                           ? null
-                          : (hovered
-                                ? _NewAgentButton._hoverShadows
-                                : style.elev1Shadows),
+                          : (hovered ? _NewAgentButton._hoverShadows : null),
                       height: 30,
                       padding: const EdgeInsets.symmetric(horizontal: 8),
                       backgroundDuration: const Duration(milliseconds: 120),
@@ -4407,22 +4421,54 @@ class _PinZone extends StatelessWidget {
   final bool active;
 
   @override
-  Widget build(BuildContext context) => Container(
-    height: height,
-    margin: const EdgeInsets.only(top: 2),
-    alignment: Alignment.center,
-    decoration: BoxDecoration(
-      color: active ? AppColors.hover : Colors.transparent,
-      border: Border.all(
-        color: active ? themeColors['focusBorder'] : AppColors.partBorder,
+  Widget build(BuildContext context) {
+    final style = ThemeSurfaceStyle.current;
+    final radius = BorderRadius.circular(5);
+    if (style != null) {
+      return OpticalControlSurface(
+        tier: OpticalControlTier.row,
+        hovered: active,
+        selected: active,
+        enableHoverRim: false,
+        height: height,
+        margin: const EdgeInsets.only(top: 2),
+        alignment: Alignment.center,
+        borderRadius: radius,
+        child: Container(
+          alignment: Alignment.center,
+          decoration: active
+              ? null
+              : BoxDecoration(
+                  border: ThemeSurfaceStyle.subtleOutlineBorder(
+                    context,
+                    fallback: AppColors.partBorder,
+                  ),
+                  borderRadius: radius,
+                ),
+          child: Text(
+            context.l10n.sidebarDropToPin,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+          ),
+        ),
+      );
+    }
+    return Container(
+      height: height,
+      margin: const EdgeInsets.only(top: 2),
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: active ? AppColors.hover : Colors.transparent,
+        border: Border.all(
+          color: active ? themeColors['focusBorder'] : AppColors.partBorder,
+        ),
+        borderRadius: radius,
       ),
-      borderRadius: BorderRadius.circular(5),
-    ),
-    child: Text(
-      context.l10n.sidebarDropToPin,
-      style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
-    ),
-  );
+      child: Text(
+        context.l10n.sidebarDropToPin,
+        style: TextStyle(color: AppColors.textFaint, fontSize: 11.5),
+      ),
+    );
+  }
 }
 
 /// Something in the list a drag finds by [slot]: where it is built is
@@ -5047,7 +5093,7 @@ class _ThreadRow extends StatelessWidget {
                 style: TextStyle(
                   color: selected
                       ? ThemeSurfaceStyle.current?.selectedTimeColor ??
-                            AppColors.textFaint
+                            foreground.withValues(alpha: foreground.a * 0.72)
                       : AppColors.textFaint,
                   fontSize: 11,
                   fontWeight: selected && ThemeSurfaceStyle.current != null
@@ -5386,12 +5432,16 @@ class SidebarIconButton extends StatelessWidget {
     this.command,
     this.keyContext = ChatKeys.chatLayout,
     this.spinning = false,
+    this.borderRadius,
   });
 
   final IconData icon;
 
   /// Its icon turning: what it started still goes on.
   final bool spinning;
+
+  /// Optional hover surface corner radius; defaults to `BorderRadius.circular(5)`.
+  final BorderRadius? borderRadius;
 
   /// What it does: its label, and its hover's text.
   final String tooltip;
@@ -5455,12 +5505,12 @@ class SidebarIconButton extends StatelessWidget {
               width: size,
               height: size,
               alignment: Alignment.center,
-              borderRadius: BorderRadius.circular(5),
+              borderRadius: borderRadius ?? BorderRadius.circular(5),
               fallbackDecoration: BoxDecoration(
                 color: hovered
                     ? themeColors['toolbar.hoverBackground']
                     : Colors.transparent,
-                borderRadius: BorderRadius.circular(5),
+                borderRadius: borderRadius ?? BorderRadius.circular(5),
               ),
               child: switch (AppIcon(
                 icon,

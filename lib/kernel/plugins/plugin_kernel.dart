@@ -494,6 +494,9 @@ class PluginKernel
   List<String> get retryModels => const [];
 
   @override
+  bool get interruptStopsBackgroundTasks => true;
+
+  @override
   Future<bool> cancelQueued(String turnId) async {
     if (_disposed || !_created) return false;
     try {
@@ -830,6 +833,7 @@ class PluginKernel
                 if (handler == null || _disposed) {
                   return Future.value((
                     chain: const <Map<String, Object?>>[],
+                    extras: const <Map<String, Object?>>[],
                     file: null,
                     sessionId: null,
                     leaf: null,
@@ -884,9 +888,12 @@ class PluginKernel
         return false;
       }
       _created = true;
+      var sessionIdChanged = false;
       if (result is Map) {
-        if (result['sessionId'] case final String id when id.isNotEmpty) {
+        if (result['sessionId'] case final String id
+            when id.isNotEmpty && id != _sessionId) {
           _sessionId = id;
+          sessionIdChanged = true;
         }
         _applyStateRaw(result['state'] ?? result);
       }
@@ -907,6 +914,8 @@ class PluginKernel
       }
       if (_health.status == KernelHealthStatus.starting) {
         _health = KernelHealth.ready;
+        emitInfoChanged();
+      } else if (sessionIdChanged) {
         emitInfoChanged();
       }
       return true;

@@ -29,6 +29,8 @@ export type AgySetupStage =
   | "ready"
   | "error";
 
+export type AgyCliSource = "managed" | "system" | "custom" | "none";
+
 export interface AgyStatusState {
   version: string | null;
   latestVersion?: string | null;
@@ -48,11 +50,22 @@ export interface AgyStatusState {
   refreshingQuota?: boolean;
   checkingUpdate?: boolean;
   syncingCredentials?: boolean;
+  /** Account/auth/model error shown on the Account or API Key card. */
   error?: string | null;
+  /** CLI install/update/check error scoped strictly to the CLI card. */
+  cliError?: string | null;
   quotaError?: string | null;
   isRemote?: boolean;
   hostName?: string | null;
   binaryPathOverride?: string | null;
+  /** Which CLI binary source is currently active. */
+  cliSource?: AgyCliSource;
+  /** Resolved path of the active CLI executable when detected. */
+  resolvedExecutablePath?: string | null;
+  preferSystemCli?: boolean;
+  authMode?: "oauth" | "apiKey";
+  apiKeyConfigured?: boolean;
+  apiBaseUrl?: string | null;
   now?: Date;
 }
 
@@ -141,11 +154,18 @@ function resolveSetupStage(state: AgyStatusState): AgySetupStage {
   if (state.installing) return "installing";
   if (state.signingIn) return "signingIn";
   if (state.checked === false) return "checking";
-  if (state.error && state.version === null) return "error";
+  if ((state.cliError?.trim() || state.error?.trim()) && state.version === null) {
+    return "error";
+  }
   if (state.version === null) return "needsInstall";
+  if (state.authMode === "apiKey") {
+    if (!state.apiKeyConfigured) return "needsSignIn";
+    if (state.error?.trim()) return "error";
+    return "ready";
+  }
   if (state.signedIn === false) return "needsSignIn";
   if (state.signedIn === true) return "ready";
-  if (state.error) return "error";
+  if (state.error?.trim()) return "error";
   return "idle";
 }
 
@@ -204,6 +224,13 @@ function buildSetupMessage(
         : t("Installing…", "正在安装…", "Đang cài đặt…");
     }
     case "needsSignIn":
+      if (state.authMode === "apiKey") {
+        return t(
+          "Configure your Gemini API Key below to use API Key / custom gateway mode.",
+          "请在下方配置 Gemini API Key 以使用 API Key / 自定义网关模式。",
+          "Hãy cấu hình Gemini API Key bên dưới để dùng chế độ API Key / cổng tùy chỉnh.",
+        );
+      }
       return host
         ? t(
             `Antigravity CLI on ${host} is not signed in. Sign in with Google in your browser to continue.`,
@@ -221,8 +248,12 @@ function buildSetupMessage(
         "等待浏览器完成 Google 登录…",
         "Đang chờ đăng nhập Google trong trình duyệt…",
       );
-    case "error":
-      if (state.error?.trim()) return state.error.trim();
+    case "error": {
+      const msg =
+        state.version === null
+          ? state.cliError?.trim() || state.error?.trim()
+          : state.error?.trim();
+      if (msg) return msg;
       return host
         ? t(
             `Antigravity on ${host} is unavailable.`,
@@ -234,6 +265,7 @@ function buildSetupMessage(
             "Antigravity 暂不可用。",
             "Antigravity không khả dụng.",
           );
+    }
     case "ready":
       return undefined;
     case "idle":
@@ -248,12 +280,19 @@ function buildSetupMessage(
 export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
   const version = state.version;
   const latest = state.latestVersion ?? null;
+  const isExternalCli =
+    state.cliSource === "system" ||
+    state.cliSource === "custom" ||
+    Boolean(state.binaryPathOverride?.trim()) ||
+    version === "system" ||
+    version === "custom";
   const outdated =
     version !== null &&
     latest !== null &&
     version !== "system" &&
     version !== "custom" &&
     latest !== version;
+  const canManagedUpdate = version !== null && outdated && !isExternalCli;
   const rawAccount = state.account?.trim() ?? "";
   const maskedAccount = rawAccount ? maskEmail(rawAccount) : null;
   const modelsCount =
@@ -263,6 +302,10 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
   const stage = resolveSetupStage(state);
   const setupMessage = buildSetupMessage(stage, state);
   const busy = Boolean(state.installing || state.signingIn);
+  const cliErrorText =
+    state.cliError?.trim() ||
+    (version === null ? state.error?.trim() : "") ||
+    "";
 
   // --- CLI Card ---
   const cliRows: PluginStatusRow[] = [];
@@ -321,6 +364,15 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
       value: state.binaryPathOverride.trim(),
       monospace: true,
     });
+  } else if (
+    state.cliSource === "system" &&
+    state.resolvedExecutablePath?.trim()
+  ) {
+    cliRows.push({
+      label: t("System CLI", "系统 CLI", "CLI hệ thống"),
+      value: state.resolvedExecutablePath.trim(),
+      monospace: true,
+    });
   }
 
   const cliActions: PluginActionSpec[] = [];
@@ -333,7 +385,7 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
       disabled: busy || state.checked === false,
       busyLabel: t("Installing…", "正在安装…", "Đang cài đặt…"),
     });
-  } else if (outdated) {
+  } else if (canManagedUpdate) {
     cliActions.push({
       id: "update",
       label: t("Update", "更新", "Cập nhật"),
@@ -353,14 +405,50 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
     });
   }
 
+  const cliBanner: PluginStatusCard["banner"] = cliErrorText
+    ? {
+        tone: "error" as const,
+        message: cliErrorText,
+        actions: [
+          {
+            id:
+              version === null
+                ? "install"
+                : canManagedUpdate
+                  ? "update"
+                  : "checkUpdate",
+            label: t("Retry", "重试", "Thử lại"),
+            icon: "refresh",
+            style: "primary" as const,
+            disabled: busy || Boolean(state.checkingUpdate),
+          },
+        ],
+      }
+    : outdated && isExternalCli && latest !== null
+      ? {
+          tone: "info" as const,
+          message: t(
+            `Version ${latest} is available. Update your external Antigravity CLI via its original installer (for example, run \`agy\` in a terminal).`,
+            `已有新版本 ${latest}。请通过原安装渠道更新当前外部 Antigravity CLI（例如在终端运行 agy 触发自更新）。`,
+            `Đã có phiên bản ${latest}. Hãy cập nhật Antigravity CLI bên ngoài qua trình cài đặt gốc (ví dụ chạy agy trong terminal).`,
+          ),
+        }
+      : undefined;
+
   const cliCard: PluginStatusCard = {
     id: "cli",
     title: "Antigravity CLI",
-    subtitle: t(
-      "Google's official Antigravity CLI, installed and updated automatically. Communicates exclusively over the official Agent Client Protocol (ACP).",
-      "Google 官方的 Antigravity CLI，自动安装并保持最新。仅通过官方 ACP 协议通信。",
-      "Antigravity CLI chính thức của Google, được cài đặt và cập nhật tự động. Chỉ giao tiếp qua giao thức ACP chính thức.",
-    ),
+    subtitle: isExternalCli
+      ? t(
+          "Using an external Antigravity CLI on this host. Communicates exclusively over the official Agent Client Protocol (ACP).",
+          "当前复用本机外部 Antigravity CLI。仅通过官方 ACP 协议通信。",
+          "Đang dùng Antigravity CLI bên ngoài trên máy này. Chỉ giao tiếp qua giao thức ACP chính thức.",
+        )
+      : t(
+          "Google's official Antigravity CLI, installed and updated automatically. Communicates exclusively over the official Agent Client Protocol (ACP).",
+          "Google 官方的 Antigravity CLI，自动安装并保持最新。仅通过官方 ACP 协议通信。",
+          "Antigravity CLI chính thức của Google, được cài đặt và cập nhật tự động. Chỉ giao tiếp qua giao thức ACP chính thức.",
+        ),
     badge: cliBadge,
     rows: cliRows,
     ...(state.installing
@@ -375,30 +463,97 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
           },
         }
       : {}),
-    ...(version === null && state.error?.trim()
-      ? {
-          banner: {
-            tone: "error" as const,
-            message: state.error.trim(),
-            actions: [
-              {
-                id: "install",
-                label: t("Retry", "重试", "Thử lại"),
-                icon: "refresh",
-                style: "primary" as const,
-                disabled: busy,
-              },
-            ],
-          },
-        }
-      : {}),
+    ...(cliBanner ? { banner: cliBanner } : {}),
     actions: cliActions,
   };
 
   const cards: PluginStatusCard[] = [cliCard];
 
   // --- Account & Models Card (when installed) ---
-  if (version !== null) {
+  if (version !== null && state.authMode === "apiKey") {
+    const keyConfigured = Boolean(state.apiKeyConfigured);
+    const baseUrl = state.apiBaseUrl?.trim() || null;
+    const apiKeyBadge: PluginStatusBadge = state.refreshingModels
+      ? {
+          label: t("Refreshing", "刷新中", "Đang làm mới"),
+          tone: "neutral",
+        }
+      : keyConfigured
+        ? {
+            label: t("Configured", "已配置", "Đã cấu hình"),
+            tone: "success",
+          }
+        : {
+            label: t("API Key required", "未配置密钥", "Cần API Key"),
+            tone: "warning",
+          };
+
+    const apiKeyRows: PluginStatusRow[] = [
+      {
+        label: "API Key",
+        value: keyConfigured
+          ? t("Configured", "已配置", "Đã cấu hình")
+          : t("Not set", "未设置", "Chưa thiết lập"),
+      },
+      {
+        label: t("Gateway", "网关地址", "Cổng API"),
+        value:
+          baseUrl ??
+          t(
+            "Google Official (Default)",
+            "Google 官方（默认）",
+            "Chính thức Google (Mặc định)",
+          ),
+        monospace: baseUrl !== null,
+      },
+      {
+        label: t("Models", "模型", "Mô hình"),
+        value: state.refreshingModels
+          ? t("Refreshing…", "正在刷新…", "Đang làm mới…")
+          : keyConfigured
+            ? t(
+                `${modelsCount} available`,
+                `${modelsCount} 个可用`,
+                `${modelsCount} khả dụng`,
+              )
+            : "0",
+      },
+    ];
+
+    cards.push({
+      id: "account",
+      title: t(
+        "Gemini API Key",
+        "Gemini API Key 认证",
+        "Xác thực Gemini API Key",
+      ),
+      subtitle: t(
+        "Authenticating via Gemini API Key. Saved Google accounts remain intact; ACP mode supports built-in Gemini models.",
+        "当前使用 Gemini API Key / 自定义网关认证，不影响已保存的 Google 账号；ACP 模式支持内置 Gemini 系列模型。",
+        "Đang xác thực bằng Gemini API Key. Tài khoản Google đã lưu không bị ảnh hưởng; chế độ ACP hỗ trợ các mô hình Gemini tích hợp.",
+      ),
+      badge: apiKeyBadge,
+      rows: apiKeyRows,
+      ...(state.error?.trim()
+        ? {
+            banner: {
+              tone: "error" as const,
+              message: state.error.trim(),
+            },
+          }
+        : {}),
+      actions: [
+        {
+          id: "refreshModels",
+          label: t("Refresh models", "刷新模型", "Làm mới mô hình"),
+          icon: "refresh",
+          style: keyConfigured ? "default" : "primary",
+          disabled: busy || !keyConfigured || Boolean(state.refreshingModels),
+          busyLabel: t("Refreshing…", "正在刷新…", "Đang làm mới…"),
+        },
+      ],
+    });
+  } else if (version !== null) {
     let accountBadge: PluginStatusBadge;
     let accountValue: LocalizedText;
     if (state.signingIn) {
@@ -527,9 +682,9 @@ export function buildAgyStatusPanel(state: AgyStatusState): PluginStatusPanel {
       id: "account",
       title: t("Google Account", "Google 账号", "Tài khoản Google"),
       subtitle: t(
-        "Signing in opens the browser. Credentials are stored isolated from your terminal Antigravity CLI.",
-        "登录会打开浏览器。凭据独立保存，与终端里的 Antigravity CLI 互不影响。",
-        "Đăng nhập sẽ mở trình duyệt. Thông tin đăng nhập được lưu riêng, tách biệt với Antigravity CLI trong terminal.",
+        "Reuses your terminal Antigravity CLI login when available. Signing in or adding accounts here stores credentials separately so your terminal login stays untouched.",
+        "优先复用本机终端的 Antigravity CLI 登录状态；在此登录或添加账号会将凭据独立保存，不影响终端里的登录。",
+        "Tự động dùng lại phiên đăng nhập Antigravity CLI trên máy khi có sẵn. Đăng nhập hoặc thêm tài khoản tại đây sẽ lưu thông tin riêng, không ảnh hưởng đến terminal.",
       ),
       badge: accountBadge,
       rows: accountRows,

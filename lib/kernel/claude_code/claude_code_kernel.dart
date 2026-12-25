@@ -173,7 +173,16 @@ class ClaudeCodeKernel
     ProviderEnvironment? providerEnvironment,
     Future<bool> Function(String url)? openLink,
     Future<AgentTaskLedger>? taskLedger,
+    this.interruptTimeout = const Duration(seconds: 8),
+    this.stallWarnAfter = Duration.zero,
+    this.toolStallWarnAfter = Duration.zero,
+    this.stallAfter = Duration.zero,
+    this.toolStallAfter = Duration.zero,
+    this.stallCheckEvery = const Duration(seconds: 15),
+    this.stallSleepTolerance = const Duration(seconds: 10),
+    DateTime Function()? clock,
   }) : _openLink = openLink ?? openExternal,
+       _clock = clock ?? DateTime.now,
        _usageOffBy = usageOffBy ?? _usageOn,
        _providers = providers ?? ModelProviders.current,
        _providerEnvironment = providerEnvironment ?? providerLaunchEnvironment,
@@ -302,6 +311,14 @@ class ClaudeCodeKernel
     }
   }
 
+  /// Production turn-stall watchdog defaults (wired via [KernelRegistry]):
+  /// warn after 90s silent waiting on upstream (5m during foreground tools),
+  /// auto-recover after 7m silent waiting on upstream (15m during tools).
+  static const defaultStallWarnAfter = Duration(seconds: 90);
+  static const defaultToolStallWarnAfter = Duration(minutes: 5);
+  static const defaultStallAfter = Duration(minutes: 7);
+  static const defaultToolStallAfter = Duration(minutes: 15);
+
   /// How many turns of a long session are read at first, from its end, and
   /// then each time the user asks for the earlier ones.
   static const _firstTurns = 10;
@@ -332,6 +349,20 @@ class ClaudeCodeKernel
   /// The ChatGPT providers' accounts: the app's when null.
   final CodexService? _codex;
   final ProviderEnvironment _providerEnvironment;
+  final Duration interruptTimeout;
+  final Duration stallWarnAfter;
+  final Duration toolStallWarnAfter;
+  final Duration stallAfter;
+  final Duration toolStallAfter;
+  final Duration stallCheckEvery;
+  final Duration stallSleepTolerance;
+  final DateTime Function() _clock;
+  Timer? _cancelWatchdog;
+  Timer? _turnStallWatchdog;
+  DateTime? _lastTurnProgressAt;
+  DateTime? _lastWatchdogCheckAt;
+  bool _stallWarned = false;
+  String? _stallWarnTurnId;
 
   /// Whether [_providerEnvironment] was given ([ClaudeCodeKernel.new]'s
   /// `providerEnvironment`, as tests do): else the launch picks it.
@@ -389,6 +420,16 @@ class ClaudeCodeKernel
   /// and populates earlier worker cards in place.
   SwarmSnapshot? _restoredSwarm;
 
+  /// Whether at least one live `swarm_update` has already arrived in this
+  /// kernel instance, so the resumed-session fallback only evaluates the first
+  /// live snapshot.
+  bool _liveSwarmSeen = false;
+
+  /// UTC timestamp of the first user turn sent in this kernel instance, used
+  /// to distinguish pre-existing swarm history from a swarm newly started
+  /// after resuming a conversation.
+  DateTime? _firstSentAt;
+
   /// Earliest entry UTC timestamp loaded so far, used as the upper bound when
   /// interleaving swarm board posts into an earlier page.
   DateTime? _replayedEarliestUtc;
@@ -443,6 +484,7 @@ class ClaudeCodeKernel
   DateTime? _turnStarted;
   final Map<String, KernelTurn> _sent = {};
   final Set<String> _queued = {};
+  int _rewindingCount = 0;
 
   /// Turns stopped here: the CLI's word that it took one up (sent just
   /// before, it may not have yet) does not start it again.
@@ -779,6 +821,11 @@ class ClaudeCodeKernel
   /// Control features the running core explicitly declares. Absence means
   /// unsupported, especially for the installed CLI or a remote core.
   Set<String> _capabilities = const {};
+
+  /// Whether a plain `interrupt` stops only the running turn and leaves
+  /// background tasks running, as its init says
+  /// (`interrupt_spares_background_v1`).
+  bool _interruptSparesBackground = false;
 
   /// When the usage limit the last turn hit resets (see
   /// [ReportsUsageLimit]): the account's own plan's, or every ChatGPT
@@ -1422,10 +1469,166 @@ class ClaudeCodeKernel
     );
   }
 
+  void _clearCancelWatchdog() {
+    _cancelWatchdog?.cancel();
+    _cancelWatchdog = null;
+  }
+
+  void _clearStallWarning() {
+    final warnedTurn = _stallWarnTurnId;
+    _stallWarned = false;
+    _stallWarnTurnId = null;
+    if (warnedTurn != null && !_disposed) {
+      emit(ItemRemoved(nextSeq, 'stall-warn:$warnedTurn'));
+    }
+  }
+
+  void _clearTurnStallWatchdog() {
+    _turnStallWatchdog?.cancel();
+    _turnStallWatchdog = null;
+    _lastTurnProgressAt = null;
+    _lastWatchdogCheckAt = null;
+    _clearStallWarning();
+  }
+
+  void _startTurnStallWatchdog() {
+    _clearTurnStallWatchdog();
+    if (stallAfter <= Duration.zero && stallWarnAfter <= Duration.zero) return;
+    final now = _clock();
+    _lastTurnProgressAt = now;
+    _lastWatchdogCheckAt = now;
+    final minThreshold = [
+      if (stallWarnAfter > Duration.zero) stallWarnAfter,
+      if (stallAfter > Duration.zero) stallAfter,
+    ].reduce((a, b) => a < b ? a : b);
+    final quarter = Duration(
+      milliseconds: math.max(10, minThreshold.inMilliseconds ~/ 4),
+    );
+    final interval = stallCheckEvery < quarter ? stallCheckEvery : quarter;
+    _turnStallWatchdog = Timer.periodic(
+      interval,
+      (_) => _onTurnStallTick(interval),
+    );
+  }
+
+  void _noteTurnProgress() {
+    if (_turn == null || _disposed) return;
+    _lastTurnProgressAt = _clock();
+    if (_stallWarned) {
+      _clearStallWarning();
+      if (_translator.activity?.kind == KernelActivityKind.stalled) {
+        final nextKind = _translator.hasForegroundSubagentRunning
+            ? KernelActivityKind.waitingSubagent
+            : _translator.hasForegroundToolRunning
+            ? KernelActivityKind.runningTool
+            : KernelActivityKind.waiting;
+        _translator.reportActivity(KernelActivity(nextKind, _clock()));
+      }
+    }
+  }
+
+  static bool _isMeaningfulStreamEvent(Object? rawEvent) {
+    if (rawEvent is! Map) return false;
+    final type = rawEvent['type'];
+    if (type == 'ping' || type == 'message_start') return false;
+    if (type == 'content_block_delta') {
+      final delta = rawEvent['delta'];
+      if (delta is Map) {
+        final text =
+            delta['text'] ??
+            delta['thinking'] ??
+            delta['partial_json'] ??
+            delta['signature'];
+        return text is String && text.isNotEmpty;
+      }
+      return false;
+    }
+    return type is String && type.isNotEmpty;
+  }
+
+  static String _formatSilence(Duration duration) {
+    final seconds = duration.inSeconds;
+    if (seconds < 60) return '${math.max(1, seconds)}s';
+    final minutes = seconds ~/ 60;
+    final rem = seconds % 60;
+    return rem == 0 ? '${minutes}m' : '${minutes}m ${rem}s';
+  }
+
+  void _onTurnStallTick(Duration interval) {
+    final turn = _turn;
+    if (_disposed || turn == null) {
+      _clearTurnStallWatchdog();
+      return;
+    }
+    if (_starting != null) return;
+    final now = _clock();
+    final lastCheck = _lastWatchdogCheckAt;
+    _lastWatchdogCheckAt = now;
+    final slept =
+        lastCheck != null &&
+        now.difference(lastCheck) > interval + stallSleepTolerance;
+    if (slept || _permissions.isNotEmpty) {
+      _lastTurnProgressAt = now;
+      return;
+    }
+    final lastProgress = _lastTurnProgressAt ??= now;
+    final silentFor = now.difference(lastProgress);
+    final toolRunning = _translator.hasForegroundToolRunning;
+    final subagentRunning = _translator.hasForegroundSubagentRunning;
+    final warnLimit = toolRunning ? toolStallWarnAfter : stallWarnAfter;
+    final hardLimit = toolRunning ? toolStallAfter : stallAfter;
+
+    if (hardLimit > Duration.zero && silentFor >= hardLimit) {
+      final stuck = _transport;
+      _stoppedTurns.add(turn);
+      _clearTurnStallWatchdog();
+      emit(
+        ItemUpserted(
+          nextSeq,
+          'stall:$turn',
+          NoticeItem(
+            NoticeKind.error,
+            'No progress for ${_formatSilence(silentFor)}; stopped the stalled '
+            'request and restarted the runtime. Use Retry to run this turn again.',
+          ),
+        ),
+      );
+      _endTurn(interrupted: true);
+      if (stuck != null) _recoverFromStuckInterrupt(stuck);
+      return;
+    }
+
+    if (warnLimit > Duration.zero && silentFor >= warnLimit && !_stallWarned) {
+      _stallWarned = true;
+      _stallWarnTurnId = turn;
+      final phase = subagentRunning
+          ? 'waiting for subagent'
+          : toolRunning
+          ? 'waiting for tool execution'
+          : 'waiting for upstream response';
+      _translator.reportActivity(
+        KernelActivity(KernelActivityKind.stalled, lastProgress),
+      );
+      emit(
+        ItemUpserted(
+          nextSeq,
+          'stall-warn:$turn',
+          NoticeItem(
+            NoticeKind.warning,
+            'No progress for ${_formatSilence(silentFor)} ($phase). '
+            'The request may be stalled — you can Stop and Retry at any time.',
+          ),
+        ),
+      );
+    }
+  }
+
   void _teardown({bool answering = true}) {
     _dispatchReservations.clear();
     _pendingMemberStarts.clear();
     _translator.hostAgentApprovals = false;
+    _clearCancelWatchdog();
+    _clearTurnStallWatchdog();
     _usage?.close();
     _usage = null;
     unawaited(_subscription?.cancel());
@@ -1442,6 +1645,8 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _sendsNow = false;
+    _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
   }
@@ -1634,6 +1839,7 @@ class ClaudeCodeKernel
       }
     }
     _sent[turn.id] = turn;
+    _firstSentAt ??= DateTime.now().toUtc();
     if (_turn != null && _running && _providerKey != _launchedProvider) {
       // Another upstream picked while a turn runs (one retrying a provider
       // out of its usage, say): the message is for it, not for the process
@@ -1706,6 +1912,7 @@ class ClaudeCodeKernel
   /// Gives the CLI the messages held for it, as far as [_holds] lets it: one
   /// waiting there was taken up, or taken back.
   void _release() {
+    if (_rewindingCount > 0) return;
     while (_held.isNotEmpty && !_holds) {
       final MapEntry(key: id, value: ask) = _held.entries.first;
       _held.remove(id);
@@ -1831,6 +2038,7 @@ class ClaudeCodeKernel
       ),
     );
     _translator.begin();
+    _startTurnStallWatchdog();
   }
 
   void _clearLastPrompt() {
@@ -1847,6 +2055,7 @@ class ClaudeCodeKernel
   }) {
     final turn = _turn;
     if (turn == null) return;
+    _clearTurnStallWatchdog();
     final unprompted = _turnUnprompted;
     final continuesTurnId = _turnContinuesId;
     _turn = null;
@@ -1886,7 +2095,7 @@ class ClaudeCodeKernel
         model: usage.model,
       );
     }
-    _settleInteractions();
+    _settleInteractions(spareBackground: _interruptSparesBackground);
     // Stopped too: its work folds all the same (the session file tells it
     // was stopped). Unprompted turns have no prompt uuid in the session file,
     // so key them by the final assistant message's uuid instead — unless they
@@ -1935,11 +2144,14 @@ class ClaudeCodeKernel
   /// request answered to a still-open transport is denied explicitly; an
   /// already-closed one is settled locally, with nothing sent to a dead pipe.
   /// In neither case may it be restored as if approval were still pending.
-  void _settleInteractions({bool answer = true}) {
+  void _settleInteractions({bool answer = true, bool spareBackground = false}) {
     if (_permissions.isEmpty) return;
     final pending = [..._permissions.entries];
-    _permissions.clear();
     for (final MapEntry(key: id, value: permission) in pending) {
+      if (spareBackground && permission.request?['agent_id'] != null) {
+        continue;
+      }
+      _permissions.remove(id);
       emit(InteractionResolved(nextSeq, id));
       if (permission.agent && (permission.hook || AppEdition.isAbyss)) {
         if (permission.toolUseId case final toolUseId?) {
@@ -1977,8 +2189,72 @@ class ClaudeCodeKernel
     final turn = _turn;
     if (turn == null) return;
     _stoppedTurns.add(turn);
-    _tell('interrupt');
     _endTurn(interrupted: true);
+    _interruptAndRecover();
+  }
+
+  /// Sends `interrupt` with a bounded timeout and tears down the underlying
+  /// process if it fails to acknowledge or remains stuck in `running` state
+  /// past [_interruptTimeout], re-dispatching any follow-up turn onto a fresh
+  /// process.
+  void _interruptAndRecover() {
+    final transport = _transport;
+    final control = _control;
+    if (!_running || transport == null || control == null) return;
+    _clearCancelWatchdog();
+    unawaited(
+      control
+          .request('interrupt', const {}, interruptTimeout)
+          .then(
+            (_) {
+              if (_disposed ||
+                  !identical(_transport, transport) ||
+                  !_cliWorking) {
+                return;
+              }
+              _clearCancelWatchdog();
+              _cancelWatchdog = Timer(interruptTimeout, () {
+                if (_disposed ||
+                    !identical(_transport, transport) ||
+                    !_cliWorking) {
+                  return;
+                }
+                _recoverFromStuckInterrupt(transport);
+              });
+            },
+            onError: (Object _) {
+              if (_disposed || !identical(_transport, transport)) return;
+              _recoverFromStuckInterrupt(transport);
+            },
+          ),
+    );
+  }
+
+  void _recoverFromStuckInterrupt(ClaudeCodeTransport stuck) {
+    if (_disposed || !identical(_transport, stuck)) return;
+    final activeTurn = _turn;
+    final inFlightQueued = [
+      for (final id in _queued)
+        if (!_held.containsKey(id)) id,
+    ];
+    _teardown();
+    _translator.endTasks();
+    _setHealth(KernelHealth.idle);
+    if (inFlightQueued.isNotEmpty) {
+      final restoredHeld = <String, bool>{
+        for (final id in inFlightQueued) id: _inAsk,
+        ..._held,
+      };
+      _held
+        ..clear()
+        ..addAll(restoredHeld);
+    }
+    if (activeTurn != null) {
+      if (_sent[activeTurn] case final turn?) {
+        _write(turn, ask: _inAsk);
+      }
+    }
+    _release();
   }
 
   /// Completes as the turn's calls of the app's own tools are given up
@@ -2153,6 +2429,8 @@ class ClaudeCodeKernel
     String? lastSeen,
   }) {
     final rewound = Completer<bool>();
+    final queuedAtRequest = [..._queued];
+    _rewindingCount++;
     _writes = _writes
         .then(
           (_) => _request('rewind_conversation', {
@@ -2171,6 +2449,14 @@ class ClaudeCodeKernel
               'rewind_conversation',
               '${response['error'] ?? response['reason'] ?? 'turned down'}',
             );
+          }
+          final qIdx = queuedAtRequest.indexOf(itemId);
+          final dropped = qIdx >= 0
+              ? queuedAtRequest.sublist(qIdx)
+              : queuedAtRequest;
+          for (final id in dropped) {
+            _queued.remove(id);
+            _held.remove(id);
           }
           final at = _turnKernels.indexWhere((t) => t.promptId == itemId);
           if (at >= 0) _turnKernels.removeRange(at, _turnKernels.length);
@@ -2196,6 +2482,10 @@ class ClaudeCodeKernel
             ),
           );
           rewound.complete(false);
+        })
+        .whenComplete(() {
+          if (_rewindingCount > 0) _rewindingCount--;
+          if (!_disposed) _release();
         });
     return rewound.future;
   }
@@ -2352,6 +2642,9 @@ class ClaudeCodeKernel
     }
   }
 
+  @override
+  bool get interruptStopsBackgroundTasks => !_interruptSparesBackground;
+
   // --- MCP servers ------------------------------------------------------------------
 
   @override
@@ -2492,6 +2785,7 @@ class ClaudeCodeKernel
 
   @override
   void answer(String requestId, InteractionAnswer answer) {
+    _noteTurnProgress();
     final permission = _permissions.remove(requestId);
     if (permission?.sdk case final sdk?) {
       emit(InteractionResolved(nextSeq, requestId));
@@ -3604,9 +3898,12 @@ class ClaudeCodeKernel
         _taskCapabilities = _capabilities;
         // Started again on the model picked, not on the one in its place.
         if (_reportedModel != _fallback) _fallback = null;
-        _sendsNow = (message['capabilities'] as List? ?? const []).contains(
-          'interrupt_send_now_v1',
-        );
+        if (message['capabilities'] case final List<Object?> capabilities) {
+          _sendsNow = capabilities.contains('interrupt_send_now_v1');
+          _interruptSparesBackground = capabilities.contains(
+            'interrupt_spares_background_v1',
+          );
+        }
         if (message.containsKey('effort')) {
           _appliedEffort = message['effort'] as String?;
         }
@@ -3647,6 +3944,7 @@ class ClaudeCodeKernel
         }
         _translator.translate(message);
       case 'system' when message['subtype'] == 'compact_boundary':
+        _noteTurnProgress();
         _translator.translate(message);
         _compacted(message);
       // The picked model's safeguards flagged a message: the session goes
@@ -3660,6 +3958,7 @@ class ClaudeCodeKernel
         _translator.translate(message);
       case 'system' when message['subtype'] == 'session_state_changed':
         _cliWorking = message['state'] != 'idle';
+        if (!_cliWorking) _clearCancelWatchdog();
         // A turn's checks of the goal are all kept by now.
         if (!_cliWorking) {
           _syncGoal();
@@ -3693,6 +3992,20 @@ class ClaudeCodeKernel
       case 'system' when message['subtype'] == 'swarm_update':
         if (message['swarm'] case final Map<Object?, Object?> raw) {
           final snapshot = SwarmSnapshot.fromJson(raw.cast<String, Object?>());
+          if (!_liveSwarmSeen &&
+              _context.resume != null &&
+              _restoredSwarm == null) {
+            if (_firstSentAt case final firstSentAt?) {
+              final cutoff = firstSentAt.subtract(const Duration(seconds: 5));
+              if (_translator.recordSwarmHistoryBefore(snapshot, cutoff)) {
+                _restoredSwarm = snapshot;
+              }
+            } else {
+              _restoredSwarm = snapshot;
+              _translator.recordSwarmHistory(snapshot);
+            }
+          }
+          _liveSwarmSeen = true;
           _translator.applySwarm(snapshot);
           emit(SwarmReported(nextSeq, snapshot));
         }
@@ -3729,6 +4042,11 @@ class ClaudeCodeKernel
           _accountsLimited();
         }
         _translator.translate(message);
+        if (!_translator.isBackgroundOrigin(
+          message['parent_tool_use_id'] as String?,
+        )) {
+          _noteTurnProgress();
+        }
       case 'result':
         _result(message);
       case 'rate_limit_event':
@@ -3756,6 +4074,24 @@ class ClaudeCodeKernel
           }
         }
         _translator.translate(message);
+        final parent = message['parent_tool_use_id'] as String?;
+        if (message['type'] == 'stream_event') {
+          if (!_translator.isBackgroundOrigin(parent) &&
+              _isMeaningfulStreamEvent(message['event'])) {
+            _noteTurnProgress();
+          }
+        } else if (message['type'] == 'user') {
+          if (!_translator.isBackgroundOrigin(parent)) {
+            _noteTurnProgress();
+          }
+        } else if (message['type'] == 'system' &&
+            message['subtype'] == 'task_progress') {
+          final taskId = message['task_id'] as String?;
+          final toolUseId = message['tool_use_id'] as String?;
+          if (!_translator.isBackgroundTask(taskId, toolUseId)) {
+            _noteTurnProgress();
+          }
+        }
     }
   }
 
@@ -4006,6 +4342,7 @@ class ClaudeCodeKernel
     if (id == null) return;
     switch (message['state']) {
       case 'started':
+        _clearCancelWatchdog();
         if (_queued.remove(id)) {
           emit(
             ItemUpserted(nextSeq, id, switch (_sent[id]) {
@@ -4027,6 +4364,7 @@ class ClaudeCodeKernel
   }
 
   void _result(Map<String, Object?> message) {
+    _clearCancelWatchdog();
     // The session's cost so far: the turn's is what it grew by (all of it
     // when it fell, the CLI having started over).
     double? turnCost;
@@ -5078,7 +5416,8 @@ class ClaudeCodeKernel
         ..keptTurns = kept
         ..prepareReplayKernels(page.entries);
       var counted = false;
-      var whole = page.earlier == null;
+      final indexedResults = page.toolResultTokens;
+      var whole = page.earlier == null || indexedResults != null;
       final agentToolUseIds = <String>{};
       final subagentConvIds = <String, String>{};
       _replayedEarliestUtc = _translator.replayEntriesWithSwarm(
@@ -5094,7 +5433,9 @@ class ClaudeCodeKernel
           } else if (line['type'] == 'user') {
             _collectSubagentConvIds(line, agentToolUseIds, subagentConvIds);
           }
-          _results.add(line);
+          if (indexedResults == null) {
+            _results.add(line);
+          }
           // What the model told before it is no longer what it holds.
           if (line case {'type': 'system', 'subtype': 'compact_boundary'}) {
             _toldContext = null;
@@ -5102,6 +5443,9 @@ class ClaudeCodeKernel
           }
         },
       );
+      if (indexedResults != null) {
+        _results.seed(indexedResults);
+      }
       if (restoredSwarm != null) {
         emit(SwarmReported(nextSeq, restoredSwarm));
       }
@@ -5337,6 +5681,12 @@ class ClaudeCodeKernel
         if (capability is String) capability,
     };
     _taskCapabilities = _capabilities;
+    if (response['capabilities'] case final List<Object?> capabilities) {
+      _sendsNow = capabilities.contains('interrupt_send_now_v1');
+      _interruptSparesBackground = capabilities.contains(
+        'interrupt_spares_background_v1',
+      );
+    }
     // Claude Code's own models are those it lists set up as the user has
     // it: one on a provider lists what the provider's names stand in for.
     final own = _launchedProvider.isEmpty;
@@ -6486,12 +6836,10 @@ class ClaudeCodeKernel
   /// The CLI's mode for the approvals picked. Full access is not the
   /// CLI's bypassPermissions, which it refuses as root and cannot switch
   /// to unless started allowing it: it accepts edits, and what it asks
-  /// about otherwise is approved in [_permission]. Local plugins keep that
-  /// mapping for the same reason, while remote-workspace plugins receive the
-  /// real `bypassPermissions` mode so their remote MCP server tracks it.
+  /// about otherwise is approved in [_permission]. Plugins do not share
+  /// that CLI restriction and receive the real `bypassPermissions` mode.
   String get _cliApproval =>
-      !(_onPlugin && RemoteLocation.isRemote(_cwd)) &&
-          _approval == 'bypassPermissions'
+      !_onPlugin && _approval == 'bypassPermissions'
       ? 'acceptEdits'
       : _approval;
 

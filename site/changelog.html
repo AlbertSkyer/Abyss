@@ -36,6 +36,49 @@
   <h1>Changelog</h1>
   <p class="subtitle">What changed in each version of BaoCode.</p>
 
+  <section class="release" id="v2.0.17">
+    <h2 class="plain"><a href="#v2.0.17">2.0.17</a></h2>
+    <p>This release promotes the Obsidian Indigo theme to Beta with major optical rendering and Metal performance improvements, adds automatic account failover, on-demand credential isolation, and resumable CLI downloads to Antigravity, brings /skill and /goal support to Codex, moves Copy as Image to a standalone reply button, and fixes issues across the built-in core, MCP image fallback, resumed Swarm restore, editor comments, and Windows subprocess hangs.</p>
+    <p>New</p>
+    <ul>
+    <li>Obsidian Indigo (Beta) theme: promotes Obsidian Indigo to Beta with refined dark palette and text hierarchy, unified hover and selection states, optical hairline rims, frosted cards, tabs, composer, and Stash floating surfaces, plus stabilized theme switching.</li>
+    <li>Antigravity automatic account failover: automatically fails over to another available account on quota or authentication errors without interrupting the active session.</li>
+    <li>Codex /skill and /goal support: adds /skill discovery and invocation along with /goal autonomous mode to the bundled Codex plugin.</li>
+    <li>Standalone Copy as Image button: splits Copy as Image into its own button beside Copy in the reply footer, with double-tap protection and copied feedback.</li>
+    </ul>
+    <p>Improved</p>
+    <ul>
+    <li>Optical rendering &amp; GPU performance: caches low-frequency ambient glows and card gradients in a bounded atlas and eliminates redundant offscreen layers, stencil buffers, and idle frame wakeups, cutting macOS Metal VRAM and hover GPU overhead.</li>
+    <li>Light theme &amp; inline code styling: lifts light-theme list selection highlights with softer unfocused borders, introduces theme-adaptive inline code hues and compact chips while keeping copied text space-free, and widens the quota popover with improved spacing.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity auth, downloads &amp; session reliability: enables isolated file credentials on demand so single-account terminal logins work out of the box with sync and recovery; adds HTTP Range resumption, retries, system CLI reuse, and card-scoped CLI errors; hardens session hydration, rewind queues, cancel/start races, and context usage alignment; and captures MCP image results with disk-backed image fallbacks.</li>
+    <li>Codex plugin &amp; model catalog: allows remote and bypassed MCP approvals on Codex 0.179+, retries failed or empty model list fetches with backoff while persisting full per-account catalog snapshots, and prevents account/read timeouts from blocking quota refreshes.</li>
+    <li>Built-in core, Swarm &amp; kernel transports: stops active turns directly on the built-in core without a redundant confirmation dialog while sparing running background subagents and approvals; indexes plugin sync markers on the first page and narrows resumed Swarm replay bounds; and switches kernel host, ACP, and Antigravity stream scanning to linear time.</li>
+    <li>Markdown, editor &amp; Windows: paints multi-line Markdown block chrome in a single sliver to eliminate sub-pixel seams and tolerates unclosed angle brackets on spaced local image/link paths; loads TextMate language configs with embedded comment support for Vue SFCs; and fixes UI-thread CreateProcessW hangs on Windows in StashForge and background subprocesses.</li>
+    </ul>
+  </section>
+
+  <section class="release" id="v2.0.16">
+    <h2 class="plain"><a href="#v2.0.16">2.0.16</a></h2>
+    <p>This release adds multi-account management and balancing for Antigravity and Codex, upgrades the official Codex plugin to API v2 with context window selection and per-model Fast mode, adds Gemini API Key and custom gateway auth to Antigravity, introduces repository rescanning in IDE Source Control, and delivers reliability fixes across plugins, Windows, macOS screen capture, and chat streaming.</p>
+    <p>New</p>
+    <ul>
+    <li>Multi-account management: adds multi-account support and load balancing for Antigravity and Codex, with a multi-account section in Plugins, a quick account and strategy picker in the composer, and pooled quota bars on the Usage page and chat quota bar.</li>
+    <li>Official Codex plugin upgrade: upgrades the bundled Codex plugin to API v2 with native streaming, approvals, structured questions, MCP status/reconnect/OAuth controls, subagent cards, background terminals, account quota status, and managed CLI installation, plus context window selection and per-model Fast mode toggles.</li>
+    <li>Antigravity API Key &amp; custom gateway: adds Gemini API Key and optional custom gateway URL authentication modes to the Antigravity plugin, filtering available models against the gateway without disturbing saved Google OAuth accounts.</li>
+    <li>Source Control repository rescan: lets you rescan project repositories directly from IDE Source Control without reopening the workspace, keeping the selected repository when still available.</li>
+    </ul>
+    <p>Fixed</p>
+    <ul>
+    <li>Antigravity &amp; skills: folds xhigh thinking-level variants into their parent models, supports disable-model-invocation skills and slash commands, fixes slash command expansion, naming, and legacy remote fallback, and discovers skills when a plugin path points directly to SKILL.md.</li>
+    <li>Plugins &amp; Windows compatibility: resolves Windows executables via PATHEXT and unwraps .cmd shims, preserves concurrent Codex stream blocks, awaits bundled plugin sync before spawning plugin processes, and rebuilds the bundled kernel host with Bun 1.4.2.</li>
+    <li>macOS screen capture: wakes sleeping displays before starting ScreenCaptureKit capture, and hardens stream lifecycle handling, recovery, and wake throttling.</li>
+    <li>UI &amp; rendering: keeps unfocused step timers at 30 Hz and streamed chat updates at 66 ms, and avoids flashing the empty-state rescan button before Source Control finishes its initial load.</li>
+    </ul>
+  </section>
+
   <section class="release" id="v2.0.15">
     <h2 class="plain"><a href="#v2.0.15">2.0.15</a></h2>
     <p>This release introduces the multi-kernel agent plugin system with signed hot updates (shipping Antigravity and Codex as official plugins), redesigns the dual-pane model picker alongside the Plugins, Skills, and Stash views, adds zero-permission multi-profile browser routing, and includes reliability and UI fixes across Codex, Antigravity, Claude Code, and chat rendering.</p>

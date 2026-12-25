@@ -1,0 +1,876 @@
+import 'dart:async';
+
+import 'package:baocode/chat/chat_session.dart';
+import 'package:baocode/kernel/agent_kernel.dart';
+import 'package:baocode/kernel/kernel_event.dart';
+import 'package:baocode/kernel/kernel_types.dart';
+import 'package:baocode/models/model_provider.dart';
+import 'package:baocode/models/model_providers.dart';
+import 'package:baocode/orchestrator/orchestrator_events.dart';
+import 'package:baocode/orchestrator/orchestrator_host.dart';
+import 'package:baocode/orchestrator/orchestrator_runtime.dart';
+import 'package:baocode/orchestrator/orchestrator_store.dart';
+import 'package:baocode/workspace/workspace.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+/// Non-queuing fake kernel: while streaming (`TurnStarted` without `TurnEnded`),
+/// `ChatSession.canSend` is `false`, exercising [WorkspaceOrchestratorHost]'s
+/// pending dispatch queue and automatic flush on turn end.
+class _NonQueuingFakeKernel implements AgentKernel {
+  _NonQueuingFakeKernel(this.descriptor, {required this.sessionId});
+
+  @override
+  final KernelDescriptor descriptor;
+
+  @override
+  final String? sessionId;
+
+  final _events = StreamController<KernelEvent>.broadcast();
+  final _stopped = Completer<void>();
+  final List<KernelTurn> receivedTurns = [];
+  int _seq = 0;
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {
+    receivedTurns.add(turn);
+    _events.add(TurnStarted(++_seq, turn.id));
+  }
+
+  void finishLastTurn() {
+    if (_events.isClosed || receivedTurns.isEmpty) return;
+    _events.add(TurnEnded(++_seq, receivedTurns.last.id));
+  }
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {
+    finishLastTurn();
+  }
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  void dispose() {
+    if (!_stopped.isCompleted) _stopped.complete();
+    unawaited(_events.close());
+  }
+
+  @override
+  Future<void> get stopped => _stopped.future;
+}
+
+void main() {
+  group('OrchestratorAgentCatalog', () {
+    test('discovers real models from enabled ModelProviders', () {
+      final providers = ModelProviders.memory(
+        providers: const [
+          ModelProvider(
+            id: 'codex-oauth',
+            name: 'Codex',
+            protocol: ProviderProtocol.codex,
+            enabled: true,
+            models: [
+              ProviderModel(id: 'gpt-5.4-codex', label: 'GPT-5.4 Codex'),
+              ProviderModel(id: 'gpt-5.4-mini', label: 'GPT-5.4 Mini'),
+              ProviderModel(id: 'disabled-model', enabled: false),
+            ],
+          ),
+          ModelProvider(
+            id: 'anthropic-custom',
+            name: 'Anthropic',
+            protocol: ProviderProtocol.anthropic,
+            enabled: true,
+            models: [
+              ProviderModel(id: 'claude-opus-4-6', label: 'Claude Opus 4.6'),
+              ProviderModel(id: 'gpt-image-2'), // image model filtered out
+            ],
+          ),
+        ],
+      );
+
+      final agents = OrchestratorAgentCatalog.discover(
+        modelProviders: providers,
+      );
+
+      final codex = agents.where((a) => a.id == 'codex').firstOrNull;
+      expect(codex, isNotNull);
+      expect(codex!.models.map((m) => m.id), ['gpt-5.4-codex', 'gpt-5.4-mini']);
+
+      final claude = agents.where((a) => a.id == 'claude-code').firstOrNull;
+      expect(claude, isNotNull);
+      expect(claude!.models.map((m) => m.id), contains('claude-opus-4-6'));
+      expect(claude.models.map((m) => m.id), isNot(contains('gpt-image-2')));
+    });
+  });
+
+  group('WorkspaceOrchestratorHost.rateLimitPattern', () {
+    test('matches quota/rate-limit/429/overloaded errors and ignores ordinary errors', () {
+      expect(
+        WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(
+          'HTTP 429 Too Many Requests',
+        ),
+        isTrue,
+      );
+      expect(
+        WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(
+          'Rate limit reached for gpt-5.4-codex',
+        ),
+        isTrue,
+      );
+      expect(
+        WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(
+          'API error: overloaded_error',
+        ),
+        isTrue,
+      );
+      expect(
+        WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(
+          '触发限流，请稍后再试',
+        ),
+        isTrue,
+      );
+      expect(
+        WorkspaceOrchestratorHost.rateLimitPattern.hasMatch(
+          'SyntaxError: unexpected token',
+        ),
+        isFalse,
+      );
+    });
+  });
+
+  group('WorkspaceOrchestratorHost dispatch queueing', () {
+    test('queues member and coordinator dispatches while busy and flushes on turn end', () async {
+      final createdKernels = <_NonQueuingFakeKernel>[];
+      late final KernelDescriptor fakeDescriptor;
+      fakeDescriptor = KernelDescriptor(
+        id: 'fake-non-queuing',
+        label: 'Fake',
+        icon: Icons.smart_toy,
+        description: 'Fake non-queuing kernel',
+        create: (_) {
+          final kernel = _NonQueuingFakeKernel(
+            fakeDescriptor,
+            sessionId: 'sess-${createdKernels.length + 1}',
+          );
+          createdKernels.add(kernel);
+          return kernel;
+        },
+      );
+
+      final workspace = Workspace(
+        projects: const [Project('demo', '/tmp/demo-orch-queue')],
+        kernels: [fakeDescriptor],
+      );
+      addTearDown(workspace.dispose);
+
+      // Coordinator thread (sess-1), put into busy streaming state.
+      final coordThread = workspace.create(
+        project: const Project('demo', '/tmp/demo-orch-queue'),
+      );
+      final coordKernel = createdKernels.first;
+      coordThread.session.send(const ComposerMessage(text: 'Start kickoff'));
+      await Future<void>.delayed(Duration.zero);
+      expect(coordThread.session.canSend, isFalse);
+
+      final host = WorkspaceOrchestratorHost(
+        workspace: workspace,
+        coordinatorSessionId: coordThread.id,
+        cwd: '/tmp/demo-orch-queue',
+      );
+      final runtime = OrchestratorRuntime(
+        store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
+        host: host,
+        sessionId: coordThread.id,
+        cwd: '/tmp/demo-orch-queue',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+
+      // Spawn a worker (sess-2); spawnWorker sends its initial brief so it is now streaming (!canSend).
+      final member = await runtime.spawnMember(
+        id: 'be',
+        name: '后端开发',
+        role: '开发',
+        agentId: 'fake-non-queuing',
+        model: 'fake-model',
+        brief: 'Implement sms',
+        filesOwned: ['lib/sms.dart'],
+        isolateBranch: false,
+      );
+      final workerKernel = createdKernels[1];
+      await Future<void>.delayed(Duration.zero);
+      expect(workerKernel.receivedTurns.length, 1);
+
+      // Dispatch to busy worker -> must queue rather than drop!
+      await host.dispatchToMember(
+        targetMember: member,
+        from: '前端开发',
+        message: 'Queued align message',
+      );
+      expect(workerKernel.receivedTurns.length, 1);
+
+      // Dispatch to busy coordinator -> must queue rather than drop!
+      await host.dispatchToCoordinator(
+        from: '后端开发',
+        message: 'Queued board update',
+      );
+      expect(coordKernel.receivedTurns.length, 1);
+
+      // Worker finishes turn -> queued member dispatch flushes automatically!
+      workerKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(workerKernel.receivedTurns.length, 2);
+      expect(workerKernel.receivedTurns.last.text, contains('Queued align message'));
+
+      // Coordinator finishes turn -> queued coordinator dispatch flushes automatically!
+      coordKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(coordKernel.receivedTurns.length, 2);
+      expect(coordKernel.receivedTurns.last.text, contains('Queued board update'));
+
+      // Queue another message while worker is busy on turn 2, then stopMember -> pending queue cleared.
+      await host.dispatchToMember(
+        targetMember: member,
+        from: 'user',
+        message: 'Should be discarded on stop',
+        isUserDirect: true,
+      );
+      await host.stopMember(member, force: true);
+      await workerKernel.stopped;
+      workerKernel.finishLastTurn();
+      await Future<void>.delayed(const Duration(milliseconds: 10));
+      expect(workerKernel.receivedTurns.length, 2);
+    });
+
+    test(
+      'keeps spawned and handed-over worker sessions completely out of formal workspace threads and sidebar',
+      () async {
+        final createdKernels = <_NonQueuingFakeKernel>[];
+        late final KernelDescriptor fakeDescriptor;
+        fakeDescriptor = KernelDescriptor(
+          id: 'fake-isolated',
+          label: 'Fake',
+          icon: Icons.smart_toy,
+          description: 'Fake isolated kernel',
+          create: (_) {
+            final kernel = _NonQueuingFakeKernel(
+              fakeDescriptor,
+              sessionId: 'iso-sess-${createdKernels.length + 1}',
+            );
+            createdKernels.add(kernel);
+            return kernel;
+          },
+        );
+
+        const project = Project('demo', '/tmp/demo-orch-isolated');
+        final workspace = Workspace(
+          projects: const [project],
+          kernels: [fakeDescriptor],
+        );
+        addTearDown(workspace.dispose);
+
+        // One formal user conversation + one untouched blank user conversation.
+        final coordThread = workspace.create(project: project);
+        final blankUserThread = workspace.startAgent(project);
+        expect(workspace.threads, hasLength(2));
+
+        final host = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coordThread.id,
+          cwd: project.path,
+        );
+        final runtime = OrchestratorRuntime(
+          store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
+          host: host,
+          sessionId: coordThread.id,
+          cwd: project.path,
+        );
+        addTearDown(() {
+          runtime.dispose();
+          OrchestratorRuntimeRegistry.clear();
+        });
+
+        final member = await runtime.spawnMember(
+          id: 'be',
+          name: '后端开发',
+          role: '开发',
+          agentId: 'fake-isolated',
+          model: 'fake-model',
+          brief: 'Implement API',
+          filesOwned: ['lib/api.dart'],
+          isolateBranch: false,
+        );
+
+        // Formal workspace list must be completely untouched: no new thread,
+        // no sidebar aside attachment, and the blank user thread is NOT hijacked.
+        expect(workspace.threads, hasLength(2));
+        expect(workspace.asidesByParent, isEmpty);
+        expect(blankUserThread.session.itemCount, 0);
+        expect(member.threadId, isNotNull);
+        expect(
+          workspace.isOrchestratorWorkerSessionId(member.threadId!),
+          isTrue,
+        );
+
+        // Handover to fallback also stays completely out of formal threads.
+        final replacementId = await host.handoverMember(
+          member: member,
+          newAgentId: 'fake-isolated',
+          newAgentLabel: 'Fake',
+          newModel: 'fallback-model',
+          handoverBrief: 'Continue API work',
+        );
+        expect(workspace.threads, hasLength(2));
+        expect(workspace.asidesByParent, isEmpty);
+        expect(replacementId, isNotNull);
+        expect(
+          workspace.isOrchestratorWorkerSessionId(replacementId!),
+          isTrue,
+        );
+      },
+    );
+
+    test(
+      'stopping coordinator immediately stops all worker sub-conversations without disposing them and preserves continuability',
+      () async {
+        final createdKernels = <_CancelTrackingKernel>[];
+        late final KernelDescriptor fakeDescriptor;
+        fakeDescriptor = KernelDescriptor(
+          id: 'fake-stop-cascade',
+          label: 'Fake',
+          icon: Icons.smart_toy,
+          description: 'Fake cancel-tracking kernel',
+          create: (ctx) {
+            final kernel = _CancelTrackingKernel(
+              fakeDescriptor,
+              initialSessionId:
+                  ctx.resume?.id ?? 'stop-sess-${createdKernels.length + 1}',
+              resumedRecord: ctx.resume,
+            );
+            createdKernels.add(kernel);
+            return kernel;
+          },
+        );
+
+        const project = Project('demo', '/tmp/demo-orch-stop');
+        final workspace = Workspace(
+          projects: const [project],
+          kernels: [fakeDescriptor],
+        );
+        addTearDown(workspace.dispose);
+
+        final coordThread = workspace.create(project: project);
+        final coordKernel = createdKernels.first;
+
+        final host = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coordThread.id,
+          cwd: project.path,
+        );
+        final coordSession = ChatSession(
+          kernel: fakeDescriptor,
+          kernels: [fakeDescriptor],
+          kernelContext: KernelContext(cwd: project.path),
+          orchestratorHost: host,
+        );
+        addTearDown(() {
+          coordSession.dispose();
+          OrchestratorRuntimeRegistry.clear();
+        });
+        final runtime = coordSession.orchestrator;
+
+        final left = await runtime.spawnMember(
+          id: 'left',
+          name: '左搏·出招',
+          role: '出招',
+          agentId: 'fake-stop-cascade',
+          model: 'deepseek',
+          brief: '出第一招',
+          isolateBranch: false,
+        );
+        final right = await runtime.spawnMember(
+          id: 'right',
+          name: '右搏·拆招',
+          role: '拆招',
+          agentId: 'fake-stop-cascade',
+          model: 'deepseek',
+          brief: '拆第一招',
+          isolateBranch: false,
+        );
+        final leftKernel = createdKernels[createdKernels.length - 2];
+        final rightKernel = createdKernels[createdKernels.length - 1];
+        await Future<void>.delayed(Duration.zero);
+
+        expect(leftKernel.cancelCount, 0);
+        expect(rightKernel.cancelCount, 0);
+        expect(runtime.memberByIdOrName('left')!.status, OrchestratorMemberStatus.working);
+        expect(runtime.memberByIdOrName('right')!.status, OrchestratorMemberStatus.working);
+
+        // User clicks stop on coordinator -> all workers stop immediately too!
+        coordSession.stop();
+        await Future<void>.delayed(Duration.zero);
+
+        expect(leftKernel.cancelCount, 1);
+        expect(rightKernel.cancelCount, 1);
+        expect(runtime.memberByIdOrName('left')!.status, OrchestratorMemberStatus.waiting);
+        expect(runtime.memberByIdOrName('right')!.status, OrchestratorMemberStatus.waiting);
+        // Worker sessions remain alive (not disposed) so user can inspect & continue.
+        expect(runtime.memberSession(left.id), isNotNull);
+        expect(runtime.memberSession(right.id), isNotNull);
+        expect(leftKernel.disposed, isFalse);
+        expect(rightKernel.disposed, isFalse);
+
+        // Continuing via orchestrator_post reuses the exact same worker sessions!
+        runtime.postMessage(
+          from: '指挥官',
+          to: 'all',
+          kind: OrchestratorBoardPostKind.align,
+          body: '继续第二轮',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(leftKernel.receivedTurns, hasLength(2));
+        expect(rightKernel.receivedTurns, hasLength(2));
+        expect(leftKernel.receivedTurns.last.now, isTrue);
+        expect(rightKernel.receivedTurns.last.now, isTrue);
+        expect(runtime.memberByIdOrName('left')!.status, OrchestratorMemberStatus.working);
+        expect(coordKernel.disposed, isFalse);
+      },
+    );
+
+    test(
+      'delivers inter-agent messages immediately with now=true without waiting in queue on queuing kernels',
+      () async {
+        final createdKernels = <_QueuingFakeKernel>[];
+        late final KernelDescriptor fakeDescriptor;
+        fakeDescriptor = KernelDescriptor(
+          id: 'fake-queuing',
+          label: 'Fake Queuing',
+          icon: Icons.smart_toy,
+          description: 'Fake queuing kernel like Claude Code',
+          create: (ctx) {
+            final kernel = _QueuingFakeKernel(
+              fakeDescriptor,
+              initialSessionId:
+                  ctx.resume?.id ?? 'q-sess-${createdKernels.length + 1}',
+              resumedRecord: ctx.resume,
+            );
+            createdKernels.add(kernel);
+            return kernel;
+          },
+        );
+
+        const project = Project('demo', '/tmp/demo-orch-now');
+        final workspace = Workspace(
+          projects: const [project],
+          kernels: [fakeDescriptor],
+        );
+        addTearDown(workspace.dispose);
+
+        final coordThread = workspace.create(project: project);
+        final coordKernel = createdKernels.first;
+        // Put coordinator mid-turn (streaming).
+        coordThread.session.send(const ComposerMessage(text: 'Start'));
+        await Future<void>.delayed(Duration.zero);
+        expect(coordThread.session.isStreaming, isTrue);
+        expect(coordThread.session.canSend, isTrue);
+
+        final host = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coordThread.id,
+          cwd: project.path,
+        );
+        final runtime = OrchestratorRuntime(
+          store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
+          host: host,
+          sessionId: coordThread.id,
+          cwd: project.path,
+        );
+        addTearDown(() {
+          runtime.dispose();
+          OrchestratorRuntimeRegistry.clear();
+        });
+
+        final member = await runtime.spawnMember(
+          id: 'left',
+          name: '左搏·出招',
+          role: '出招',
+          agentId: 'fake-queuing',
+          model: 'deepseek',
+          brief: 'Initial brief',
+          isolateBranch: false,
+        );
+        final workerKernel = createdKernels[1];
+        await Future<void>.delayed(Duration.zero);
+        expect(workerKernel.receivedTurns, hasLength(1));
+        expect(
+          workerKernel.receivedTurns.first.notes.join('\n'),
+          contains(orchestratorInternalSessionMarker),
+        );
+
+        // Both coordinator and worker are STILL mid-turn; inter-agent messages
+        // must send IMMEDIATELY with now=true without waiting for turns to end.
+        await host.dispatchToMember(
+          targetMember: member,
+          from: '指挥官',
+          message: 'Immediate directive',
+        );
+        await host.dispatchToCoordinator(
+          from: '左搏·出招',
+          message: 'Immediate reply',
+        );
+
+        expect(workerKernel.receivedTurns, hasLength(2));
+        expect(workerKernel.receivedTurns.last.now, isTrue);
+        expect(workerKernel.receivedTurns.last.text, contains('Immediate directive'));
+
+        expect(coordKernel.receivedTurns, hasLength(2));
+        expect(coordKernel.receivedTurns.last.now, isTrue);
+        expect(coordKernel.receivedTurns.last.text, contains('Immediate reply'));
+      },
+    );
+
+    test(
+      'persists async worker sessionId and seamlessly resumes exact worker conversation after restart',
+      () async {
+        final createdKernels = <_QueuingFakeKernel>[];
+        late final KernelDescriptor fakeDescriptor;
+        fakeDescriptor = KernelDescriptor(
+          id: 'fake-async-resume',
+          label: 'Fake Async',
+          icon: Icons.smart_toy,
+          description: 'Fake kernel assigning sessionId asynchronously',
+          create: (ctx) {
+            final kernel = _QueuingFakeKernel(
+              fakeDescriptor,
+              initialSessionId: ctx.resume?.id,
+              resumedRecord: ctx.resume,
+            );
+            createdKernels.add(kernel);
+            return kernel;
+          },
+        );
+
+        const project = Project('demo', '/tmp/demo-orch-resume');
+        final workspace = Workspace(
+          projects: const [project],
+          kernels: [fakeDescriptor],
+        );
+        addTearDown(workspace.dispose);
+
+        workspace.create(project: project);
+        final coordKernel = createdKernels.first;
+        coordKernel.assignSessionId('coord-uuid-1');
+        await Future<void>.delayed(Duration.zero);
+
+        final host1 = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: 'coord-uuid-1',
+          cwd: project.path,
+        );
+        final runtime1 = OrchestratorRuntime(
+          store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
+          host: host1,
+          sessionId: 'coord-uuid-1',
+          cwd: project.path,
+        );
+
+        // Spawn worker before its real CLI sessionId arrives -> placeholder initially.
+        final spawned = await runtime1.spawnMember(
+          id: 'left',
+          name: '左搏·出招',
+          role: '出招',
+          agentId: 'fake-async-resume',
+          model: 'deepseek',
+          brief: 'Debate chicken vs egg',
+          isolateBranch: false,
+        );
+        expect(spawned.threadId, 'orch-worker-left');
+
+        // Real CLI sessionId arrives asynchronously via KernelInfoChanged.
+        final worker1Kernel = createdKernels[1];
+        worker1Kernel.assignSessionId('real-worker-uuid-left');
+        await Future<void>.delayed(Duration.zero);
+
+        expect(
+          runtime1.memberByIdOrName('left')!.threadId,
+          'real-worker-uuid-left',
+        );
+        expect(
+          workspace.isOrchestratorWorkerSessionId('real-worker-uuid-left'),
+          isTrue,
+        );
+
+        // Member posts done in round 1.
+        runtime1.postMessage(
+          from: '左搏·出招',
+          to: '指挥官',
+          kind: OrchestratorBoardPostKind.done,
+          body: '第一轮结束',
+        );
+        expect(
+          runtime1.memberByIdOrName('left')!.status,
+          OrchestratorMemberStatus.done,
+        );
+
+        // Simulate app restart: snapshot -> dispose runtime1 -> restore runtime2.
+        final snapshot = runtime1.toSnapshotJson();
+        runtime1.dispose();
+
+        final host2 = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: 'coord-uuid-1',
+          cwd: project.path,
+        );
+        final runtime2 = OrchestratorRuntime(
+          store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
+          host: host2,
+          sessionId: 'coord-uuid-1',
+          cwd: project.path,
+        );
+        addTearDown(() {
+          runtime2.dispose();
+          OrchestratorRuntimeRegistry.clear();
+        });
+        expect(runtime2.restoreSnapshotJson(snapshot), isTrue);
+        expect(runtime2.memberSession('left'), isNull);
+
+        // Coordinator sends follow-up to the restored `done` member ->
+        // must wake it, auto-resume `real-worker-uuid-left`, and deliver now!
+        runtime2.postMessage(
+          from: '指挥官',
+          to: '左搏·出招',
+          kind: OrchestratorBoardPostKind.handoff,
+          body: '第二轮继续打',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(createdKernels, hasLength(3));
+        final resumedKernel = createdKernels[2];
+        expect(resumedKernel.resumedRecord?.id, 'real-worker-uuid-left');
+        expect(resumedKernel.receivedTurns, hasLength(1));
+        expect(resumedKernel.receivedTurns.single.now, isTrue);
+        expect(resumedKernel.receivedTurns.single.text, contains('第二轮继续打'));
+        expect(
+          runtime2.memberByIdOrName('left')!.status,
+          OrchestratorMemberStatus.working,
+        );
+        expect(workspace.threads, hasLength(1));
+      },
+    );
+
+    test(
+      'revives legacy pre-fix placeholder member in-place instead of dropping messages',
+      () async {
+        final createdKernels = <_QueuingFakeKernel>[];
+        late final KernelDescriptor fakeDescriptor;
+        fakeDescriptor = KernelDescriptor(
+          id: 'fake-legacy-revive',
+          label: 'Fake Legacy',
+          icon: Icons.smart_toy,
+          description: 'Fake kernel for legacy placeholder revival',
+          create: (ctx) {
+            final kernel = _QueuingFakeKernel(
+              fakeDescriptor,
+              initialSessionId:
+                  ctx.resume?.id ?? 'revived-${createdKernels.length + 1}',
+              resumedRecord: ctx.resume,
+            );
+            createdKernels.add(kernel);
+            return kernel;
+          },
+        );
+
+        const project = Project('demo', '/tmp/demo-orch-legacy');
+        final workspace = Workspace(
+          projects: const [project],
+          kernels: [fakeDescriptor],
+        );
+        addTearDown(workspace.dispose);
+
+        final coordThread = workspace.create(project: project);
+        final host = WorkspaceOrchestratorHost(
+          workspace: workspace,
+          coordinatorSessionId: coordThread.id,
+          cwd: project.path,
+        );
+        final runtime = OrchestratorRuntime(
+          store: OrchestratorStore(storage: MemoryOrchestratorModeStorage()),
+          host: host,
+          sessionId: coordThread.id,
+          cwd: project.path,
+        );
+        addTearDown(() {
+          runtime.dispose();
+          OrchestratorRuntimeRegistry.clear();
+        });
+
+        // Legacy snapshot where threadId was stuck as `orch-worker-left`.
+        runtime.restoreSnapshotJson({
+          'version': 1,
+          'phase': 'running',
+          'members': [
+            {
+              'id': 'left',
+              'name': '左搏·出招',
+              'role': '出招',
+              'agentId': 'fake-legacy-revive',
+              'agent': 'Fake Legacy',
+              'model': 'deepseek',
+              'status': 'idle',
+              'threadId': 'orch-worker-left',
+              'brief': '就先有鸡还是先有蛋出招',
+            },
+          ],
+        });
+
+        runtime.postMessage(
+          from: '指挥官',
+          to: '左搏·出招',
+          kind: OrchestratorBoardPostKind.handoff,
+          body: '第二轮不要重复第一轮',
+        );
+        await Future<void>.delayed(Duration.zero);
+
+        expect(createdKernels, hasLength(2));
+        final revivedKernel = createdKernels[1];
+        expect(revivedKernel.resumedRecord, isNull);
+        expect(revivedKernel.receivedTurns, hasLength(1));
+        expect(
+          revivedKernel.receivedTurns.single.notes.join('\n'),
+          contains(orchestratorInternalSessionMarker),
+        );
+        expect(
+          revivedKernel.receivedTurns.single.notes.join('\n'),
+          contains('就先有鸡还是先有蛋出招'),
+        );
+        expect(
+          runtime.memberByIdOrName('left')!.threadId,
+          'revived-2',
+        );
+      },
+    );
+  });
+}
+
+class _CancelTrackingKernel extends _NonQueuingFakeKernel {
+  _CancelTrackingKernel(
+    super.descriptor, {
+    required String? initialSessionId,
+    this.resumedRecord,
+  }) : super(sessionId: initialSessionId);
+
+  final SessionRecord? resumedRecord;
+  int cancelCount = 0;
+  bool disposed = false;
+
+  @override
+  void cancel() {
+    cancelCount++;
+    super.cancel();
+  }
+
+  @override
+  void dispose() {
+    disposed = true;
+    super.dispose();
+  }
+}
+
+class _QueuingFakeKernel implements AgentKernel, QueuesMessages {
+  _QueuingFakeKernel(
+    this.descriptor, {
+    String? initialSessionId,
+    this.resumedRecord,
+  }) : _sessionId = initialSessionId;
+
+  @override
+  final KernelDescriptor descriptor;
+
+  final SessionRecord? resumedRecord;
+
+  String? _sessionId;
+
+  @override
+  String? get sessionId => _sessionId;
+
+  final _events = StreamController<KernelEvent>.broadcast();
+  final _stopped = Completer<void>();
+  final List<KernelTurn> receivedTurns = [];
+  final List<String> cancelledQueuedIds = [];
+  int _seq = 0;
+
+  void assignSessionId(String id) {
+    _sessionId = id;
+    if (!_events.isClosed) _events.add(KernelInfoChanged(++_seq));
+  }
+
+  @override
+  Stream<KernelEvent> get events => _events.stream;
+
+  @override
+  KernelHealth get health => const KernelHealth(KernelHealthStatus.ready);
+
+  @override
+  void send(KernelTurn turn) {
+    receivedTurns.add(turn);
+    _events.add(TurnStarted(++_seq, turn.id));
+  }
+
+  @override
+  Future<bool> cancelQueued(String turnId) async {
+    cancelledQueuedIds.add(turnId);
+    return true;
+  }
+
+  @override
+  void sendQueuedNow(String turnId) {}
+
+  @override
+  void moveQueued(String turnId, int index) {}
+
+  @override
+  void answer(String requestId, InteractionAnswer answer) {}
+
+  @override
+  void cancel() {
+    if (_events.isClosed || receivedTurns.isEmpty) return;
+    _events.add(TurnEnded(++_seq, receivedTurns.last.id, interrupted: true));
+  }
+
+  @override
+  void restart() {}
+
+  @override
+  void prepare() {}
+
+  @override
+  void release() {}
+
+  @override
+  void dispose() {
+    if (!_stopped.isCompleted) _stopped.complete();
+    unawaited(_events.close());
+  }
+
+  @override
+  Future<void> get stopped => _stopped.future;
+}

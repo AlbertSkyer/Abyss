@@ -825,32 +825,39 @@ class SubagentJob {
     task
       ..toolUses = run.toolUses
       ..tokens = run.tokens;
-    final note = await _settleWorktree();
-    final elapsed = DateTime.now().difference(started);
-    final resultEnvelope = envelope(result, elapsed);
-    final report = resultEnvelope.content;
-    // The full output stays in its task file. Only the compact final report
-    // crosses into the parent supervisor's notification and tool result.
+    String? note;
+    late final Duration elapsed;
     try {
-      File(task.outputFile).writeAsStringSync(
-        [?note, report.isEmpty ? (result.error ?? '') : report].join('\n\n'),
+      note = await _settleWorktree();
+    } on Object {
+      // Never let git/worktree inspection block finishing the subagent task.
+    } finally {
+      elapsed = DateTime.now().difference(started);
+      final resultEnvelope = envelope(result, elapsed);
+      final report = resultEnvelope.content;
+      // The full output stays in its task file. Only the compact final report
+      // crosses into the parent supervisor's notification and tool result.
+      try {
+        File(task.outputFile).writeAsStringSync(
+          [?note, report.isEmpty ? (result.error ?? '') : report].join('\n\n'),
+        );
+      } on FileSystemException {
+        // The notification carries the compact report all the same.
+      }
+      if (!resultEnvelope.ok) {
+        task.error = resultEnvelope.error ?? result.reason;
+      }
+      session.tasks.finish(
+        task,
+        switch (status) {
+          'completed' => TaskStatus.completed,
+          'cancelled' => TaskStatus.killed,
+          _ => TaskStatus.failed,
+        },
+        result: [?note, report].join('\n\n'),
+        envelope: resultEnvelope,
       );
-    } on FileSystemException {
-      // The notification carries the compact report all the same.
     }
-    if (!resultEnvelope.ok) {
-      task.error = resultEnvelope.error ?? result.reason;
-    }
-    session.tasks.finish(
-      task,
-      switch (status) {
-        'completed' => TaskStatus.completed,
-        'cancelled' => TaskStatus.killed,
-        _ => TaskStatus.failed,
-      },
-      result: [?note, report].join('\n\n'),
-      envelope: resultEnvelope,
-    );
     return SubagentOutcome(result, elapsed, worktreeNote: note);
   }
 

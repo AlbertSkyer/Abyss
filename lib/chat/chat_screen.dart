@@ -1,7 +1,7 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/foundation.dart' show kIsWeb;
+import 'package:flutter/foundation.dart' show kIsWeb, listEquals;
 import 'package:bao_editor/textmate/textmate_syntax.dart' show TextMateSyntax;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -16,9 +16,20 @@ import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/claude_code/claude_code_translator.dart'
     show ClaudeTranslator;
 import '../kernel/kernel_types.dart';
+import '../kernel/plugins/plugin_model_ref.dart' show parsePluginModelRef;
 import '../keybindings/chat_keybindings.dart';
 import '../l10n/l10n.dart';
 import '../models/model_welcome.dart';
+import '../orchestrator/orchestrator_events.dart';
+import '../orchestrator/orchestrator_mode.dart'
+    show OrchestratorAgentOption, OrchestratorModelOption;
+import '../orchestrator/orchestrator_runtime.dart' show OrchestratorPhase;
+import '../orchestrator/ui/orchestrator_canvas.dart'
+    show OrchestratorDotGridBackdrop;
+import '../orchestrator/ui/orchestrator_design_overlay.dart';
+import '../orchestrator/ui/orchestrator_header_controls.dart';
+import '../orchestrator/ui/orchestrator_member_drawer.dart';
+import '../orchestrator/ui/orchestrator_top_dock.dart';
 import '../bash_exe/bao_bash.dart';
 import '../bash_exe/bao_bash_view.dart' show BaoBashHint;
 import '../platform/app_edition.dart';
@@ -363,6 +374,11 @@ class _ChatScreenState extends State<ChatScreen>
   void _widthChanged() => setState(() {});
 
   late final ChatSession _session = widget.session ?? ChatSession();
+  late List<OrchestratorAgentOption> _cachedOrchestratorAgents =
+      _session.orchestratorOrNull?.availableAgents ?? const [];
+  late OrchestratorChatActions _orchestratorActions = _buildOrchestratorActions(
+    _cachedOrchestratorAgents,
+  );
   final GlobalKey<ChatComposerState> _composerKey = GlobalKey();
 
   /// The suggested replies put in the composer, as put in, each on a line:
@@ -373,15 +389,277 @@ class _ChatScreenState extends State<ChatScreen>
   bool _contextPanelOpen = false;
   bool _mcpPanelOpen = false;
   bool _renaming = false;
+  String? _focusedOrchestratorMemberId;
+  String? _inspectingOrchestratorArchiveId;
+  final TransformationController _orchestratorCamera =
+      TransformationController();
+  final TransformationController _orchestratorDesignCamera =
+      TransformationController();
+  double _orchestratorDockHeight = 220;
+  bool _wasOrchestratorLive = false;
+  bool _wasDesigningOrchestrator = false;
+  String? _lastActiveOrchestratorModeId;
+  ChatRail? _hostRail;
+  double _lastReportedRailTopInset = -1;
+  bool _lastReportedRailSuppressed = false;
+
+  bool get _hasOrchestratorHeaderControls =>
+      _session.isDesigningOrchestrator || _showOrchestratorTopDock;
+
+  bool get _showOrchestratorBackdrop =>
+      _session.isDesigningOrchestrator || _showOrchestratorTopDock;
+
+  TransformationController get _activeOrchestratorCamera =>
+      _session.isDesigningOrchestrator
+      ? _orchestratorDesignCamera
+      : _orchestratorCamera;
+
+  bool get _usesNativeOrchestratorHeader => _titled;
+
+  void _syncHostRail({double? topInset, bool? suppressed}) {
+    final rail = _hostRail;
+    if (rail == null || !_shown) return;
+    final nextSuppressed = suppressed ?? _session.isDesigningOrchestrator;
+    final embeddedHeaderH = _usesNativeOrchestratorHeader ? 0.0 : 34.0;
+    final nextTop = nextSuppressed
+        ? 0.0
+        : (topInset ??
+              (_showOrchestratorTopDock
+                  ? embeddedHeaderH + _orchestratorDockHeight + 12.0
+                  : 0.0));
+    if (nextTop == _lastReportedRailTopInset &&
+        nextSuppressed == _lastReportedRailSuppressed) {
+      return;
+    }
+    _lastReportedRailTopInset = nextTop;
+    _lastReportedRailSuppressed = nextSuppressed;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_shown) return;
+      _hostRail?.setLayout(
+        topInset: _lastReportedRailTopInset,
+        suppressed: _lastReportedRailSuppressed,
+      );
+    });
+  }
+
+  void _saveOrchestratorDesignDraft() {
+    unawaited(() async {
+      final saved = await _session.saveOrchestratorDraft();
+      if (saved != null && mounted) {
+        _session.startWithSavedOrchestratorMode();
+        setState(() {
+          _focusedOrchestratorMemberId = null;
+          _inspectingOrchestratorArchiveId = null;
+        });
+        _composerKey.currentState?.focus();
+      }
+    }());
+  }
+
+  void _cancelOrchestratorDesign() {
+    _session.cancelOrchestratorDesign();
+    _composerKey.currentState?.focus();
+  }
+
+  Future<void> _exitOrchestratorMode() async {
+    if (_session.hasRunningOrchestratorMembers) {
+      final stopped = await stopTurn(context, _session);
+      if (!stopped || !mounted) return;
+    }
+    _session.selectOrchestratorMode(null);
+    setState(() {
+      _focusedOrchestratorMemberId = null;
+      _inspectingOrchestratorArchiveId = null;
+    });
+    _composerKey.currentState?.focus();
+  }
+
+  Future<void> _deleteOrchestratorMode(String modeId) async {
+    final mode = _session.orchestratorStore.byId(modeId);
+    if (mode == null) return;
+    await confirmDeleteOrchestratorMode(context, _session, mode);
+  }
+
+  void _renameOrchestratorMode(String newName) {
+    final trimmed = newName.trim();
+    if (trimmed.isEmpty) return;
+    final rt = _session.orchestratorOrNull;
+    if (rt == null) return;
+    if (rt.isDesigning) {
+      rt.renameDesignMode(trimmed);
+      return;
+    }
+    final active = rt.activeMode;
+    if (active != null && active.name != trimmed) {
+      unawaited(
+        _session.updateActiveOrchestratorMode(active.copyWith(name: trimmed)),
+      );
+    }
+  }
+
+  bool get _isOrchestratorLive {
+    final rt = _session.orchestratorOrNull;
+    if (rt == null || rt.isDesigning || rt.activeMode == null) return false;
+    if (rt.phase == OrchestratorPhase.completed) return false;
+    return _session.isStreaming ||
+        rt.phase == OrchestratorPhase.running ||
+        rt.phase == OrchestratorPhase.awaitingDecision ||
+        rt.members.any((m) => m.status == OrchestratorMemberStatus.working);
+  }
+
+  bool get _isOrchestratorStandby {
+    final rt = _session.orchestratorOrNull;
+    if (rt == null || rt.isDesigning || rt.activeMode == null) return false;
+    return !_isOrchestratorLive && rt.phase != OrchestratorPhase.completed;
+  }
+
+  OrchestratorRunArchive? get _inspectingOrchestratorArchive {
+    final id = _inspectingOrchestratorArchiveId;
+    if (id == null) return null;
+    return _session.orchestratorOrNull?.archivedRunById(id);
+  }
+
+  bool get _showOrchestratorTopDock =>
+      _agentShown == null &&
+      !_session.isDesigningOrchestrator &&
+      (_inspectingOrchestratorArchive != null ||
+          _isOrchestratorLive ||
+          _isOrchestratorStandby);
+
+  OrchestratorMemberState? get _focusedOrchestratorMember {
+    final id = _focusedOrchestratorMemberId;
+    if (id == null || !_showOrchestratorTopDock) return null;
+    if (_inspectingOrchestratorArchive case final archive?) {
+      return archive.memberByIdOrName(id);
+    }
+    return _session.orchestratorOrNull?.memberByIdOrName(id);
+  }
 
   /// Nothing was sent yet: the composer is in the middle, under [start].
-  bool get _starting => widget.start != null && _session.itemCount == 0;
+  bool get _starting =>
+      widget.start != null &&
+      _session.itemCount == 0 &&
+      !_showOrchestratorTopDock &&
+      !_session.isDesigningOrchestrator;
   late bool _wasStarting = _starting;
 
   /// Lays the screen out anew as the first message moves the composer down
   /// (the rest of the session's changes are the builders' below).
   void _checkStarting() {
-    if (_starting != _wasStarting) setState(() => _wasStarting = _starting);
+    var dirty = false;
+    final designing = _session.isDesigningOrchestrator;
+    if (designing != _wasDesigningOrchestrator) {
+      _wasDesigningOrchestrator = designing;
+      dirty = true;
+    }
+    final activeModeId = _session.activeOrchestratorMode?.id;
+    final isLive = _isOrchestratorLive;
+
+    if (activeModeId != _lastActiveOrchestratorModeId) {
+      _lastActiveOrchestratorModeId = activeModeId;
+      if (activeModeId == null) {
+        _focusedOrchestratorMemberId = null;
+      } else if (!isLive) {
+        _inspectingOrchestratorArchiveId = null;
+        _focusedOrchestratorMemberId = null;
+      }
+      dirty = true;
+    }
+
+    if (isLive && !_wasOrchestratorLive) {
+      _inspectingOrchestratorArchiveId = null;
+      dirty = true;
+    } else if (!isLive && _wasOrchestratorLive) {
+      if (_inspectingOrchestratorArchiveId == null &&
+          _focusedOrchestratorMemberId != null) {
+        _focusedOrchestratorMemberId = null;
+        dirty = true;
+      }
+    }
+    _wasOrchestratorLive = isLive;
+
+    if (_focusedOrchestratorMemberId != null) {
+      final replay = _inspectingOrchestratorArchive;
+      final stillExists = replay != null
+          ? replay.memberByIdOrName(_focusedOrchestratorMemberId!) != null
+          : (_showOrchestratorTopDock &&
+                _session.orchestratorOrNull?.memberByIdOrName(
+                      _focusedOrchestratorMemberId!,
+                    ) !=
+                    null);
+      if (!stillExists) {
+        _focusedOrchestratorMemberId = null;
+        dirty = true;
+      }
+    }
+    if (_starting != _wasStarting) {
+      _wasStarting = _starting;
+      dirty = true;
+    }
+    if (dirty && mounted) setState(() {});
+  }
+
+  void _inspectOrchestratorRunArchive(String deliveryId) {
+    final archive = _session.orchestratorOrNull?.archivedRunById(deliveryId);
+    if (archive == null) return;
+    setState(() {
+      _inspectingOrchestratorArchiveId = archive.id;
+      _focusedOrchestratorMemberId = null;
+    });
+  }
+
+  void _closeOrchestratorReplay() {
+    if (_inspectingOrchestratorArchiveId == null) return;
+    setState(() {
+      _inspectingOrchestratorArchiveId = null;
+      _focusedOrchestratorMemberId = null;
+    });
+  }
+
+  void _focusOrchestratorNode(String? memberIdOrName) {
+    if (memberIdOrName == null ||
+        memberIdOrName.isEmpty ||
+        memberIdOrName == 'leader') {
+      if (_focusedOrchestratorMemberId != null) {
+        setState(() => _focusedOrchestratorMemberId = null);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _composerKey.currentState?.focus();
+      });
+      return;
+    }
+    final member =
+        _inspectingOrchestratorArchive?.memberByIdOrName(memberIdOrName) ??
+        _session.orchestratorOrNull?.memberByIdOrName(memberIdOrName);
+    if (member == null) {
+      if (_focusedOrchestratorMemberId != null) {
+        setState(() => _focusedOrchestratorMemberId = null);
+      }
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _composerKey.currentState?.focus();
+      });
+      return;
+    }
+    if (_inspectingOrchestratorArchive == null) {
+      _session.orchestratorOrNull?.ensureMemberSession(member.id);
+    }
+    setState(() => _focusedOrchestratorMemberId = member.id);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (mounted) _composerKey.currentState?.focus();
+    });
+  }
+
+  /// Refreshes [_orchestratorActions] whenever the session's discovered
+  /// agent/model catalog changes (leaving streaming frames zero-rebuild).
+  void _syncOrchestratorActions() {
+    final agents = _session.orchestratorOrNull?.availableAgents ?? const [];
+    if (listEquals(agents, _cachedOrchestratorAgents)) return;
+    setState(() {
+      _cachedOrchestratorAgents = List.unmodifiable(agents);
+      _orchestratorActions = _buildOrchestratorActions(
+        _cachedOrchestratorAgents,
+      );
+    });
   }
 
   /// Around the chat: has the focus while anything in it does, and sees
@@ -518,9 +796,22 @@ class _ChatScreenState extends State<ChatScreen>
     return true;
   }
 
-  /// The mouse's back button: out of the subagent shown, or of the
+  /// The mouse's back button: out of design overlay, back to coordinator
+  /// focus, out of history replay, out of a subagent shown, or out of the
   /// conversation asked beside another ([ChatScreen.back]).
   bool _mouseBack() {
+    if (_session.isDesigningOrchestrator) {
+      _session.cancelOrchestratorDesign();
+      return true;
+    }
+    if (_focusedOrchestratorMemberId != null) {
+      _focusOrchestratorNode(null);
+      return true;
+    }
+    if (_inspectingOrchestratorArchiveId != null) {
+      _closeOrchestratorReplay();
+      return true;
+    }
     if (_agentShown != null) {
       _back();
       return true;
@@ -553,7 +844,11 @@ class _ChatScreenState extends State<ChatScreen>
   void initState() {
     super.initState();
     _session.attach();
+    _wasOrchestratorLive = _isOrchestratorLive;
+    _wasDesigningOrchestrator = _session.isDesigningOrchestrator;
+    _lastActiveOrchestratorModeId = _session.activeOrchestratorMode?.id;
     _session.addListener(_checkStarting);
+    _session.addListener(_syncOrchestratorActions);
     _planShown = _session.plan?.seq;
     _session.addListener(_followPlan);
     _session.addListener(_syncAgentApproval);
@@ -576,12 +871,35 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
+    final wasShown = _shown;
     _shown = TickerMode.valuesOf(context).enabled;
+    final nextRail = ChatColumnInset.railOf(context);
+    if (!identical(nextRail, _hostRail)) {
+      final prev = _hostRail;
+      _hostRail = nextRail;
+      if (prev != null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          prev.setLayout(topInset: 0, suppressed: false);
+        });
+      }
+      _lastReportedRailTopInset = -1;
+      _lastReportedRailSuppressed = false;
+    } else if (_shown && !wasShown) {
+      _lastReportedRailTopInset = -1;
+    }
+    _syncHostRail();
   }
 
   @override
   void didUpdateWidget(ChatScreen oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.session != widget.session) {
+      _focusedOrchestratorMemberId = null;
+      _inspectingOrchestratorArchiveId = null;
+      _wasOrchestratorLive = _isOrchestratorLive;
+      _wasDesigningOrchestrator = _session.isDesigningOrchestrator;
+      _lastActiveOrchestratorModeId = _session.activeOrchestratorMode?.id;
+    }
     _wasStarting = _starting;
     if (oldWidget.focused != widget.focused) {
       if (widget.focused) {
@@ -688,8 +1006,18 @@ class _ChatScreenState extends State<ChatScreen>
 
   @override
   void dispose() {
+    final rail = _hostRail;
+    _hostRail = null;
+    if (rail != null) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        rail.setLayout(topInset: 0, suppressed: false);
+      });
+    }
     _backMinimapRoom.dispose();
+    _orchestratorCamera.dispose();
+    _orchestratorDesignCamera.dispose();
     _session.removeListener(_checkStarting);
+    _session.removeListener(_syncOrchestratorActions);
     _session.removeListener(_followPlan);
     _session.removeListener(_syncAgentApproval);
     _releaseAgentApprovalHost();
@@ -797,10 +1125,15 @@ class _ChatScreenState extends State<ChatScreen>
   @override
   Object? chatContextKey(String key) => switch (key) {
     ChatContextKeys.inChat => _keyScope.hasFocus,
-    ChatContextKeys.requestInProgress => _session.isStreaming,
+    ChatContextKeys.requestInProgress =>
+      _session.isStreaming || _session.hasRunningOrchestratorMembers,
     ChatContextKeys.hasToolConfirmation =>
       _session.pendingInteraction is ApprovalRequest,
-    ChatContextKeys.subagentVisible => _agentShown != null,
+    ChatContextKeys.subagentVisible =>
+      _session.isDesigningOrchestrator ||
+          _agentShown != null ||
+          _focusedOrchestratorMemberId != null ||
+          _inspectingOrchestratorArchiveId != null,
     ChatContextKeys.asideVisible => widget.back != null && _agentShown == null,
     _ => null,
   };
@@ -810,8 +1143,8 @@ class _ChatScreenState extends State<ChatScreen>
     ChatCommandIds.focusInput: _focusInput,
     ChatCommandIds.focusList: _focusList,
     ChatCommandIds.find: _findIn,
-    if (_session.isStreaming)
-      ChatCommandIds.cancel: () => stopTurn(context, _session),
+    if (_session.isStreaming || _session.hasRunningOrchestratorMembers)
+      ChatCommandIds.cancel: () => unawaited(stopTurn(context, _session)),
     if (_session.pendingInteraction is ApprovalRequest) ...{
       ChatCommandIds.acceptTool: () =>
           _answer(const ApprovalAnswer(ApprovalDecision.allowOnce)),
@@ -821,7 +1154,13 @@ class _ChatScreenState extends State<ChatScreen>
     ChatCommandIds.toggleContextPanel: _toggleContextPanel,
     if (_renames)
       ChatCommandIds.renameAgent: () => setState(() => _renaming = true),
-    if (_agentShown != null)
+    if (_session.isDesigningOrchestrator)
+      ChatCommandIds.closeSubagent: _session.cancelOrchestratorDesign
+    else if (_focusedOrchestratorMemberId != null)
+      ChatCommandIds.closeSubagent: () => _focusOrchestratorNode(null)
+    else if (_inspectingOrchestratorArchiveId != null)
+      ChatCommandIds.closeSubagent: _closeOrchestratorReplay
+    else if (_agentShown != null)
       ChatCommandIds.closeSubagent: _back
     else if (widget.back case final back?)
       ChatCommandIds.closeSubagent: back.onBack,
@@ -891,62 +1230,146 @@ class _ChatScreenState extends State<ChatScreen>
     );
   }
 
+  Widget? _buildOrchestratorHeaderTitle() {
+    final runtime = _session.orchestratorOrNull;
+    if (runtime == null || !_hasOrchestratorHeaderControls) return null;
+    final replay = _inspectingOrchestratorArchive;
+    final coord = _orchestratorCoordinatorMeta();
+    final capsule = OrchestratorHeaderTitle(
+      runtime: runtime,
+      designing: _session.isDesigningOrchestrator,
+      isLive: _isOrchestratorLive,
+      expanded: true,
+      replayArchive: replay,
+      coordinatorStreaming: _session.isStreaming,
+      coordinatorAgentId: coord.agentId,
+      coordinatorIconBuilder: coord.iconBuilder,
+      focusedMember: _focusedOrchestratorMember,
+      conversationTitle: widget.title,
+      onRenameMode: _renameOrchestratorMode,
+    );
+    // In Design Mode, show the editable title cleanly on its own.
+    // In Use Mode (Standby / Live / History Replay), place the lightweight
+    // mode label inline in front of the conversation's native title.
+    if (_session.isDesigningOrchestrator) {
+      return Align(
+        alignment: Alignment.centerLeft,
+        child: TitleBarControls(child: capsule),
+      );
+    }
+    return Row(
+      children: [
+        TitleBarControls(
+          child: ConstrainedBox(
+            constraints: const BoxConstraints(maxWidth: 280),
+            child: capsule,
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 6),
+          child: Text(
+            '·',
+            style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+          ),
+        ),
+        Expanded(child: _buildTitle()),
+      ],
+    );
+  }
+
+  Widget? _buildOrchestratorHeaderActions() {
+    final runtime = _session.orchestratorOrNull;
+    if (runtime == null || !_hasOrchestratorHeaderControls) return null;
+    final replay = _inspectingOrchestratorArchive;
+    final draft = runtime.draft;
+    final canDelete = draft != null && draft.isEditingExisting;
+    return OrchestratorHeaderActionsRow(
+      designing: _session.isDesigningOrchestrator,
+      hasDraft: draft != null,
+      isLive: _isOrchestratorLive,
+      expanded: true,
+      isReplay: replay != null,
+      canDeleteMode: canDelete,
+      focusedMember: _focusedOrchestratorMember,
+      onDeleteMode: canDelete
+          ? () => unawaited(_deleteOrchestratorMode(draft.mode.id))
+          : null,
+      onCancelDesign: _cancelOrchestratorDesign,
+      onSaveDraft: _saveOrchestratorDesignDraft,
+      onEditMode: runtime.activeMode == null
+          ? null
+          : () => _session.startOrchestratorDesign(
+              existingModeId: runtime.activeMode!.id,
+            ),
+      onReturnCoordinator: () => _focusOrchestratorNode(null),
+      onExitOrchestrator: () => unawaited(_exitOrchestratorMode()),
+      onCloseReplay: _closeOrchestratorReplay,
+    );
+  }
+
   /// The row along the top, on the window's color: the traffic lights'
   /// (macOS draws a title bar of its own over it; see AppMetrics), with
   /// [ChatScreen.leading] and [ChatScreen.trailing]; the title too where
   /// it is not on a card ([title]), and [ChatScreen.cardTrailing] then.
   Widget _buildTitleBar({required bool title}) {
     final inset = widget.titleBarInset ?? AppMetrics.trafficLightsWidth + 12;
-    final buttons = [
-      if (title) ...[?widget.cardLeading, ?widget.cardTrailing],
-      ?widget.trailing,
-    ];
-    final trailing = switch (buttons) {
-      [] => null,
-      [final one] => one,
-      _ => Row(mainAxisSize: MainAxisSize.min, children: buttons),
-    };
-    final centered = !title && widget.titleBarCenter != null;
-    final bar = SizedBox(
-      height: AppMetrics.titleBarHeight,
-      child: CustomMultiChildLayout(
-        delegate: _TitleBarLayout(
-          inset: inset,
-          end: widget.titleBarEnd,
-          centerTitle: centered,
-        ),
-        children: [
-          if (widget.leading case final leading?)
-            LayoutId(id: _TitleBarSlot.leading, child: leading),
-          LayoutId(
-            id: _TitleBarSlot.title,
-            // The title at the bar's start, as the row macOS draws has it
-            // (Windows draws none of it: see window_header/). When the title
-            // lives on the card instead, show the centred command center if any.
-            child: title
-                ? _buildTitle()
-                : centered
-                ? TitleBarControls(child: widget.titleBarCenter!)
-                : const SizedBox.shrink(),
-          ),
-          if (trailing != null)
-            LayoutId(
-              id: _TitleBarSlot.trailing,
-              child: TitleBarControls(child: trailing),
+    return ListenableBuilder(
+      listenable: _session,
+      builder: (context, _) {
+        final orchActions = title ? _buildOrchestratorHeaderActions() : null;
+        final buttons = [
+          if (orchActions != null) ...[orchActions, const SizedBox(width: 4)],
+          if (title) ...[?widget.cardLeading, ?widget.cardTrailing],
+          ?widget.trailing,
+        ];
+        final trailing = switch (buttons) {
+          [] => null,
+          [final one] => one,
+          _ => Row(mainAxisSize: MainAxisSize.min, children: buttons),
+        };
+        final centered = !title && widget.titleBarCenter != null;
+        final bar = SizedBox(
+          height: AppMetrics.titleBarHeight,
+          child: CustomMultiChildLayout(
+            delegate: _TitleBarLayout(
+              inset: inset,
+              end: widget.titleBarEnd,
+              centerTitle: centered,
             ),
-        ],
-      ),
-    );
-    // Beside the title (a double click renames it) and the buttons, a
-    // double click does what one on the system's title bar does. A pane
-    // drags by its title: from here only where the title is.
-    return TitleBarDoubleClick(
-      windowTitleBar: widget.windowTitleBar,
-      onDragStart: title && !_renaming ? widget.onTitleDragStart : null,
-      // Beside the traffic lights it is the window's, panes side by side or
-      // not: with the sidebar hidden, nothing else along the top is.
-      windowStart: inset >= AppMetrics.trafficLightsWidth ? inset : 0,
-      child: bar,
+            children: [
+              if (widget.leading case final leading?)
+                LayoutId(id: _TitleBarSlot.leading, child: leading),
+              LayoutId(
+                id: _TitleBarSlot.title,
+                // The title at the bar's start, as the row macOS draws has it
+                // (Windows draws none of it: see window_header/). When the title
+                // lives on the card instead, show the centred command center if any.
+                child: title
+                    ? (_buildOrchestratorHeaderTitle() ?? _buildTitle())
+                    : centered
+                    ? TitleBarControls(child: widget.titleBarCenter!)
+                    : const SizedBox.shrink(),
+              ),
+              if (trailing != null)
+                LayoutId(
+                  id: _TitleBarSlot.trailing,
+                  child: TitleBarControls(child: trailing),
+                ),
+            ],
+          ),
+        );
+        // Beside the title (a double click renames it) and the buttons, a
+        // double click does what one on the system's title bar does. A pane
+        // drags by its title: from here only where the title is.
+        return TitleBarDoubleClick(
+          windowTitleBar: widget.windowTitleBar,
+          onDragStart: title && !_renaming ? widget.onTitleDragStart : null,
+          // Beside the traffic lights it is the window's, panes side by side or
+          // not: with the sidebar hidden, nothing else along the top is.
+          windowStart: inset >= AppMetrics.trafficLightsWidth ? inset : 0,
+          child: bar,
+        );
+      },
     );
   }
 
@@ -968,39 +1391,61 @@ class _ChatScreenState extends State<ChatScreen>
     ];
     // The title bar's ways all the same: a press drags the window (a
     // pane's, the pane), a double click does what the system's does.
-    final header = TitleBarDoubleClick(
-      windowTitleBar: widget.windowTitleBar,
-      onDragStart: _renaming ? null : widget.onTitleDragStart,
-      child: SizedBox(
-        height: ChatScreen.cardHeaderHeight,
-        child: Padding(
-          // Its buttons first, their left edge on the rail's at the left.
-          padding: EdgeInsets.only(
-            left: start && window ? ChatScreen.cardHeaderEnd : Islands.inset,
-            right: ChatScreen.cardHeaderEnd,
+    final header = ListenableBuilder(
+      listenable: _session,
+      builder: (context, _) {
+        final orchTitle = _buildOrchestratorHeaderTitle();
+        final orchActions = _buildOrchestratorHeaderActions();
+        return TitleBarDoubleClick(
+          windowTitleBar: widget.windowTitleBar,
+          onDragStart: _renaming ? null : widget.onTitleDragStart,
+          child: SizedBox(
+            height: ChatScreen.cardHeaderHeight,
+            child: Padding(
+              // When the rounded orchestrator capsule leads the card header,
+              // give it equal 4px clearance on top, bottom, and left so it
+              // sits concentrically inside the card's 16px rounded corner.
+              padding: EdgeInsets.only(
+                left: orchTitle != null && leading.isEmpty
+                    ? 4.0
+                    : (start && window
+                          ? ChatScreen.cardHeaderEnd
+                          : Islands.inset),
+                right: ChatScreen.cardHeaderEnd,
+              ),
+              child: Row(
+                children: [
+                  if (leading.isNotEmpty) ...[
+                    TitleBarControls(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: leading,
+                      ),
+                    ),
+                    const SizedBox(width: 4),
+                  ],
+                  Expanded(child: orchTitle ?? _buildTitle()),
+                  if (orchActions != null || trailing.isNotEmpty) ...[
+                    const SizedBox(width: 6),
+                    TitleBarControls(
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (orchActions != null) ...[
+                            orchActions,
+                            if (trailing.isNotEmpty) const SizedBox(width: 4),
+                          ],
+                          ...trailing,
+                        ],
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
           ),
-          child: Row(
-            children: [
-              if (leading.isNotEmpty) ...[
-                TitleBarControls(
-                  child: Row(mainAxisSize: MainAxisSize.min, children: leading),
-                ),
-                const SizedBox(width: 4),
-              ],
-              Expanded(child: _buildTitle()),
-              if (trailing.isNotEmpty) ...[
-                const SizedBox(width: 6),
-                TitleBarControls(
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: trailing,
-                  ),
-                ),
-              ],
-            ],
-          ),
-        ),
-      ),
+        );
+      },
     );
     if (ThemeSurfaceStyle.current == null) return header;
     return Column(
@@ -1251,7 +1696,56 @@ class _ChatScreenState extends State<ChatScreen>
     return true;
   }
 
+  /// Routes messages typed while focused on a specific live orchestrator
+  /// member straight to that member (with objective board logging & coordinator
+  /// notification), unless the user explicitly `@`-mentions the coordinator or
+  /// another teammate.
+  bool _interceptFocusedOrchestratorMember(ComposerMessage message) {
+    if (_inspectingOrchestratorArchive != null) {
+      // Replay inspection is read-only; submitting a fresh chat prompt exits
+      // replay cleanly and sends straight to the main conversation.
+      _closeOrchestratorReplay();
+      return false;
+    }
+    final focused = _focusedOrchestratorMember;
+    if (focused == null) return false;
+    final runtime = _session.orchestratorOrNull;
+    if (runtime == null) return false;
+    final trimmed = message.text.trim();
+    if (trimmed.isEmpty && message.images.isEmpty) return false;
+    final mention = runtime.parseUserMention(trimmed);
+    if (mention != null) {
+      if (mention.target == '指挥官') {
+        setState(() => _focusedOrchestratorMemberId = null);
+        return false;
+      }
+      final other = runtime.memberByIdOrName(mention.target);
+      if (other != null && other.id != focused.id) {
+        setState(() => _focusedOrchestratorMemberId = other.id);
+        unawaited(
+          _session.recordOrchestratorHumanIntervention(
+            memberId: other.id,
+            message: ComposerMessage(
+              text: mention.body,
+              images: message.images,
+              mentions: message.mentions,
+            ),
+          ),
+        );
+        return true;
+      }
+    }
+    unawaited(
+      _session.recordOrchestratorHumanIntervention(
+        memberId: focused.id,
+        message: message,
+      ),
+    );
+    return true;
+  }
+
   bool _intercept(ComposerMessage message) =>
+      _interceptFocusedOrchestratorMember(message) ||
       _interceptSideQuestion(message) ||
       _interceptFork(message) ||
       _interceptMcp(message);
@@ -1430,21 +1924,186 @@ class _ChatScreenState extends State<ChatScreen>
     return (query) async => [...(await kernel(query)).map(fileSuggestion)];
   }
 
-  /// `@` suggestions for members of the current Antigravity native swarm.
+  String _coordinatorMentionName(BuildContext context) {
+    final locale = Localizations.maybeLocaleOf(context)?.languageCode;
+    return locale == 'zh' ? '指挥官' : 'coordinator';
+  }
+
+  /// `@` suggestions for members of an active Antigravity native swarm or
+  /// BaoCode Orchestrator team.
   List<Suggestion> _swarmMemberSuggestions() {
-    final swarm = _session.swarm;
-    if (swarm == null) return const [];
-    final group = swarm.title;
-    return [
-      for (final m in swarm.members)
-        if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
+    final suggestions = <Suggestion>[];
+    final l10n = context.l10n;
+    if (_session.isOrchestratorSwarmActive) {
+      final runtime = _session.orchestratorOrNull!;
+      final group =
+          _session.activeOrchestratorMode?.name ??
+          l10n.orchestratorSavedModesHeading;
+      suggestions.add(
+        Suggestion.member(
+          name: _coordinatorMentionName(context),
+          detail: l10n.orchestratorCoordinatorName,
+          group: group,
+        ),
+      );
+      for (final member in runtime.members) {
+        if (member.status == OrchestratorMemberStatus.killed) continue;
+        suggestions.add(
           Suggestion.member(
-            name: m.name,
-            detail: m.model == null ? '' : AgentStep.modelName(m.model!).label,
+            name: member.name,
+            detail: member.failedOverFrom != null
+                ? '${l10n.orchestratorFallbackActive} · ${member.model}'
+                : member.model,
             group: group,
           ),
-      Suggestion.member(name: 'all', group: group),
-    ];
+        );
+      }
+    }
+    final swarm = _session.swarm;
+    if (swarm != null) {
+      final group = swarm.title;
+      suggestions.addAll([
+        for (final m in swarm.members)
+          if (m.role != SwarmMemberRole.coordinator && !m.isKilled)
+            Suggestion.member(
+              name: m.name,
+              detail: m.model == null
+                  ? ''
+                  : AgentStep.modelName(m.model!).label,
+              group: group,
+            ),
+        Suggestion.member(name: 'all', group: group),
+      ]);
+    }
+    return suggestions;
+  }
+
+  /// Inserts `@<memberName> ` into the chat composer and focuses it.
+  void _insertOrchestratorMention(String memberName) {
+    if (_agentShown != null) _back(0);
+    _composerKey.currentState?.insertMention(memberName);
+  }
+
+  /// Routes clickable file pills inside orchestrator war-room cards to
+  /// BaoCode's existing file/diff viewer callback (leaving the right-hand IDE
+  /// pane untouched).
+  void _openOrchestratorFileDiff(String rawPath) {
+    final trimmed = rawPath.trim();
+    if (trimmed.isEmpty) return;
+    final paths = widget.fileLinks?.paths ?? _session.paths;
+    final normalized = nativePath(trimmed, paths);
+    final root = _session.root;
+    final resolved = root != null && !paths.isAbsolute(normalized)
+        ? paths.normalize(paths.join(root, normalized))
+        : paths.normalize(normalized);
+    if (widget.fileLinks != null) {
+      _openFile(FileOpenRequest(resolved, diff: true));
+      return;
+    }
+    if (widget.onOpenChange case final openChange?) {
+      FileChange? match;
+      for (final change in _session.fileChanges) {
+        if (change.path == resolved || change.path == trimmed) {
+          match = change;
+          break;
+        }
+      }
+      final target = match ?? FileChange(path: resolved, added: 0, removed: 0);
+      openChange(target, _session.originalOf(target));
+      return;
+    }
+    widget.onOpenCode?.call(resolved, 1, 1);
+  }
+
+  /// Builds the callback bundle wired from [ChatScreen] -> [ChatHistoryView]
+  /// -> [ChatItemView] -> in-chat orchestrator cards.
+  OrchestratorChatActions _buildOrchestratorActions(
+    List<OrchestratorAgentOption> availableAgents,
+  ) {
+    return OrchestratorChatActions(
+      onPickDesignIntent: (prompt) {
+        _session.send(
+          ComposerMessage(text: prompt),
+          editor: widget.openEditor,
+          from: UserPlace.computer,
+        );
+        _composerKey.currentState?.focus();
+      },
+      onUpdateDraft: (mode) => _session.orchestrator.updateDraftMode(mode),
+      onRefineDraft: (prompt) {
+        _session.send(
+          ComposerMessage(text: prompt),
+          editor: widget.openEditor,
+          from: UserPlace.computer,
+        );
+        _composerKey.currentState?.focus();
+      },
+      onSaveDraft: () => unawaited(_session.saveOrchestratorDraft()),
+      onUseSavedMode: (modeId) {
+        final saved = _session.orchestratorStore.byId(modeId);
+        if (saved != null) _session.selectOrchestratorMode(saved);
+        _session.startWithSavedOrchestratorMode();
+        _composerKey.currentState?.focus();
+      },
+      onMentionMember: _insertOrchestratorMention,
+      onOpenMember: _focusOrchestratorNode,
+      onDirectMessageMember: (memberId, text) =>
+          unawaited(_session.sendDirectToOrchestratorMember(memberId, text)),
+      onSelectDecision: (decisionId, option) => unawaited(
+        _session.resolveOrchestratorDecision(
+          decisionId,
+          optionId: option.id,
+          answer: option.label,
+        ),
+      ),
+      onOpenFileDiff: _openOrchestratorFileDiff,
+      onInspectRunTopology: _inspectOrchestratorRunArchive,
+      hasArchivedRun: (id) =>
+          _session.orchestratorOrNull?.archivedRunById(id) != null,
+      isMemberExpanded: (memberId) =>
+          _session.orchestratorOrNull?.isMemberExpanded(memberId) ?? false,
+      onToggleMemberExpanded: (memberId) =>
+          _session.orchestratorOrNull?.toggleMemberExpanded(memberId),
+      resolveMemberMeta: _resolveOrchestratorMemberMeta,
+      availableAgents: availableAgents,
+    );
+  }
+
+  OrchestratorMemberMeta? _resolveOrchestratorMemberMeta(String idOrName) {
+    final trimmed = idOrName.trim();
+    if (trimmed.isEmpty) return null;
+    final runtime = _session.orchestratorOrNull;
+    if (trimmed == '指挥官' || trimmed.toLowerCase() == 'coordinator') {
+      final leader = runtime?.activeMode?.leader;
+      final modelId = _session.models?.selected.id ?? leader?.model ?? '';
+      final effortId =
+          _session.selected(KernelChoiceKind.effort) ?? leader?.effort ?? '';
+      return (agentId: _session.kernel.id, model: modelId, effort: effortId);
+    }
+    if (runtime?.memberByIdOrName(trimmed) case final member?) {
+      return (
+        agentId: member.agentId,
+        model: member.model,
+        effort: member.effort,
+      );
+    }
+    final mode = runtime?.activeMode;
+    if (mode != null) {
+      final lower = trimmed.toLowerCase();
+      for (final role in mode.roles) {
+        if (role.id == trimmed ||
+            role.name == trimmed ||
+            role.id.toLowerCase() == lower ||
+            role.name.toLowerCase() == lower) {
+          return (
+            agentId: role.agentId,
+            model: role.model,
+            effort: role.effort,
+          );
+        }
+      }
+    }
+    return null;
   }
 
   /// Routes a direct message composed in a swarm worker's subagent view to the
@@ -1481,7 +2140,10 @@ class _ChatScreenState extends State<ChatScreen>
           child: ComposerVocabulary(
             commands: _commandSuggestions(),
             suggestFiles: _suggestFiles(root),
-            members: _session.swarm == null ? null : _swarmMemberSuggestions,
+            members:
+                (_session.swarm != null || _session.isOrchestratorSwarmActive)
+                ? _swarmMemberSuggestions
+                : null,
             sessions: widget.sessions,
             // The stashes, after the files (see docs/stash.md).
             stashes: switch (StashStore.current) {
@@ -1564,66 +2226,119 @@ class _ChatScreenState extends State<ChatScreen>
   /// ([_buildCardHeader]).
   bool get _titled => !widget.embedded && (widget.titleBar || _renaming);
 
+  /// Full-bleed synchronized infinite dot-grid spanning continuously behind
+  /// the single card header, topology canvas, stream area, and bottom composer
+  /// whenever Design Studio or an expanded top topology is visible.
+  Widget _withOrchestratorBackdrop(
+    Widget content, {
+    required double headerOffsetY,
+  }) {
+    return ListenableBuilder(
+      listenable: _session,
+      builder: (context, child) {
+        final visible = _showOrchestratorBackdrop;
+        final embeddedOffset =
+            headerOffsetY == 0 && !_usesNativeOrchestratorHeader
+            ? (_session.isDesigningOrchestrator ? 36.0 : 34.0)
+            : 0.0;
+        return Stack(
+          fit: StackFit.expand,
+          children: [
+            Positioned.fill(
+              child: IgnorePointer(
+                child: AnimatedOpacity(
+                  opacity: visible ? 1.0 : 0.0,
+                  duration: const Duration(milliseconds: 180),
+                  curve: Curves.easeOutCubic,
+                  child: visible
+                      ? OrchestratorDotGridBackdrop(
+                          camera: _activeOrchestratorCamera,
+                          originOffset: Offset(
+                            0,
+                            headerOffsetY + embeddedOffset,
+                          ),
+                        )
+                      : const SizedBox.shrink(),
+                ),
+              ),
+            ),
+            child!,
+          ],
+        );
+      },
+      child: content,
+    );
+  }
+
   Widget _buildScaffold() {
     final island = widget.island;
     final conversation = _buildConversation();
     final footer = _footer;
     final titled = _titled;
+    final showTopBar =
+        titled &&
+        (island == null || !WindowControls.drawsHeader && widget.rowOverCard);
+    final bodyColumn = Column(
+      children: [
+        // The row the window's header leaves it (macOS draws a title bar
+        // of its own over it; see AppMetrics): its title there, but on a
+        // card, which has it along its top. Under Windows' header, none
+        // over a card.
+        if (showTopBar) _buildTitleBar(title: island == null),
+        // Its card even with no row under it (the terminal's then).
+        if (island == null && footer == 0)
+          ...conversation
+        else ...[
+          Expanded(
+            child: island == null
+                ? Column(children: conversation)
+                : Island(
+                    color: island,
+                    borderColor: widget.islandBorder,
+                    child: _withOrchestratorBackdrop(
+                      Column(
+                        children: [
+                          if (titled) _buildCardHeader(),
+                          ...conversation,
+                        ],
+                      ),
+                      headerOffsetY: titled ? ChatScreen.cardHeaderHeight : 0,
+                    ),
+                  ),
+          ),
+          if (footer > 0)
+            // Under the card, at the composer's width: the row there with
+            // nothing in it too, the card's foot where the side panel's is.
+            // What the place it is in has after it (the IDE's status
+            // bar's right items) is told how wide it is.
+            SizedBox(
+              height: footer,
+              child: _ConversationColumn(
+                maxWidth: _maxContentWidth,
+                minimap: false,
+                inset: Islands.inset,
+                bottom: 0,
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: IslandFootTrailing.leading(context, _buildFoot()),
+                ),
+              ),
+            ),
+        ],
+      ],
+    );
     return Scaffold(
       // The window's color about the card, or the card's it is on (the
       // IDE's, a card or not): none of its own.
       backgroundColor: island == null && !IslandSurface.on(context)
           ? null
           : Colors.transparent,
-      body: Column(
-        children: [
-          // The row the window's header leaves it (macOS draws a title bar
-          // of its own over it; see AppMetrics): its title there, but on a
-          // card, which has it along its top. Under Windows' header, none
-          // over a card.
-          if (titled &&
-              (island == null ||
-                  !WindowControls.drawsHeader && widget.rowOverCard))
-            _buildTitleBar(title: island == null),
-          // Its card even with no row under it (the terminal's then).
-          if (island == null && footer == 0)
-            ...conversation
-          else ...[
-            Expanded(
-              child: island == null
-                  ? Column(children: conversation)
-                  : Island(
-                      color: island,
-                      borderColor: widget.islandBorder,
-                      child: Column(
-                        children: [
-                          if (titled) _buildCardHeader(),
-                          ...conversation,
-                        ],
-                      ),
-                    ),
-            ),
-            if (footer > 0)
-              // Under the card, at the composer's width: the row there with
-              // nothing in it too, the card's foot where the side panel's is.
-              // What the place it is in has after it (the IDE's status
-              // bar's right items) is told how wide it is.
-              SizedBox(
-                height: footer,
-                child: _ConversationColumn(
-                  maxWidth: _maxContentWidth,
-                  minimap: false,
-                  inset: Islands.inset,
-                  bottom: 0,
-                  child: Align(
-                    alignment: Alignment.centerLeft,
-                    child: IslandFootTrailing.leading(context, _buildFoot()),
-                  ),
-                ),
-              ),
-          ],
-        ],
-      ),
+      body: island == null
+          ? _withOrchestratorBackdrop(
+              bodyColumn,
+              headerOffsetY: showTopBar ? AppMetrics.titleBarHeight : 0,
+            )
+          : bodyColumn,
     );
   }
 
@@ -1695,88 +2410,298 @@ class _ChatScreenState extends State<ChatScreen>
       ? Islands.belowHeight
       : IslandSurface.footerOf(context);
 
-  /// The history over the panels and the input, as a column's children.
+  /// Full-viewport chrome-free infinite canvas + vertically resizable fixed
+  /// dialogue stream anchored directly above the composer.
+  ///
+  /// Clicking any node on the live canvas switches the bottom stream & composer
+  /// directly to that node (coordinator or live member) while keeping the whole
+  /// live topology visible above.
+  ({
+    String agentId,
+    Widget Function(double size, Color color)? iconBuilder,
+    String? modelId,
+    String? modelLabel,
+    String? effort,
+    List<OrchestratorModelOption> modelOptions,
+    List<String> effortOptions,
+  })
+  _orchestratorCoordinatorMeta() {
+    final selectedModel = _session.models?.selected;
+    final pluginModelRef = parsePluginModelRef(selectedModel?.id);
+    final coordinatorAgentId = pluginModelRef?.pluginId ?? _session.kernel.id;
+    final coordinatorIconBuilder = pluginModelRef != null
+        ? selectedModel?.group?.iconBuilder
+        : null;
+    final coordinatorModelOptions = [
+      for (final opt in _session.models?.options ?? const <KernelOption>[])
+        if (opt.id.isNotEmpty)
+          OrchestratorModelOption(
+            id: opt.id,
+            label: opt.label.isEmpty ? opt.id : opt.label,
+            description: opt.description,
+            efforts: [
+              for (final s in _session.modelSettings(opt.id))
+                if (s.kind == KernelChoiceKind.effort)
+                  for (final e in s.options)
+                    if (e.id.isNotEmpty) e.id,
+            ],
+          ),
+    ];
+    final coordinatorEffortOptions = [
+      if (selectedModel != null)
+        for (final s in _session.modelSettings(selectedModel.id))
+          if (s.kind == KernelChoiceKind.effort)
+            for (final e in s.options)
+              if (e.id.isNotEmpty) e.id,
+    ];
+    return (
+      agentId: coordinatorAgentId,
+      iconBuilder: coordinatorIconBuilder,
+      modelId: selectedModel?.id,
+      modelLabel: selectedModel?.label,
+      effort: _session.selected(KernelChoiceKind.effort),
+      modelOptions: coordinatorModelOptions,
+      effortOptions: coordinatorEffortOptions,
+    );
+  }
+
+  Widget _buildOrchestratorDesignOverlay() {
+    final runtime = _session.orchestratorOrNull;
+    if (runtime == null) return const SizedBox.shrink();
+    final coord = _orchestratorCoordinatorMeta();
+    return OrchestratorDesignOverlay(
+      session: _session,
+      runtime: runtime,
+      maxContentWidth: _maxContentWidth,
+      camera: _orchestratorDesignCamera,
+      paintLocalBackdrop: false,
+      showEmbeddedHeader: !_usesNativeOrchestratorHeader,
+      coordinatorAgentId: coord.agentId,
+      coordinatorIconBuilder: coord.iconBuilder,
+      coordinatorModelId: coord.modelId,
+      coordinatorModelLabel: coord.modelLabel,
+      coordinatorEffort: coord.effort,
+      coordinatorModelOptions: coord.modelOptions,
+      coordinatorEffortOptions: coord.effortOptions,
+      openEditor: widget.openEditor,
+      onSaveDraft: _saveOrchestratorDesignDraft,
+      onCancelDesign: _cancelOrchestratorDesign,
+      onDeleteMode: (modeId) => unawaited(_deleteOrchestratorMode(modeId)),
+    );
+  }
+
+  Widget _buildPrimaryChatHistoryStack() {
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        _withBack(
+          ChatHistoryView(
+            key: _historyKey,
+            feed: _session,
+            // Under its card's title, or a subagent's header.
+            underTitle:
+                !_showOrchestratorTopDock &&
+                (widget.back != null || (_titled && widget.island != null)),
+            maxContentWidth: _maxContentWidth,
+            minimap: _minimap,
+            minimapRoom: widget.back == null ? null : _backMinimapRoom,
+            onOpenAgent: _openAgent,
+            onSetGoal: _setGoal,
+            onFindClosed: () => _composerKey.currentState?.focus(),
+            after: switch (widget.asideAt) {
+              final asideAt? => (index) => switch (_session.itemIdAt(index)) {
+                final id? => asideAt(id),
+                null => null,
+              },
+              null => null,
+            },
+            forkAfter: switch (widget.onForkBefore) {
+              final onForkBefore? => (index) => switch (_session.forkCutAfter(
+                index,
+              )) {
+                (:final before) => () => onForkBefore(before),
+                null => null,
+              },
+              null => null,
+            },
+            onQuote: _quote,
+            onQuoteAside: _quoteAside,
+            orchestratorActions: _orchestratorActions,
+          ),
+        ),
+        // The start hint, before the first message.
+        switch (widget.startHint) {
+          _ when _session.itemCount != 0 => const SizedBox.shrink(),
+          final build? when _starting => Align(
+            alignment: Alignment.bottomCenter,
+            child: SingleChildScrollView(
+              // No minimap yet: nothing to scroll.
+              child: _ConversationColumn(
+                maxWidth: _maxContentWidth,
+                minimap: false,
+                child: build(context, const SizedBox.shrink()),
+              ),
+            ),
+          ),
+          _ => const SizedBox.shrink(),
+        },
+        // An earlier conversation still being read (from a
+        // remote host it may take a while).
+        _session.loadingHistory && _session.itemCount == 0
+            ? const _HistoryLoading()
+            : const SizedBox.shrink(),
+      ],
+    );
+  }
+
+  Widget _buildConversationWithTopDock() {
+    final runtime = _session.orchestratorOrNull;
+    if (runtime == null) return _buildPrimaryChatHistoryStack();
+    final replay = _inspectingOrchestratorArchive;
+    final focusedMember = _focusedOrchestratorMember;
+    final coord = _orchestratorCoordinatorMeta();
+
+    final focusedWorkerSession = (focusedMember == null || replay != null)
+        ? null
+        : runtime.memberSession(focusedMember.id);
+    final boardSource = replay?.board ?? runtime.board;
+    final focusedBoardPosts = focusedMember == null
+        ? const <OrchestratorBoardPost>[]
+        : [
+            for (final post in boardSource)
+              if (post.fromMemberId == focusedMember.id ||
+                  post.from == focusedMember.name ||
+                  post.to == focusedMember.name ||
+                  post.to == 'all')
+                post,
+          ];
+
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final maxDockH = math
+            .max(160.0, constraints.maxHeight * 0.62)
+            .clamp(160.0, 520.0);
+        final dockH = _orchestratorDockHeight.clamp(128.0, maxDockH);
+        final embeddedHeaderH = _usesNativeOrchestratorHeader ? 0.0 : 34.0;
+        _syncHostRail(
+          topInset: embeddedHeaderH + dockH + 12.0,
+          suppressed: false,
+        );
+
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            OrchestratorTopDock(
+              runtime: runtime,
+              expanded: true,
+              expandedHeight: dockH,
+              isLive: _isOrchestratorLive,
+              showEmbeddedHeader: !_usesNativeOrchestratorHeader,
+              paintLocalBackdrop: false,
+              replayArchive: replay,
+              camera: _orchestratorCamera,
+              coordinatorStreaming: _session.isStreaming,
+              focusedMember: focusedMember,
+              coordinatorAgentId: coord.agentId,
+              coordinatorIconBuilder: coord.iconBuilder,
+              coordinatorModelId: coord.modelId,
+              coordinatorModelLabel: coord.modelLabel,
+              coordinatorEffort: coord.effort,
+              coordinatorModelOptions: coord.modelOptions,
+              coordinatorEffortOptions: coord.effortOptions,
+              onSelectCoordinatorModelAndEffort:
+                  _session.selectCoordinatorModelAndEffort,
+              onResizeDelta: (dy) => setState(() {
+                _orchestratorDockHeight = (_orchestratorDockHeight + dy).clamp(
+                  128.0,
+                  maxDockH,
+                );
+              }),
+              onRenameMode: _renameOrchestratorMode,
+              onSelectFocusNode: _focusOrchestratorNode,
+              onReturnCoordinator: () => _focusOrchestratorNode(null),
+              onEditMode: runtime.activeMode == null
+                  ? null
+                  : () {
+                      _session.startOrchestratorDesign(
+                        existingModeId: runtime.activeMode!.id,
+                      );
+                    },
+              onExitOrchestrator: () => unawaited(_exitOrchestratorMode()),
+              onCloseReplay: _closeOrchestratorReplay,
+              onSelectDecision: (decisionId, option) => unawaited(
+                _session.resolveOrchestratorDecision(
+                  decisionId,
+                  optionId: option.id,
+                  answer: option.label,
+                ),
+              ),
+              onUpdateActiveMode: (mode) =>
+                  unawaited(_session.updateActiveOrchestratorMode(mode)),
+              onDeleteMode: (modeId) =>
+                  unawaited(_deleteOrchestratorMode(modeId)),
+              onStopMember: (memberId) =>
+                  unawaited(_session.stopOrchestratorMember(memberId)),
+              onFallbackMember: (memberId) => unawaited(
+                _session.switchOrchestratorMemberToFallback(memberId),
+              ),
+            ),
+            Expanded(
+              child: focusedMember == null
+                  ? _buildPrimaryChatHistoryStack()
+                  : OrchestratorMemberStreamView(
+                      key: ValueKey(
+                        'orchestrator-focused-stream-${focusedMember.id}',
+                      ),
+                      member: focusedMember,
+                      workerSession: focusedWorkerSession is ChatSession
+                          ? focusedWorkerSession
+                          : null,
+                      orchestratorRuntime: replay == null ? runtime : null,
+                      orchestratorLive:
+                          replay == null &&
+                          runtime.phase != OrchestratorPhase.completed &&
+                          focusedMember.status !=
+                              OrchestratorMemberStatus.killed &&
+                          (_session.isStreaming || runtime.hasRunningMembers),
+                      boardPosts: focusedBoardPosts,
+                      maxContentWidth: _maxContentWidth,
+                      minimap: false,
+                      onOpenFileDiff: _openOrchestratorFileDiff,
+                    ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  /// The history (with optional collapsible background-task-style Orchestrator
+  /// Top Dock above it) over the panels and input, or the isolated Design
+  /// Studio overlay while editing/creating a mode template.
   List<Widget> _buildConversation() {
+    if (_session.isDesigningOrchestrator) {
+      _syncHostRail(suppressed: true);
+      return [Expanded(child: _buildOrchestratorDesignOverlay())];
+    }
+    if (!_showOrchestratorTopDock) {
+      _syncHostRail(topInset: 0, suppressed: false);
+    }
     return [
-      // Esc goes back from a subagent: a keybinding of the chat's
-      // (closeSubagent).
+      // Esc goes back from a subagent, member focus, or history replay.
       Expanded(
         child: Stack(
           fit: StackFit.expand,
           children: [
-            ConversationLayer(
-              entrance: kAlwaysCompleteAnimation,
-              cover: _layers.firstOrNull?.animation,
-              interactive: _agentShown == null,
-              child: Stack(
-                fit: StackFit.expand,
-                children: [
-                  _withBack(
-                    ChatHistoryView(
-                      key: _historyKey,
-                      feed: _session,
-                      // Under its card's title, or a subagent's header.
-                      underTitle:
-                          widget.back != null ||
-                          (_titled && widget.island != null),
-                      maxContentWidth: _maxContentWidth,
-                      minimap: _minimap,
-                      minimapRoom: widget.back == null
-                          ? null
-                          : _backMinimapRoom,
-                      onOpenAgent: _openAgent,
-                      onSetGoal: _setGoal,
-                      onFindClosed: () => _composerKey.currentState?.focus(),
-                      after: switch (widget.asideAt) {
-                        final asideAt? => (index) => switch (_session.itemIdAt(
-                          index,
-                        )) {
-                          final id? => asideAt(id),
-                          null => null,
-                        },
-                        null => null,
-                      },
-                      forkAfter: switch (widget.onForkBefore) {
-                        final onForkBefore? => (index) => switch (_session
-                            .forkCutAfter(index)) {
-                          (:final before) => () => onForkBefore(before),
-                          null => null,
-                        },
-                        null => null,
-                      },
-                      onQuote: _quote,
-                      onQuoteAside: _quoteAside,
-                    ),
-                  ),
-                  // The start hint, before the first message.
-                  ListenableBuilder(
-                    listenable: _session,
-                    builder: (context, _) => switch (widget.startHint) {
-                      _ when _session.itemCount != 0 => const SizedBox.shrink(),
-                      final build? when _starting => Align(
-                        alignment: Alignment.bottomCenter,
-                        child: SingleChildScrollView(
-                          // No minimap yet: nothing to scroll.
-                          child: _ConversationColumn(
-                            maxWidth: _maxContentWidth,
-                            minimap: false,
-                            child: build(context, const SizedBox.shrink()),
-                          ),
-                        ),
-                      ),
-                      _ => const SizedBox.shrink(),
-                    },
-                  ),
-                  // An earlier conversation still being read (from a
-                  // remote host it may take a while).
-                  ListenableBuilder(
-                    listenable: _session,
-                    builder: (context, _) =>
-                        _session.loadingHistory && _session.itemCount == 0
-                        ? const _HistoryLoading()
-                        : const SizedBox.shrink(),
-                  ),
-                ],
+            ListenableBuilder(
+              listenable: _session,
+              builder: (context, _) => ConversationLayer(
+                entrance: kAlwaysCompleteAnimation,
+                cover: _layers.firstOrNull?.animation,
+                interactive: _agentShown == null,
+                child: _showOrchestratorTopDock
+                    ? _buildConversationWithTopDock()
+                    : _buildPrimaryChatHistoryStack(),
               ),
             ),
             for (final (i, layer) in _layers.indexed)
@@ -2134,6 +3059,15 @@ class _ChatScreenState extends State<ChatScreen>
           contextPanelOpen: _contextPanelOpen,
           onToggleContextPanel: _meterInFoot ? null : _toggleContextPanel,
           onIntercept: _intercept,
+          placeholderOverride: switch (_inspectingOrchestratorArchive == null
+              ? _focusedOrchestratorMember
+              : null) {
+            final member? => '直接对「${member.name}」发消息（变更将客观同步给团队）…',
+            null => null,
+          },
+          bypassCoordinatorStreaming:
+              _inspectingOrchestratorArchive == null &&
+              _focusedOrchestratorMember != null,
         ),
         // On a card, it is under the card (see [_buildScaffold]); a pane's
         // on it, here, in the row under the card's.

@@ -356,6 +356,9 @@ abstract interface class RunsBackgroundTasks {
 
   /// Models a confirmed retry may be assigned, as that core expects them.
   List<String> get retryModels => const [];
+
+  /// Whether [AgentKernel.cancel] also stops running background tasks.
+  bool get interruptStopsBackgroundTasks;
 }
 
 /// Takes messages while busy, and runs them in turn.
@@ -513,6 +516,7 @@ class SessionRecord {
     required this.updatedAt,
     required this.cwd,
     this.path,
+    this.lastUserMessage,
   });
 
   final String id;
@@ -527,6 +531,9 @@ class SessionRecord {
 
   /// Where the kernel keeps it.
   final String? path;
+
+  /// Plain-text preview of the user's most recent message, if known.
+  final String? lastUserMessage;
 }
 
 /// A project directory and its sessions, newest first.

@@ -3592,10 +3592,10 @@ abstract class AppLocalizations {
   /// **'Expand All'**
   String get sidebarExpandAll;
 
-  /// Tooltip and header for the sidebar megaphone popover showing conversations needing attention or recently completed.
+  /// Button label and tooltip for the sidebar attention popover showing conversations needing attention, pinned, running, or recently completed.
   ///
   /// In en, this message translates to:
-  /// **'Recent attention'**
+  /// **'Priority'**
   String get sidebarAttentionTitle;
 
   /// No description provided for @sidebarAttentionNeedsYou.
@@ -3645,6 +3645,24 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'New reply'**
   String get sidebarAttentionNewReply;
+
+  /// No description provided for @sidebarAttentionSearchPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Search conversations…'**
+  String get sidebarAttentionSearchPlaceholder;
+
+  /// No description provided for @sidebarAttentionFilterAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get sidebarAttentionFilterAll;
+
+  /// No description provided for @sidebarAttentionNoMatch.
+  ///
+  /// In en, this message translates to:
+  /// **'No matching conversations'**
+  String get sidebarAttentionNoMatch;
 
   /// No description provided for @sidebarNoMatchingAgents.
   ///
@@ -5362,6 +5380,30 @@ abstract class AppLocalizations {
   /// **'Planning next move'**
   String get activityPlanning;
 
+  /// No description provided for @activityRetrying.
+  ///
+  /// In en, this message translates to:
+  /// **'Retrying request'**
+  String get activityRetrying;
+
+  /// No description provided for @activityRunningTool.
+  ///
+  /// In en, this message translates to:
+  /// **'Running tool'**
+  String get activityRunningTool;
+
+  /// No description provided for @activityWaitingSubagent.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for subagent'**
+  String get activityWaitingSubagent;
+
+  /// No description provided for @activityStalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for response (no progress)'**
+  String get activityStalled;
+
   /// What the agent 'does' while the model has yet to answer: whimsical phrases, one per line, shown one at a time with dots after them. Any number of lines.
   ///
   /// In en, this message translates to:
@@ -6111,6 +6153,39 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Stop'**
   String get stopConfirmStop;
+
+  /// No description provided for @stopConfirmOrchestratorMessage.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop all running orchestrator members?'**
+  String get stopConfirmOrchestratorMessage;
+
+  /// No description provided for @stopConfirmOrchestratorDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 orchestrator member is still running. You can resume it later.} other{{count} orchestrator members are still running. You can resume them later.}}'**
+  String stopConfirmOrchestratorDetail(int count);
+
+  /// No description provided for @stopConfirmOrchestratorAndBackgroundDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'{orchestratorCount, plural, =1{1 orchestrator member} other{{orchestratorCount} orchestrator members}} and {backgroundCount, plural, =1{1 background task} other{{backgroundCount} background tasks}} will stop too.'**
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  );
+
+  /// No description provided for @stopConfirmOrchestratorStop.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop All'**
+  String get stopConfirmOrchestratorStop;
+
+  /// No description provided for @composerStopOrchestrator.
+  ///
+  /// In en, this message translates to:
+  /// **'Stop all orchestrator members'**
+  String get composerStopOrchestrator;
 
   /// No description provided for @tabClose.
   ///
@@ -7171,7 +7246,7 @@ abstract class AppLocalizations {
   /// Display name of the built-in Obsidian Indigo dark theme.
   ///
   /// In en, this message translates to:
-  /// **'Obsidian Indigo (Alpha)'**
+  /// **'Obsidian Indigo (Beta)'**
   String get themeObsidianIndigo;
 
   /// Display name of the built-in Obsidian Shaula dark theme.
@@ -13754,7 +13829,7 @@ abstract class AppLocalizations {
   /// No description provided for @appearanceSettingsWordWrapDescription.
   ///
   /// In en, this message translates to:
-  /// **'Wraps long lines at the editor\'s width, in every editor. An editor\'s context menu and the Command Palette (Toggle Word Wrap) switch it too. Files of more than 5,000 lines are not wrapped.'**
+  /// **'Wraps long lines at the editor\'s width, in every editor. An editor\'s context menu and the Command Palette (Toggle Word Wrap) switch it too.'**
   String get appearanceSettingsWordWrapDescription;
 
   /// No description provided for @appearanceSettingsCodeMinimap.
@@ -26786,6 +26861,114 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'{modifier}-click to select multiple · Click status to mark done · Drag to reference'**
   String stashListHint(String modifier);
+
+  /// No description provided for @orchestratorSavedModesHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Saved orchestrator modes'**
+  String get orchestratorSavedModesHeading;
+
+  /// No description provided for @orchestratorSavedModesCount.
+  ///
+  /// In en, this message translates to:
+  /// **'{count}'**
+  String orchestratorSavedModesCount(int count);
+
+  /// No description provided for @orchestratorEditModeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Edit'**
+  String get orchestratorEditModeAction;
+
+  /// No description provided for @orchestratorEditModeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Adjust this orchestrator mode in chat'**
+  String get orchestratorEditModeTooltip;
+
+  /// No description provided for @orchestratorDeleteModeTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete this orchestrator mode'**
+  String get orchestratorDeleteModeTooltip;
+
+  /// No description provided for @orchestratorDeleteModeConfirm.
+  ///
+  /// In en, this message translates to:
+  /// **'Delete orchestrator mode \"{name}\"?'**
+  String orchestratorDeleteModeConfirm(String name);
+
+  /// No description provided for @orchestratorDeleteModeDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'This cannot be undone. Existing conversations are not affected.'**
+  String get orchestratorDeleteModeDetail;
+
+  /// No description provided for @orchestratorCreateModeAction.
+  ///
+  /// In en, this message translates to:
+  /// **'New orchestrator mode…'**
+  String get orchestratorCreateModeAction;
+
+  /// No description provided for @orchestratorDesigningMode.
+  ///
+  /// In en, this message translates to:
+  /// **'Design Mode'**
+  String get orchestratorDesigningMode;
+
+  /// No description provided for @orchestratorDesignPlaceholderEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'Describe how you want the team split, or ask AI to propose one for this repo…'**
+  String get orchestratorDesignPlaceholderEmpty;
+
+  /// No description provided for @orchestratorDesignPlaceholderRefine.
+  ///
+  /// In en, this message translates to:
+  /// **'Tell AI how to adjust roles, models, or rules…'**
+  String get orchestratorDesignPlaceholderRefine;
+
+  /// No description provided for @orchestratorWarRoomPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Message the coordinator, or use @member to speak directly to a teammate…'**
+  String get orchestratorWarRoomPlaceholder;
+
+  /// No description provided for @orchestratorTeamMembersLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Team:'**
+  String get orchestratorTeamMembersLabel;
+
+  /// No description provided for @orchestratorTeamBarHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Click a member to @mention'**
+  String get orchestratorTeamBarHint;
+
+  /// No description provided for @orchestratorChimeInLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Direct to:'**
+  String get orchestratorChimeInLabel;
+
+  /// No description provided for @orchestratorCoordinatorName.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinator'**
+  String get orchestratorCoordinatorName;
+
+  /// No description provided for @orchestratorFallbackActive.
+  ///
+  /// In en, this message translates to:
+  /// **'fallback'**
+  String get orchestratorFallbackActive;
+
+  /// No description provided for @orchestratorExitDesignAction.
+  ///
+  /// In en, this message translates to:
+  /// **'Exit design'**
+  String get orchestratorExitDesignAction;
 }
 
 class _AppLocalizationsDelegate

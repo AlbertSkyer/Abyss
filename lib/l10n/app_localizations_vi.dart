@@ -2024,7 +2024,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get sidebarExpandAll => 'Mở rộng tất cả';
 
   @override
-  String get sidebarAttentionTitle => 'Hoạt động cần chú ý gần đây';
+  String get sidebarAttentionTitle => 'Ưu tiên';
 
   @override
   String get sidebarAttentionNeedsYou => 'Cần chú ý';
@@ -2049,6 +2049,15 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get sidebarAttentionNewReply => 'Phản hồi mới';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => 'Tìm cuộc trò chuyện…';
+
+  @override
+  String get sidebarAttentionFilterAll => 'Tất cả';
+
+  @override
+  String get sidebarAttentionNoMatch => 'Không có cuộc trò chuyện phù hợp';
 
   @override
   String get sidebarNoMatchingAgents => 'Không có agent phù hợp';
@@ -3111,6 +3120,18 @@ class AppLocalizationsVi extends AppLocalizations {
   String get activityPlanning => 'Lên kế hoạch cho bước đi tiếp theo';
 
   @override
+  String get activityRetrying => 'Đang thử lại yêu cầu';
+
+  @override
+  String get activityRunningTool => 'Đang chạy công cụ';
+
+  @override
+  String get activityWaitingSubagent => 'Đang chờ tác nhân phụ';
+
+  @override
+  String get activityStalled => 'Đang chờ phản hồi (không có tiến triển)';
+
+  @override
   String get activityMusings =>
       'suy ngẫm\nmì ống\nthấm qua\nSuy nghĩ\nĐun sôi\nướp\nmày mò\nGrokking\nSuy nghĩ kỹ lại\nKết nối các dấu chấm\nTheo đuổi linh cảm\nLập một kế hoạch\nẤp ủ một kế hoạch\nCân nhắc các lựa chọn\nGỡ rối chủ đề\nMã thông báo chăn gia súc\nBối cảnh triệu tập\nHỏi con vịt cao su\nĐọc lá trà\nPhác thảo trên khăn ăn\nViết nguệch ngoạc ở lề\nNheo mắt trước sự khác biệt\nĐếm dấu ngoặc đơn\nKết bạn với trình biên dịch\nĐàm phán với các loại\nTrường hợp cạnh tranh\nTruy tìm ngăn xếp\nLật qua các tài liệu\nĐánh vần cơ sở mã\nXếp hàng vịt\nLắc 8 quả bóng thần kỳ\nLàm nóng các tế bào thần kinh\ngấp suy nghĩ\nRàng buộc đơn nguyên\nHỏi nhà tiên tri\nKhuấy nồi\nĐánh bóng kế hoạch';
 
@@ -3617,6 +3638,36 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get stopConfirmStop => 'Dừng lại';
+
+  @override
+  String get stopConfirmOrchestratorMessage =>
+      'Dừng tất cả thành viên điều phối đang chạy?';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count thành viên điều phối vẫn đang chạy. Bạn có thể tiếp tục sau.',
+      one: '1 thành viên điều phối vẫn đang chạy. Bạn có thể tiếp tục sau.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    return '$orchestratorCount thành viên điều phối và $backgroundCount tác vụ đang chạy nền cũng sẽ dừng.';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => 'Dừng tất cả';
+
+  @override
+  String get composerStopOrchestrator => 'Dừng tất cả thành viên điều phối';
 
   @override
   String get tabClose => 'Đóng';
@@ -4275,7 +4326,7 @@ class AppLocalizationsVi extends AppLocalizations {
   String get themeSelectPlaceholder => 'Chọn chủ đề màu';
 
   @override
-  String get themeObsidianIndigo => 'Obsidian Indigo (Alpha)';
+  String get themeObsidianIndigo => 'Obsidian Indigo (Beta)';
 
   @override
   String get themeObsidianShaula => 'Obsidian Shaula';
@@ -8538,7 +8589,7 @@ class AppLocalizationsVi extends AppLocalizations {
 
   @override
   String get appearanceSettingsWordWrapDescription =>
-      'Tự ngắt dòng dài theo độ rộng trình chỉnh sửa. Có thể thay đổi bằng menu ngữ cảnh hoặc Command Palette (Toggle Word Wrap). Không áp dụng cho tệp dài hơn 5.000 dòng.';
+      'Tự ngắt dòng dài theo độ rộng trình chỉnh sửa. Có thể thay đổi bằng menu ngữ cảnh hoặc Command Palette (Toggle Word Wrap).';
 
   @override
   String get appearanceSettingsCodeMinimap => 'Minimap mã nguồn';
@@ -16475,4 +16526,67 @@ class AppLocalizationsVi extends AppLocalizations {
   String stashListHint(String modifier) {
     return 'Nhấn $modifier để chọn nhiều · Nhấn trạng thái để hoàn thành · Kéo để tham chiếu';
   }
+
+  @override
+  String get orchestratorSavedModesHeading => 'Chế độ điều phối đã lưu';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count';
+  }
+
+  @override
+  String get orchestratorEditModeAction => 'Sửa';
+
+  @override
+  String get orchestratorEditModeTooltip =>
+      'Chỉnh sửa chế độ điều phối này trong cuộc trò chuyện';
+
+  @override
+  String get orchestratorDeleteModeTooltip => 'Xóa chế độ điều phối này';
+
+  @override
+  String orchestratorDeleteModeConfirm(String name) {
+    return 'Xóa chế độ điều phối \"$name\"?';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail =>
+      'Không thể hoàn tác. Các cuộc trò chuyện hiện có sẽ không bị ảnh hưởng.';
+
+  @override
+  String get orchestratorCreateModeAction => 'Tạo chế độ điều phối…';
+
+  @override
+  String get orchestratorDesigningMode => 'Thiết kế chế độ';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty =>
+      'Mô tả cách chia nhóm bạn muốn hoặc nhờ AI đề xuất theo dự án này…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine =>
+      'Nhắn AI điều chỉnh vai trò, mô hình hoặc quy tắc…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder =>
+      'Nhắn cho điều phối viên hoặc dùng @thành_viên để trao đổi trực tiếp…';
+
+  @override
+  String get orchestratorTeamMembersLabel => 'Nhóm:';
+
+  @override
+  String get orchestratorTeamBarHint => 'Nhấn thành viên để @nhắc';
+
+  @override
+  String get orchestratorChimeInLabel => 'Nhắn tới:';
+
+  @override
+  String get orchestratorCoordinatorName => 'Điều phối';
+
+  @override
+  String get orchestratorFallbackActive => 'dự phòng';
+
+  @override
+  String get orchestratorExitDesignAction => 'Thoát thiết kế';
 }

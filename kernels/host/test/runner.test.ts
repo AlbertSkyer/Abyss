@@ -537,6 +537,26 @@ describe("kernels/host runner", () => {
       `len=${256 * 1024}`,
     );
 
+    // Multi-megabyte line split into small chunks with CRLF split across boundary
+    const hugeLen = 4 * 1024 * 1024;
+    const hugeFrame = JSON.stringify({
+      jsonrpc: "2.0",
+      id: "huge",
+      method: "session/send",
+      params: { instanceId: "s1", turn: { id: "huge", text: "B".repeat(hugeLen) } },
+    });
+    for (let i = 0; i < hugeFrame.length; i += 16 * 1024) {
+      harness.writeRaw(hugeFrame.slice(i, i + 16 * 1024));
+    }
+    harness.writeRaw("\r");
+    harness.writeRaw("\n");
+    const findHuge = () =>
+      harness.notifications.find(
+        (n) => n.method === "session/event" && (n.params as { event: { id?: string } }).event.id === "huge:r",
+      );
+    for (let t = 0; t < 500 && !findHuge(); t++) await new Promise((r) => setTimeout(r, 10));
+    expect((findHuge()?.params as { event: { item: { text: string } } }).event.item.text).toBe(`len=${hugeLen}`);
+
     // $/cancel an in-flight slow request
     const slowPromise = harness.request("session/send", {
       instanceId: "s1",
@@ -810,8 +830,18 @@ describe("kernels/host runner", () => {
           return {
             send() {},
             async contextUsage() {
-              const chain = await ctx.host.readStoreChain(ctx.instanceId);
-              return { used: chain.chain.length, file: chain.file, leaf: chain.leaf };
+              const first = await ctx.host.readStoreChain(ctx.instanceId);
+              const second = await ctx.host.readStoreChain(ctx.instanceId, {
+                knownLeaf: first.leaf,
+                knownLength: first.chain.length,
+              });
+              return {
+                used: first.chain.length,
+                file: first.file,
+                leaf: first.leaf,
+                extrasCount: Array.isArray(first.extras) ? first.extras.length : -1,
+                secondUnchanged: second.unchanged === true,
+              };
             },
             async rawControl(subtype, request, requestId) {
               if (subtype === "void") return;
@@ -865,8 +895,17 @@ describe("kernels/host runner", () => {
             secrets.delete(String(p.key));
             return {};
           case "host/readStoreChain":
+            if (p.knownLength === 2 && p.knownLeaf === "u2") {
+              return {
+                unchanged: true,
+                file: "/tmp/s.jsonl",
+                sessionId: "sess-abc",
+                leaf: "u2",
+              };
+            }
             return {
               chain: [{ uuid: "u1" }, { uuid: "u2" }],
+              extras: [{ type: "custom-title", customTitle: "Hello" }],
               file: "/tmp/s.jsonl",
               sessionId: "sess-abc",
               leaf: "u2",
@@ -1075,7 +1114,13 @@ describe("kernels/host runner", () => {
     expect(
       await harness.request("session/contextUsage", { instanceId: "v2-i1" }),
     ).toEqual({
-      usage: { used: 2, file: "/tmp/s.jsonl", leaf: "u2" },
+      usage: {
+        used: 2,
+        file: "/tmp/s.jsonl",
+        leaf: "u2",
+        extrasCount: 1,
+        secondUnchanged: true,
+      },
     });
     expect(
       await harness.request("session/setConfig", {

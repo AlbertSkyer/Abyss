@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import '../../chat/chat_models.dart';
 import '../../chat/compaction_text.dart';
 import '../../l10n/l10n.dart';
+import '../../platform/native_path.dart' show fileUriToPath;
 import '../../swarm/swarm_model.dart';
 import '../kernel_event.dart';
 import '../kernel_types.dart';
@@ -137,6 +138,13 @@ class ClaudeTranslator {
   /// What the agent is busy with out of sight (see [ActivityReported]).
   KernelActivity? _activity;
 
+  /// Current reported activity, if any.
+  KernelActivity? get activity => _activity;
+
+  /// Reports [activity] to the host (used by both translator state changes and
+  /// the kernel's turn stall watchdog).
+  void reportActivity(KernelActivity? activity) => _report(activity);
+
   void _report(KernelActivity? activity) {
     if (replaying || (activity == null && _activity == null)) return;
     _activity = activity;
@@ -147,9 +155,72 @@ class ClaudeTranslator {
   void begin() {
     _endedMessageId = null;
     _lastReplyEventId = null;
+    _streamingMessage = false;
+    _retryNoticeId = null;
     _replyTexts.clear();
     _resetUsage();
     _report(_waiting());
+  }
+
+  /// Whether a streamed API message is currently open (`message_start` seen,
+  /// `message_stop` not yet received). Tool calls streamed inside an open
+  /// message have not started executing yet.
+  bool _streamingMessage = false;
+
+  /// Active retry notice item id for the current turn, cleared once the
+  /// retried request begins streaming progress.
+  String? _retryNoticeId;
+
+  /// Whether at least one foreground (non-backgrounded) tool call or
+  /// foreground subagent is currently executing.
+  bool get hasForegroundToolRunning =>
+      !_streamingMessage && _unanswered.any((id) => !_inBackground(id));
+
+  /// Whether at least one foreground subagent is currently executing.
+  bool get hasForegroundSubagentRunning =>
+      !_streamingMessage &&
+      _unanswered.any(
+        (id) => _agents.containsKey(id) && !(_agents[id]!.item.background),
+      );
+
+  /// Whether [parentToolUseId] belongs to a backgrounded subagent/task whose
+  /// messages must not mask a stalled main turn.
+  bool isBackgroundOrigin(String? parentToolUseId) =>
+      parentToolUseId != null && _inBackground(parentToolUseId);
+
+  /// Whether [taskId] / [toolUseId] belongs to a backgrounded task.
+  bool isBackgroundTask(String? taskId, String? toolUseId) {
+    if (taskId != null && (_tasks[taskId]?.background ?? false)) return true;
+    if (toolUseId != null && _inBackground(toolUseId)) return true;
+    final card = _agentCard(taskId, toolUseId);
+    if (card != null && (_agents[card]?.item.background ?? false)) return true;
+    return false;
+  }
+
+  void _clearRetryNotice() {
+    final id = _retryNoticeId;
+    if (id == null) return;
+    _retryNoticeId = null;
+    emit(ItemRemoved(nextSeq(), id));
+  }
+
+  void _syncForegroundActivity() {
+    if (replaying || _activity?.kind == KernelActivityKind.compacting) return;
+    if (hasForegroundSubagentRunning) {
+      if (_activity?.kind != KernelActivityKind.waitingSubagent) {
+        _report(
+          KernelActivity(KernelActivityKind.waitingSubagent, DateTime.now()),
+        );
+      }
+    } else if (hasForegroundToolRunning) {
+      if (_activity?.kind != KernelActivityKind.runningTool) {
+        _report(KernelActivity(KernelActivityKind.runningTool, DateTime.now()));
+      }
+    } else if (_activity?.kind == KernelActivityKind.runningTool ||
+        _activity?.kind == KernelActivityKind.waitingSubagent ||
+        _activity?.kind == KernelActivityKind.stalled) {
+      _report(_waiting());
+    }
   }
 
   KernelActivity _waiting() =>
@@ -924,6 +995,8 @@ class ClaudeTranslator {
       _toolResult({'tool_use_id': id, 'is_error': true}, null);
     }
     _streamed.clear();
+    _streamingMessage = false;
+    _clearRetryNotice();
     _endedMessageId = null;
     _replyTexts.clear();
     _activity = null;
@@ -1012,6 +1085,7 @@ class ClaudeTranslator {
   }) {
     switch (event['type']) {
       case 'message_start':
+        _streamingMessage = true;
         final message = _map(event['message']);
         _messageId = message['id'] as String?;
         _messageSeq++;
@@ -1043,11 +1117,14 @@ class ClaudeTranslator {
           _markFinalReply();
         }
       case 'message_stop':
+        _streamingMessage = false;
         if (claudeInt(abandoned['from_block_index']) case final from?) {
           _abandon(abandoned['api_message_id'] as String?, from);
         }
         _endMessage();
+        if (hasForegroundToolRunning) _syncForegroundActivity();
       case 'content_block_start':
+        _clearRetryNotice();
         final index = claudeInt(event['index']) ?? 0;
         final block = _map(event['content_block']);
         final id = '$_messageSeq:$_messageId:$index';
@@ -1252,6 +1329,7 @@ class ClaudeTranslator {
   // --- Whole messages -----------------------------------------------------------
 
   void _assistant(Map<String, Object?> message, String? parent) {
+    if (parent == null && !replaying) _clearRetryNotice();
     final body = _map(message['message']);
     final messageId = body['id'] as String? ?? '${message['uuid']}';
     final eventId = message['uuid'] as String? ?? messageId;
@@ -1694,6 +1772,7 @@ class ClaudeTranslator {
           );
         }
         _putAgent(id);
+        if (!replaying && parent == null) _syncForegroundActivity();
         return;
       // A workflow (a script running subagents, in the background): a
       // card as a subagent's, the ones it runs in it (see
@@ -1717,6 +1796,7 @@ class ClaudeTranslator {
           );
         }
         _putAgent(id);
+        if (!replaying && parent == null) _syncForegroundActivity();
         return;
       // Each swarm worker added becomes a native subagent card in the chat.
       case 'Swarm' when _string(input['action']) == 'add':
@@ -1765,6 +1845,7 @@ class ClaudeTranslator {
       _toolItem(tool, replaying ? _Outcome.done : _Outcome.running),
       parent: tool.parent,
     );
+    if (!replaying && tool.parent == null) _syncForegroundActivity();
   }
 
   ChatItem _toolItem(
@@ -1982,6 +2063,8 @@ class ClaudeTranslator {
       'SendMessage' => switch (_string(input['message'])?.trim()) {
         final message? when message.isNotEmpty => ToolCallItem(
           kind: ToolKind.message,
+          tool: name,
+          input: input,
           target: message.replaceAll(RegExp(r'\s+'), ' '),
           status: status,
           output: status == ToolStatus.failed ? output : message,
@@ -1989,6 +2072,8 @@ class ClaudeTranslator {
         // Not words (e.g. a request to shut down): what it is for.
         _ => ToolCallItem(
           kind: ToolKind.message,
+          tool: name,
+          input: input,
           target: _string(input['summary']) ?? _summary(input),
           status: status,
           output: output,
@@ -2312,6 +2397,19 @@ class ClaudeTranslator {
     final tool = id == null ? null : _tools[id];
     if (id == null || tool == null) return;
     _unanswered.remove(id);
+    try {
+      _applyToolResult(id, tool, block, result);
+    } finally {
+      if (!replaying && tool.parent == null) _syncForegroundActivity();
+    }
+  }
+
+  void _applyToolResult(
+    String id,
+    _Tool tool,
+    Map<String, Object?> block,
+    Object? result,
+  ) {
     final error = block['is_error'] == true;
     final text = _resultText(block['content']);
     final structured = result is Map ? result.cast<String, Object?>() : null;
@@ -2802,14 +2900,23 @@ class ClaudeTranslator {
         final delay = ((claudeInt(message['retry_delay_ms']) ?? 0) / 1000)
             .ceil();
         final status = message['error_status'];
+        final rawError = _string(message['error'])?.trim() ?? '';
+        final errorBrief = rawError.isEmpty
+            ? ''
+            : rawError.length > 160
+            ? ': ${rawError.substring(0, 160)}…'
+            : ': $rawError';
+        final retryId = 'retry:$turnId';
+        _retryNoticeId = retryId;
         _put(
-          'retry:$turnId',
+          retryId,
           NoticeItem(
             NoticeKind.retry,
-            'Request failed${status == null ? '' : ' ($status)'}; '
+            'Request failed${status == null ? '' : ' ($status)'}$errorBrief; '
             'retrying in ${delay}s (attempt $attempt of $max)',
           ),
         );
+        _report(KernelActivity(KernelActivityKind.retrying, DateTime.now()));
       case 'informational':
         final level = message['level'];
         final content = _string(message['content']);
@@ -3194,6 +3301,7 @@ class ClaudeTranslator {
     if (agent == null || agent.item.background) return;
     agent.item = agent.item.copyWith(background: true);
     _putAgent(toolUseId!);
+    if (!replaying) _syncForegroundActivity();
   }
 
   /// Whether a task sent to the background is at work still: the CLI
@@ -3327,6 +3435,53 @@ class ClaudeTranslator {
     for (final msg in snapshot.messages) {
       if (msg.seq > _swarmHistoryMaxSeq) _swarmHistoryMaxSeq = msg.seq;
     }
+  }
+
+  /// Records the high-water mark only for historical posts and idle workers in
+  /// [snapshot] that predate [cutoff].
+  ///
+  /// Used as a fallback on resumed sessions when replay could not restore the
+  /// swarm snapshot and the user already sent a new turn before the first live
+  /// `swarm_update` arrived: pre-existing posts older than [cutoff] are not
+  /// re-emitted at the bottom, while posts from a newly started swarm (or
+  /// fresh replies posted after [cutoff]) still render live.
+  ///
+  /// Returns `true` when [snapshot] contained at least one message strictly
+  /// older than [cutoff].
+  bool recordSwarmHistoryBefore(SwarmSnapshot snapshot, DateTime cutoff) {
+    final cutoffUtc = cutoff.toUtc();
+    var hasHistoricalMessage = false;
+    final latestMsgTimeByMember = <String, DateTime>{};
+    for (final msg in snapshot.messages) {
+      final ts = msg.timestamp?.toUtc();
+      if (ts == null) continue;
+      final prev = latestMsgTimeByMember[msg.agent];
+      if (prev == null || ts.isAfter(prev)) {
+        latestMsgTimeByMember[msg.agent] = ts;
+      }
+      if (msg.isBrief) {
+        for (final target in msg.mentions) {
+          final targetPrev = latestMsgTimeByMember[target];
+          if (targetPrev == null || ts.isAfter(targetPrev)) {
+            latestMsgTimeByMember[target] = ts;
+          }
+        }
+      }
+      if (ts.isBefore(cutoffUtc)) {
+        hasHistoricalMessage = true;
+        if (msg.seq > _swarmHistoryMaxSeq) _swarmHistoryMaxSeq = msg.seq;
+      }
+    }
+    if (!hasHistoricalMessage) return false;
+    for (final member in snapshot.members) {
+      if (member.role == SwarmMemberRole.coordinator) continue;
+      final workerId = '$swarmWorkerPrefix${member.name}';
+      if (_agents.containsKey(workerId)) continue;
+      final latestTs = latestMsgTimeByMember[member.name];
+      if (latestTs != null && !latestTs.isBefore(cutoffUtc)) continue;
+      _swarmHistoryWorkers.add(member.name);
+    }
+    return true;
   }
 
   /// Emits a single non-brief worker board post into the main conversation if
@@ -4144,19 +4299,50 @@ class ClaudeTranslator {
   }
 
   static final _imageSaved = RegExp(r'^\s*\[Image: source: ([^\]\n]*)\]\s*$');
+  static final _offloadedResource = RegExp(
+    r'^\s*\[Resource offloaded to (file://[^\]\n]+)\]\s*$',
+  );
+  static final _offloadedImageExt = RegExp(
+    r'\.(?:png|jpe?g|gif|webp|bmp)$',
+    caseSensitive: false,
+  );
 
-  /// Where the CLI saved the pictures in a tool's result (see
-  /// [_withoutImageSaved]).
-  static List<String> _savedImages(Object? content) => [
-    if (content is List)
-      for (final block in content.map(_map))
-        if (block['text'] case final String text
-            when text.contains('[Image: source: '))
-          for (final line in text.split('\n'))
-            if (_imageSaved.firstMatch(line)?[1]?.trim() case final path?
-                when path.isNotEmpty)
-              path,
-  ];
+  /// Where the CLI (or Antigravity's offloaded resources) saved the pictures
+  /// in a tool's result (see [_withoutImageSaved]).
+  static List<String> _savedImages(Object? content) {
+    final texts = switch (content) {
+      final String text => [text],
+      final List<Object?> blocks => [
+        for (final block in blocks.map(_map))
+          if (block['text'] case final String text) text,
+      ],
+      _ => const <String>[],
+    };
+    final out = <String>[];
+    for (final text in texts) {
+      final hasSaved = text.contains('[Image: source: ');
+      final hasOffloaded = text.contains('[Resource offloaded to file://');
+      if (!hasSaved && !hasOffloaded) continue;
+      for (final line in text.split('\n')) {
+        if (hasSaved) {
+          if (_imageSaved.firstMatch(line)?[1]?.trim() case final path?
+              when path.isNotEmpty) {
+            out.add(path);
+            continue;
+          }
+        }
+        if (hasOffloaded) {
+          if (_offloadedResource.firstMatch(line)?[1]?.trim() case final uri?) {
+            final path = fileUriToPath(uri);
+            if (path != null && _offloadedImageExt.hasMatch(path)) {
+              out.add(path);
+            }
+          }
+        }
+      }
+    }
+    return out;
+  }
 
   /// The pictures in a tool's result: as the CLI has them (an MCP tool's
   /// made image blocks), or as the tool gave them.

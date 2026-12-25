@@ -19,6 +19,8 @@ import 'browser/embedded_browser.dart';
 import 'browser/browser_welcome.dart';
 import 'images/image_tools.dart';
 import 'kernel/plugins/plugin_tools.dart';
+import 'orchestrator/orchestrator_store.dart';
+import 'orchestrator/orchestrator_tools.dart';
 import 'usage/usage_tools.dart';
 import 'channel/channel_setup.dart';
 import 'channel/channel_gate.dart';
@@ -237,6 +239,33 @@ class Workbench extends StatefulWidget {
     this.windows,
     this.window,
   });
+
+  /// Maps the chat layout and visibility state to the horizontal ambient glow
+  /// arrangement. Falls back to a balanced left/right mirror when the shared
+  /// side panel is not shown side by side, and keeps the default layout in IDE
+  /// mode.
+  static OpticalBackdropArrangement resolveBackdropArrangement({
+    required ChatLayout layout,
+    required bool sharedSidePanelVisible,
+    bool showsIde = false,
+  }) {
+    if (showsIde) return OpticalBackdropArrangement.sidebarChatPanel;
+    if (!sharedSidePanelVisible) {
+      return layout.sidebarAtRight
+          ? OpticalBackdropArrangement.panelChatSidebar
+          : OpticalBackdropArrangement.sidebarChatPanel;
+    }
+    return switch (layout) {
+      ChatLayout.sidebarChatPanel =>
+        OpticalBackdropArrangement.sidebarChatPanel,
+      ChatLayout.sidebarPanelChat =>
+        OpticalBackdropArrangement.sidebarPanelChat,
+      ChatLayout.panelChatSidebar =>
+        OpticalBackdropArrangement.panelChatSidebar,
+      ChatLayout.chatPanelSidebar =>
+        OpticalBackdropArrangement.chatPanelSidebar,
+    };
+  }
 
   final Workspace workspace;
 
@@ -642,6 +671,19 @@ class _WorkbenchState extends State<Workbench>
   /// The sidebar at the window's right (see [ChatLayout]).
   bool get _sidebarAtRight => _layout.sidebarAtRight;
 
+  OpticalBackdropArrangement get _backdropArrangement =>
+      Workbench.resolveBackdropArrangement(
+        layout: _layout,
+        sharedSidePanelVisible:
+            _sidePanelShown &&
+            !_sidePanelHidden &&
+            !_sidePanelGaveWay &&
+            !_replacingChat &&
+            !_narrow &&
+            !_panesSidePanels,
+        showsIde: _showsIde,
+      );
+
   /// The title bars' toggles follow it (not its width, as it is dragged).
   /// Asked for where it had given way, or with no room for it and the
   /// docked sidebar, it stays and the sidebar gives way (see
@@ -919,6 +961,9 @@ class _WorkbenchState extends State<Workbench>
       UsageTools.start();
       // Agent plugins: skill and management tools, for agents.
       PluginTools.start();
+      // Cross-agent orchestrator modes: store, skill, and MCP tools.
+      unawaited(OrchestratorStore.instance.load());
+      OrchestratorTools.start(workspace: _workspace);
       // Agents on SSH hosts acting on this machine, and the ports
       // forwarded for them.
       LocalTools.start(l10n: () => context.l10n);
@@ -3536,10 +3581,15 @@ class _WorkbenchState extends State<Workbench>
                       Expanded(child: _buildContent(narrow)),
                     ],
                   );
-                  if (!WindowControls.drawsHeader || _showsIde) return column;
+                  if (!WindowControls.drawsHeader) return column;
                   return ColoredBox(
-                    color: AppColors.sidebarSurface,
-                    child: OpticalAmbientBackdrop(child: column),
+                    color: _showsIde
+                        ? IdeModernUI.shell
+                        : AppColors.sidebarSurface,
+                    child: OpticalAmbientBackdrop(
+                      arrangement: _backdropArrangement,
+                      child: column,
+                    ),
                   );
                 },
               ),
@@ -3864,6 +3914,7 @@ class _WorkbenchState extends State<Workbench>
     return ColoredBox(
       color: AppColors.sidebarSurface,
       child: OpticalAmbientBackdrop(
+        arrangement: _backdropArrangement,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
@@ -3986,6 +4037,7 @@ class _WorkbenchState extends State<Workbench>
     return ColoredBox(
       color: AppColors.sidebarSurface,
       child: OpticalAmbientBackdrop(
+        arrangement: _backdropArrangement,
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [

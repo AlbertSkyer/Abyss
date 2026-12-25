@@ -102,6 +102,8 @@ export type AntigravityRuntimeLike = Pick<
   | "brainDir"
   | "home"
   | "root"
+  | "isApiKeyMode"
+  | "handleAuthConfigChanged"
   | "version"
   | "latestVersion"
   | "install"
@@ -131,7 +133,11 @@ export type AntigravityRuntimeLike = Pick<
   | "refreshAccountQuota"
   | "selectAccount"
   | "prepareSessionAccount"
->;
+  | "ensureTurnAccount"
+  | "failoverAccount"
+> & {
+  handleCliConfigChanged?: () => void;
+};
 
 export interface CreateAntigravityKernelOptions {
   /** Override runtime instantiation (primarily for tests). */
@@ -156,7 +162,20 @@ export function createAntigravityKernel(
   let runtime: AntigravityRuntimeLike | null = null;
   let unsubConfig: (() => void) | null = null;
   let lastBinaryPath: string | null = null;
+  let lastPreferSystemCli = false;
   let lastProxyKey = "";
+  let lastAuthKey = "";
+
+  const authConfigKey = (
+    config: Record<string, unknown>,
+    secrets: Record<string, string>,
+  ): string =>
+    JSON.stringify({
+      authMode: config.authMode === "apiKey" ? "apiKey" : "oauth",
+      apiBaseUrl:
+        typeof config.apiBaseUrl === "string" ? config.apiBaseUrl.trim() : "",
+      apiKey: typeof secrets.apiKey === "string" ? secrets.apiKey.trim() : "",
+    });
 
   const ensureRuntime = (ctx: KernelHostContext): AntigravityRuntimeLike => {
     if (runtime) return runtime;
@@ -166,18 +185,42 @@ export function createAntigravityKernel(
     runtime = factory(ctx, options.runtimeOptions);
     lastBinaryPath =
       typeof ctx.config.binaryPath === "string" ? ctx.config.binaryPath : null;
+    lastPreferSystemCli = Boolean(ctx.config.preferSystemCli);
     lastProxyKey = JSON.stringify(ctx.proxyEnv ?? {});
+    lastAuthKey = authConfigKey(ctx.config ?? {}, ctx.secrets ?? {});
     if (typeof ctx.onConfigUpdated === "function") {
       unsubConfig = ctx.onConfigUpdated((update) => {
         const nextBinary =
           typeof update.config.binaryPath === "string"
             ? update.config.binaryPath
             : null;
+        const nextPreferSystemCli = Boolean(update.config.preferSystemCli);
         const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
-        if (nextBinary !== lastBinaryPath || nextProxyKey !== lastProxyKey) {
+        const nextAuthKey = authConfigKey(
+          update.config ?? {},
+          update.secrets ?? {},
+        );
+        const cliChanged =
+          nextBinary !== lastBinaryPath ||
+          nextPreferSystemCli !== lastPreferSystemCli;
+        const authChanged = nextAuthKey !== lastAuthKey;
+        if (cliChanged || nextProxyKey !== lastProxyKey || authChanged) {
           lastBinaryPath = nextBinary;
+          lastPreferSystemCli = nextPreferSystemCli;
           lastProxyKey = nextProxyKey;
-          runtime?.dropSpare();
+          lastAuthKey = nextAuthKey;
+          let handled = false;
+          if (cliChanged && typeof runtime?.handleCliConfigChanged === "function") {
+            runtime.handleCliConfigChanged();
+            handled = true;
+          }
+          if (authChanged && typeof runtime?.handleAuthConfigChanged === "function") {
+            runtime.handleAuthConfigChanged();
+            handled = true;
+          }
+          if (!handled) {
+            runtime?.dropSpare();
+          }
         }
       });
     }
@@ -372,7 +415,7 @@ export function createAntigravityKernel(
           }
 
           case "syncCredentials": {
-            const res = await rt.syncCredentials();
+            const res = await rt.syncCredentials(undefined, { explicit: true });
             const masked = res.account ? maskEmail(res.account) : null;
             return {
               ok: true,
@@ -721,7 +764,11 @@ export function createAntigravityKernel(
           "Antigravity is not installed. Install it in Plugins → Antigravity.",
         );
       }
-      if (ctx.accountId && typeof rt.prepareSessionAccount === "function") {
+      if (
+        !rt.isApiKeyMode &&
+        ctx.accountId &&
+        typeof rt.prepareSessionAccount === "function"
+      ) {
         const switched = await rt.prepareSessionAccount(ctx.accountId);
         if (switched.switched && switched.toAccount) {
           ctx.emit.accountSwitched({

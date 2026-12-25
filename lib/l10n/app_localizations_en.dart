@@ -1991,7 +1991,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get sidebarExpandAll => 'Expand All';
 
   @override
-  String get sidebarAttentionTitle => 'Recent attention';
+  String get sidebarAttentionTitle => 'Priority';
 
   @override
   String get sidebarAttentionNeedsYou => 'Needs attention';
@@ -2016,6 +2016,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarAttentionNewReply => 'New reply';
+
+  @override
+  String get sidebarAttentionSearchPlaceholder => 'Search conversations…';
+
+  @override
+  String get sidebarAttentionFilterAll => 'All';
+
+  @override
+  String get sidebarAttentionNoMatch => 'No matching conversations';
 
   @override
   String get sidebarNoMatchingAgents => 'No matching agents';
@@ -3075,6 +3084,18 @@ class AppLocalizationsEn extends AppLocalizations {
   String get activityPlanning => 'Planning next move';
 
   @override
+  String get activityRetrying => 'Retrying request';
+
+  @override
+  String get activityRunningTool => 'Running tool';
+
+  @override
+  String get activityWaitingSubagent => 'Waiting for subagent';
+
+  @override
+  String get activityStalled => 'Waiting for response (no progress)';
+
+  @override
   String get activityMusings =>
       'Pondering\nNoodling\nPercolating\nCogitating\nSimmering\nMarinating\nTinkering\nGrokking\nMulling it over\nConnecting the dots\nChasing a hunch\nBrewing a plan\nHatching a plan\nWeighing the options\nUntangling threads\nHerding tokens\nSummoning context\nAsking the rubber duck\nReading the tea leaves\nSketching on a napkin\nDoodling in the margins\nSquinting at the diff\nCounting parentheses\nBefriending the compiler\nNegotiating with types\nWrangling edge cases\nTracing the stack\nFlipping through the docs\nSpelunking the codebase\nLining up the ducks\nShaking the magic 8-ball\nWarming up the neurons\nFolding thoughts\nBinding the monad\nAsking the oracle\nStirring the pot\nPolishing the plan';
 
@@ -3578,6 +3599,48 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get stopConfirmStop => 'Stop';
+
+  @override
+  String get stopConfirmOrchestratorMessage =>
+      'Stop all running orchestrator members?';
+
+  @override
+  String stopConfirmOrchestratorDetail(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other:
+          '$count orchestrator members are still running. You can resume them later.',
+      one: '1 orchestrator member is still running. You can resume it later.',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stopConfirmOrchestratorAndBackgroundDetail(
+    int orchestratorCount,
+    int backgroundCount,
+  ) {
+    String _temp0 = intl.Intl.pluralLogic(
+      orchestratorCount,
+      locale: localeName,
+      other: '$orchestratorCount orchestrator members',
+      one: '1 orchestrator member',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      backgroundCount,
+      locale: localeName,
+      other: '$backgroundCount background tasks',
+      one: '1 background task',
+    );
+    return '$_temp0 and $_temp1 will stop too.';
+  }
+
+  @override
+  String get stopConfirmOrchestratorStop => 'Stop All';
+
+  @override
+  String get composerStopOrchestrator => 'Stop all orchestrator members';
 
   @override
   String get tabClose => 'Close';
@@ -4234,7 +4297,7 @@ class AppLocalizationsEn extends AppLocalizations {
   String get themeSelectPlaceholder => 'Select Color Theme';
 
   @override
-  String get themeObsidianIndigo => 'Obsidian Indigo (Alpha)';
+  String get themeObsidianIndigo => 'Obsidian Indigo (Beta)';
 
   @override
   String get themeObsidianShaula => 'Obsidian Shaula';
@@ -8488,7 +8551,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get appearanceSettingsWordWrapDescription =>
-      'Wraps long lines at the editor\'s width, in every editor. An editor\'s context menu and the Command Palette (Toggle Word Wrap) switch it too. Files of more than 5,000 lines are not wrapped.';
+      'Wraps long lines at the editor\'s width, in every editor. An editor\'s context menu and the Command Palette (Toggle Word Wrap) switch it too.';
 
   @override
   String get appearanceSettingsCodeMinimap => 'Code Minimap';
@@ -16407,4 +16470,67 @@ class AppLocalizationsEn extends AppLocalizations {
   String stashListHint(String modifier) {
     return '$modifier-click to select multiple · Click status to mark done · Drag to reference';
   }
+
+  @override
+  String get orchestratorSavedModesHeading => 'Saved orchestrator modes';
+
+  @override
+  String orchestratorSavedModesCount(int count) {
+    return '$count';
+  }
+
+  @override
+  String get orchestratorEditModeAction => 'Edit';
+
+  @override
+  String get orchestratorEditModeTooltip =>
+      'Adjust this orchestrator mode in chat';
+
+  @override
+  String get orchestratorDeleteModeTooltip => 'Delete this orchestrator mode';
+
+  @override
+  String orchestratorDeleteModeConfirm(String name) {
+    return 'Delete orchestrator mode \"$name\"?';
+  }
+
+  @override
+  String get orchestratorDeleteModeDetail =>
+      'This cannot be undone. Existing conversations are not affected.';
+
+  @override
+  String get orchestratorCreateModeAction => 'New orchestrator mode…';
+
+  @override
+  String get orchestratorDesigningMode => 'Design Mode';
+
+  @override
+  String get orchestratorDesignPlaceholderEmpty =>
+      'Describe how you want the team split, or ask AI to propose one for this repo…';
+
+  @override
+  String get orchestratorDesignPlaceholderRefine =>
+      'Tell AI how to adjust roles, models, or rules…';
+
+  @override
+  String get orchestratorWarRoomPlaceholder =>
+      'Message the coordinator, or use @member to speak directly to a teammate…';
+
+  @override
+  String get orchestratorTeamMembersLabel => 'Team:';
+
+  @override
+  String get orchestratorTeamBarHint => 'Click a member to @mention';
+
+  @override
+  String get orchestratorChimeInLabel => 'Direct to:';
+
+  @override
+  String get orchestratorCoordinatorName => 'Coordinator';
+
+  @override
+  String get orchestratorFallbackActive => 'fallback';
+
+  @override
+  String get orchestratorExitDesignAction => 'Exit design';
 }

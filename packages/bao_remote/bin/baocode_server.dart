@@ -132,6 +132,7 @@ Future<void> main(List<String> arguments) async {
                     version: _version,
                     edition: RemoteEdition.name,
                     cliExecutable: _cliExecutable,
+                    sessionId: session.id,
                     log: say,
                   ),
                   log: say,
@@ -190,6 +191,7 @@ Future<void> main(List<String> arguments) async {
           version: _version,
           edition: RemoteEdition.name,
           cliExecutable: _cliExecutable,
+          sessionId: session.id,
           log: (message) =>
               stderr.writeln('${RemoteEdition.serverBinary}: $message'),
         ),

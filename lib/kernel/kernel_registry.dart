@@ -46,6 +46,10 @@ abstract final class KernelRegistry {
     forkSession: forkClaudeSession,
     usageOffBy: () => claudeUsageOffByAt(context.cwd),
     rejectTooOld: rejectTooOldClaude,
+    stallWarnAfter: ClaudeCodeKernel.defaultStallWarnAfter,
+    toolStallWarnAfter: ClaudeCodeKernel.defaultToolStallWarnAfter,
+    stallAfter: ClaudeCodeKernel.defaultStallAfter,
+    toolStallAfter: ClaudeCodeKernel.defaultToolStallAfter,
   );
 
   static List<KernelDescriptor> _all = [claudeCode];

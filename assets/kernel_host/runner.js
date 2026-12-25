@@ -37,7 +37,7 @@ var RPC_REQUEST_CANCELLED = -32800;
 var HOST_REQUEST_TIMEOUT_MS = 30000;
 var HOST_LOOPBACK_TIMEOUT_MS = 60000;
 var HOST_LONG_REQUEST_TIMEOUT_MS = 15 * 60000;
-var HOST_MCP_TIMEOUT_MS = 60 * 60000;
+var HOST_MCP_TIMEOUT_MS = 11 * 60000;
 
 class RpcMethodError extends Error {
   code;
@@ -538,11 +538,22 @@ async function main() {
         entry: note
       });
     },
-    async readStoreChain(instanceId) {
-      const result = await requestHost("host/readStoreChain", { instanceId });
+    async readStoreChain(instanceId, options) {
+      const params = { instanceId };
+      if (options && typeof options.knownLength === "number") {
+        params.knownLength = options.knownLength;
+        if (options.knownLeaf !== undefined)
+          params.knownLeaf = options.knownLeaf;
+      }
+      const result = await requestHost("host/readStoreChain", params);
       const rec = asRecord(result);
       const chain = Array.isArray(rec.chain) ? rec.chain.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry)) : [];
       const out = { chain };
+      if (rec.unchanged === true)
+        out.unchanged = true;
+      if (Array.isArray(rec.extras)) {
+        out.extras = rec.extras.filter((entry) => entry && typeof entry === "object" && !Array.isArray(entry));
+      }
       if (typeof rec.file === "string" || rec.file === null)
         out.file = rec.file;
       if (typeof rec.sessionId === "string" || rec.sessionId === null) {
@@ -1417,32 +1428,37 @@ async function main() {
     log("error", "Uncaught exception in plugin", { message: msg });
   });
   const decoder = new TextDecoder("utf-8");
-  let buffer = "";
+  const parts = [];
   let stdinClosed = false;
+  const flush = (tail) => {
+    if (parts.length === 0)
+      return handleLine(tail);
+    if (tail.length > 0)
+      parts.push(tail);
+    handleLine(parts.splice(0).join(""));
+  };
   const onStdinEnded = () => {
     if (stdinClosed)
       return;
     stdinClosed = true;
-    buffer += decoder.decode();
-    if (buffer.length > 0) {
-      const remaining = buffer;
-      buffer = "";
-      handleLine(remaining);
-    }
+    const tail = decoder.decode();
+    if (parts.length > 0 || tail.length > 0)
+      flush(tail);
     handleExitSignal();
   };
   process.stdin.on("data", (chunk) => {
     const text = typeof chunk === "string" ? chunk : decoder.decode(chunk, { stream: true });
-    buffer += text;
-    let newlineIndex = buffer.indexOf(`
+    let start = 0;
+    let newlineIndex = text.indexOf(`
 `);
     while (newlineIndex !== -1) {
-      const line = buffer.slice(0, newlineIndex);
-      buffer = buffer.slice(newlineIndex + 1);
-      handleLine(line);
-      newlineIndex = buffer.indexOf(`
-`);
+      flush(text.slice(start, newlineIndex));
+      start = newlineIndex + 1;
+      newlineIndex = text.indexOf(`
+`, start);
     }
+    if (start < text.length)
+      parts.push(text.slice(start));
   });
   process.stdin.on("end", onStdinEnded);
   process.stdin.on("close", onStdinEnded);

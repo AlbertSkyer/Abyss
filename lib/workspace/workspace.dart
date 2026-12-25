@@ -23,6 +23,10 @@ import '../kernel/kernel_types.dart';
 import '../platform/app_edition.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
+import '../orchestrator/orchestrator_runtime.dart'
+    show OrchestratorRuntimeRegistry;
+import '../orchestrator/orchestrator_session_store.dart'
+    show OrchestratorSessionStore;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
 import '../remote/remote_location.dart';
 import '../remote/ssh_host.dart' show SshHostState, SshHosts;
@@ -122,6 +126,54 @@ enum ThreadStatus {
   idle,
 }
 
+/// Turns a user's message into a single-line plain-text snippet for compact
+/// previews (stripping image refs, system-reminder tags, and Markdown syntax
+/// while keeping inline code/angle brackets intact); null when empty.
+String? plainUserMessagePreview(String? raw, {int maxChars = 240}) {
+  if (raw == null || raw.isEmpty) return null;
+  var text = raw
+      .replaceAll('\r\n', '\n')
+      .replaceAll(_systemReminderTag, '')
+      .replaceAll(imageReferencePattern, '');
+  text = text
+      // Markdown images: drop url, keep alt text if any.
+      .replaceAllMapped(_mdImage, (m) => m[1]!)
+      // Markdown links: keep visible text.
+      .replaceAllMapped(_mdLink, (m) => m[1]!)
+      // Code fences, headings, quotes, list markers, and task checkboxes.
+      .replaceAll(_mdFence, '')
+      .replaceAll(_mdHeading, '')
+      .replaceAll(_mdQuote, '')
+      .replaceAll(_mdList, '')
+      // Emphasis, strike, inline code, and math delimiters.
+      .replaceAll(_mdInlineMarks, '')
+      .replaceAll(_mdStar, '')
+      // Collapse all whitespace/newlines into single spaces.
+      .replaceAll(_previewWhitespace, ' ')
+      .trim();
+  if (text.isEmpty) return null;
+  if (text.runes.length > maxChars) {
+    return '${String.fromCharCodes(text.runes.take(maxChars))}…';
+  }
+  return text;
+}
+
+final _systemReminderTag = RegExp(
+  r'<system-reminder>[\s\S]*?</system-reminder>',
+);
+final _mdImage = RegExp(r'!\[([^\]]*)\]\([^)]*\)');
+final _mdLink = RegExp(r'\[([^\]]*)\]\([^)]*\)');
+final _mdFence = RegExp(r'^\s*(```+|~~~+).*$', multiLine: true);
+final _mdHeading = RegExp(r'^\s{0,3}#{1,6}\s+', multiLine: true);
+final _mdQuote = RegExp(r'^\s*>\s?', multiLine: true);
+final _mdList = RegExp(
+  r'^\s*([-*+]|\d+[.)])\s+(\[[ xX]\]\s+)?',
+  multiLine: true,
+);
+final _mdInlineMarks = RegExp(r'(\*\*|__|~~|`|\$\$?)');
+final _mdStar = RegExp(r'(?<![\w*])\*(?!\s)|(?<!\s)\*(?![\w*])');
+final _previewWhitespace = RegExp(r'\s+');
+
 /// One agent conversation in the sidebar. A kept session's conversation
 /// is only read, and its kernel only started, once it is opened.
 class AgentThread {
@@ -136,7 +188,8 @@ class AgentThread {
     this.archived = false,
     bool unread = false,
   }) : _seenSeq = unread ? -1 : 0,
-       _wantsTitle = record == null && _title.isEmpty;
+       _wantsTitle = record == null && _title.isEmpty,
+       _lastUserMessage = plainUserMessagePreview(record?.lastUserMessage);
 
   /// Its project: replaced by one of the new name when a workspace is
   /// renamed.
@@ -288,12 +341,41 @@ class AgentThread {
     );
   }
 
+  /// Plain-text preview of the user's most recent message in this thread,
+  /// without opening a closed session (falls back to [record]).
+  String? get lastUserMessage => _lastUserMessage;
+  String? _lastUserMessage;
+  UserMessageItem? _lastUserItem;
+
+  /// Refreshes [_lastUserMessage] from the open session's latest user-authored
+  /// message, short-circuiting when the same item is still the latest.
+  void _refreshLastUserMessage() {
+    final session = _session;
+    if (session == null) return;
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      final item = session.itemAt(i);
+      if (item is! UserMessageItem) continue;
+      if (item.fromAgent != null || item.fromSession != null) continue;
+      if (identical(item, _lastUserItem)) return;
+      final preview = plainUserMessagePreview(item.text);
+      if (preview == null) continue;
+      _lastUserItem = item;
+      _lastUserMessage = preview;
+      return;
+    }
+    if (!session.loadingHistory && session.itemCount == 0) {
+      _lastUserItem = null;
+      _lastUserMessage = plainUserMessagePreview(record?.lastUserMessage);
+    }
+  }
+
   /// What the sidebar shows of it, to tell when that changed.
   _Snapshot get _snapshot => (
     status: status,
     background: runsInBackground,
     lastCompletedSeq: _completedSeq,
     title: title,
+    lastUserMessage: lastUserMessage,
     diff: diff,
     kernel: kernel.id,
     core: _session?.executionCore,
@@ -322,6 +404,7 @@ typedef _Snapshot = ({
   bool background,
   int lastCompletedSeq,
   String title,
+  String? lastUserMessage,
   ({int added, int removed})? diff,
   String kernel,
   String? core,
@@ -874,7 +957,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   bool _noteGoneOn(SessionRecord record) {
     var noted = false;
     for (final thread in _threads) {
-      if (thread.record?.id != record.id || thread._goneOnElsewhere) continue;
+      if (thread.record?.id != record.id) continue;
+      if (!thread.isOpen) {
+        final preview = plainUserMessagePreview(record.lastUserMessage);
+        if (preview != null && preview != thread._lastUserMessage) {
+          thread._lastUserMessage = preview;
+          noted = true;
+        }
+      }
+      if (thread._goneOnElsewhere) continue;
       final quiet = thread._quietSince;
       if (thread.isOpen &&
           quiet != null &&
@@ -1066,7 +1157,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     SessionRecord session, {
     void Function(ChatSession session)? opened,
   }) {
-    if (_removed.contains(session.id)) return;
+    if (_removed.contains(session.id) ||
+        _orchestratorWorkerIds.contains(session.id) ||
+        OrchestratorRuntimeRegistry.isWorkerSession(session.id)) {
+      return;
+    }
     // Listed already, or it is an agent of this run.
     if (_threads.any(
       (thread) =>
@@ -1816,6 +1911,55 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Sessions pinned, by id, in the order the sidebar lists them; and
   /// archived. Claude Code keeps neither.
   final Set<String> _pinned = {}, _archived = {};
+
+  /// Session ids created internally by cross-agent orchestration workers:
+  /// persisted so catalog refreshes / restarts never pull internal worker
+  /// conversations into the user's formal sidebar conversation list.
+  final Set<String> _orchestratorWorkerIds = {};
+  static const _maxOrchestratorWorkerIds = 2000;
+
+  /// Whether [id] belongs to an internal orchestrator worker session rather
+  /// than a formal user conversation.
+  bool isOrchestratorWorkerSessionId(String id) =>
+      _orchestratorWorkerIds.contains(id);
+
+  /// Records [id] as an internal orchestrator worker session and removes any
+  /// thread with that id if a catalog refresh already listed it.
+  void markOrchestratorWorkerSession(String id) {
+    final trimmed = id.trim();
+    if (trimmed.isEmpty) return;
+    final added = _orchestratorWorkerIds.add(trimmed);
+    while (_orchestratorWorkerIds.length > _maxOrchestratorWorkerIds) {
+      _orchestratorWorkerIds.remove(_orchestratorWorkerIds.first);
+    }
+    var removedThread = false;
+    final matching = _threads
+        .where(
+          (thread) =>
+              thread.record?.id == trimmed ||
+              (thread.isOpen && thread.session.sessionId == trimmed),
+        )
+        .toList();
+    for (final thread in matching) {
+      if (_asides.remove(trimmed) != null) {
+        // Detach any legacy sidebar aside link cleanly.
+      }
+      _pendingAsides.remove(thread);
+      if (!identical(thread, _selected) && !thread.isOpen) {
+        _drop(thread);
+      } else {
+        _threads.remove(thread);
+        _listeners.remove(thread);
+        _snapshots.remove(thread);
+      }
+      removedThread = true;
+    }
+    if (added && _store != null) {
+      unawaited(OrchestratorSessionStore.instance.recordWorkerId(trimmed));
+    }
+    if (added || removedThread) _save();
+    if (removedThread) notifyListeners();
+  }
 
   void _setPinnedIds(Iterable<String> ids) {
     final ordered = {...ids};
@@ -3429,6 +3573,9 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     await _restoreDrafts();
     final store = _store;
     if (store == null) return;
+    _orchestratorWorkerIds.addAll(
+      await OrchestratorSessionStore.instance.loadWorkerIds(),
+    );
     final kept = await store.read();
     Map<String, String> strings(Object? raw) => {
       if (raw is Map)
@@ -3559,6 +3706,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         }
       }
       _foldedAgentTasks.addAll(list('foldedAgentTasks'));
+      _orchestratorWorkerIds.addAll(list('orchestratorWorkers'));
     }
     if (kept['workspaces'] case final List<Object?> workspaces) {
       final root = workspaceDirectories.root;
@@ -3713,6 +3861,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             id: {'source': scratch.source, 'at': ?scratch.at},
         },
         'foldedAgentTasks': [..._foldedAgentTasks],
+        if (_orchestratorWorkerIds.isNotEmpty)
+          'orchestratorWorkers': [..._orchestratorWorkerIds],
       },
       'ide': {
         'folder': ?_ideFolder,
@@ -3836,6 +3986,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (_names[thread.record?.id] case final name?) thread.session.rename(name);
     _followDraft(thread);
     thread._quietSince = DateTime.now();
+    thread._refreshLastUserMessage();
     void listener() => _sync(thread);
     _listeners[thread] = listener;
     thread.session.addListener(listener);
@@ -3849,6 +4000,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (!_threads.contains(thread)) return;
     final session = thread.session;
     if (AppEdition.isAbyss && _hasDraft(thread)) pinChatTab(thread);
+    thread._refreshLastUserMessage();
     _noteLimit(thread);
     if (session.isStreaming) {
       thread._quietSince = null;
@@ -4997,6 +5149,59 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       select(thread);
     }
     return thread;
+  }
+
+  /// Creates an isolated background [ChatSession] for an internal
+  /// cross-agent orchestrator worker without registering it in [threads] or
+  /// the sidebar. Once the underlying kernel reports a [ChatSession.sessionId],
+  /// it is persisted in [_orchestratorWorkerIds] so catalog reloads never pull
+  /// it into the user's formal conversation list.
+  ChatSession openOrchestratorWorkerSession(
+    Project project, {
+    KernelDescriptor? kernel,
+    String? cwd,
+    SessionRecord? resume,
+  }) {
+    final workerCwd = (cwd != null && cwd.trim().isNotEmpty)
+        ? cwd.trim()
+        : project.path;
+    final resolvedKernel =
+        kernel ??
+        switch (agentSetup?.call(project.path)?.kernel) {
+          final id? => kernels.where((k) => k.id == id).firstOrNull,
+          null => null,
+        } ??
+        _preferredKernel;
+    final settings = _setUp(project.path, {
+      ..._preferredSettingsFor(project.path),
+      KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+    });
+    if (resume != null && resume.id.trim().isNotEmpty) {
+      markOrchestratorWorkerSession(resume.id);
+    }
+    final session = ChatSession(
+      kernel: resolvedKernel,
+      kernels: kernels,
+      kernelContext: KernelContext(
+        cwd: workerCwd,
+        resume: resume,
+        settings: settings,
+        workspace: () => _kernelWorkspace(workerCwd),
+      ),
+      historyCount: 0,
+    );
+    String? recordedId;
+    void trackSessionId() {
+      if (_disposed) return;
+      final sid = session.sessionId;
+      if (sid == null || sid.isEmpty || sid == recordedId) return;
+      recordedId = sid;
+      markOrchestratorWorkerSession(sid);
+    }
+
+    session.addListener(trackSessionId);
+    trackSessionId();
+    return session;
   }
 
   /// A new agent in [project] for something other than the window to send

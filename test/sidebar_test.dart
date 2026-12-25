@@ -604,7 +604,7 @@ void main() {
     expect(dot(), findsNothing);
 
     // Grouped by status, it is at the top.
-    await tester.tap(inSidebar(find.text('By project')));
+    await tester.tap(inSidebar(find.bySemanticsLabel('By project')));
     await tester.pump();
     await tester.tap(find.text('Status'));
     await tester.pump(const Duration(milliseconds: 200));
@@ -643,7 +643,7 @@ void main() {
     threadNamed(workspace, 'Rate limit per API key').updatedAt = now;
     threadNamed(workspace, 'Migrate auth middleware to JWT').updatedAt =
         DateTime(now.year, now.month, now.day - 1, 12);
-    await tester.tap(inSidebar(find.text('By project')));
+    await tester.tap(inSidebar(find.bySemanticsLabel('By project')));
     await tester.pump();
     await tester.tap(find.text('Date'));
     await tester.pump(const Duration(milliseconds: 200));
@@ -2139,7 +2139,7 @@ void main() {
       for (final project in workspace.sidebarProjectsHere) project.name,
     ];
     Future<void> pick(String item) async {
-      await tester.tap(inSidebar(find.text('By project')));
+      await tester.tap(inSidebar(find.bySemanticsLabel('By project')));
       await tester.pump();
       await tester.tap(find.text(item));
       await tester.pump(const Duration(milliseconds: 200));
@@ -2171,7 +2171,7 @@ void main() {
 
     // Grouped by date, there is no project order to pick.
     await pick('Date');
-    await tester.tap(inSidebar(find.text('By date')));
+    await tester.tap(inSidebar(find.bySemanticsLabel('By date')));
     await tester.pump();
     expect(find.text('Manual'), findsNothing);
   });
