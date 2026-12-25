@@ -203,8 +203,9 @@ void main() {
     test('themes', () {
       // VS Code's but Light (Visual Studio), Light+, Dark (Visual Studio),
       // Dark 2026, Light 2026, Monokai, Abyss and Quiet Light, which the
-      // assets leave out, and BaoCode's own Bao Dark, Bao Light and Obsidian Indigo.
-      expect(manifest.themes, hasLength(14));
+      // assets leave out, and BaoCode's own Bao Dark, Bao Light, Obsidian Indigo,
+      // Obsidian Shaula and Obsidian Abyss.
+      expect(manifest.themes, hasLength(16));
       final baoDark = manifest.themeById('Bao Dark')!;
       expect(baoDark.uiTheme, 'vs-dark');
       expect(
@@ -222,6 +223,18 @@ void main() {
       expect(
         obsidianIndigo.assetPath,
         'themes/theme-bao/themes/obsidian-indigo-color-theme.json',
+      );
+      final obsidianShaula = manifest.themeById('Obsidian Shaula')!;
+      expect(obsidianShaula.uiTheme, 'vs-dark');
+      expect(
+        obsidianShaula.assetPath,
+        'themes/theme-bao/themes/obsidian-shaula-color-theme.json',
+      );
+      final obsidianAbyss = manifest.themeById('Obsidian Abyss')!;
+      expect(obsidianAbyss.uiTheme, 'vs-dark');
+      expect(
+        obsidianAbyss.assetPath,
+        'themes/theme-bao/themes/obsidian-abyss-color-theme.json',
       );
       expect(manifest.themeById('Visual Studio Light'), isNull);
       expect(manifest.themeById('Light+'), isNull);

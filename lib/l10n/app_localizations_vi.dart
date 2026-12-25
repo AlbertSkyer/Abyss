@@ -4278,6 +4278,12 @@ class AppLocalizationsVi extends AppLocalizations {
   String get themeObsidianIndigo => 'Obsidian Indigo (Alpha)';
 
   @override
+  String get themeObsidianShaula => 'Obsidian Shaula';
+
+  @override
+  String get themeObsidianAbyss => 'Obsidian Abyss';
+
+  @override
   String get dateNow => 'Hiện nay';
 
   @override

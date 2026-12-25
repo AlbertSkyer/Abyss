@@ -1,3 +1,4 @@
+import 'dart:io' show File;
 import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -10,6 +11,10 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../base/step_clock.dart';
+import 'abyss_overlay_widgets.dart';
+import 'abyss_theme_controller.dart';
+import 'shaula_overlay_widgets.dart';
+import 'shaula_theme_controller.dart';
 import 'theme_surface_style.dart';
 import 'workbench_theme.dart' show themeColors;
 
@@ -247,9 +252,10 @@ class _ShadowPainter extends CustomPainter {
 enum _GlowKind { backdrop, cardFrosted, cardMatte, dialogAura }
 
 class _GlowPainter extends CustomPainter {
-  const _GlowPainter(this.style, this.kind);
+  const _GlowPainter(this.style, this.kind, {this.glassClarity});
   final ThemeSurfaceStyle style;
   final _GlowKind kind;
+  final double? glassClarity;
 
   static const _bg = [
     (0.50, -48.0, 0.56, 460.0, 0.44, 320.0, 0.74),
@@ -286,9 +292,37 @@ class _GlowPainter extends CustomPainter {
     final rect = Offset.zero & sz, w = sz.width, h = sz.height;
     if (kind == _GlowKind.cardFrosted || kind == _GlowKind.cardMatte) {
       final f = kind == _GlowKind.cardFrosted;
-      final cols = f ? style.cardFrostedColors : style.cardSurfaceColors;
-      final stops = f ? const [0.0, 0.40, 1.0] : const [0.0, 0.35, 1.0];
-      c.drawRect(rect, Paint()..shader = _vSh(h, cols, stops));
+      final hCols = f ? style.cardFrostedHorizontalColors : null;
+      if (hCols != null && hCols.length >= 2) {
+        final cols = glassClarity == null
+            ? hCols
+            : [
+                hCols[0],
+                _a(
+                  hCols[1],
+                  (0.84 - glassClarity! * 0.24).clamp(0.42, 0.88),
+                ),
+                for (var i = 2; i < hCols.length; i++)
+                  _a(
+                    hCols[i],
+                    (0.84 - glassClarity! * 0.68).clamp(0.14, 0.86),
+                  ),
+              ];
+        c.drawRect(
+          rect,
+          Paint()
+            ..shader = ui.Gradient.linear(
+              Offset.zero,
+              Offset(w, 0),
+              cols,
+              style.cardFrostedHorizontalStops,
+            ),
+        );
+      } else {
+        final cols = f ? style.cardFrostedColors : style.cardSurfaceColors;
+        final stops = f ? const [0.0, 0.40, 1.0] : const [0.0, 0.35, 1.0];
+        c.drawRect(rect, Paint()..shader = _vSh(h, cols, stops));
+      }
     }
     c
       ..save()
@@ -328,17 +362,323 @@ class _GlowPainter extends CustomPainter {
         style.cardTopAuraColor,
         d ? 0.72 : 0.74,
       );
+      final fil = style.celestialFiligreeColor;
+      if (!d && fil != null && w >= 240 && h >= 160) {
+        _paintCelestialFiligree(
+          c,
+          w,
+          h,
+          fil,
+          style.celestialFiligreeAccentColor ?? fil,
+        );
+      }
     }
     c.restore();
   }
 
+  void _paintCelestialFiligree(
+    Canvas c,
+    double w,
+    double h,
+    Color strokeColor,
+    Color starColor,
+  ) {
+    const pad = 7.0;
+    const arm = 12.0;
+    const r = 3.0;
+    final p = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = 0.85
+      ..color = strokeColor;
+    void corner(double x, double y, double dx, double dy, bool star) {
+      final path = Path()
+        ..moveTo(x, y + dy * arm)
+        ..lineTo(x, y + dy * r)
+        ..quadraticBezierTo(x, y, x + dx * r, y)
+        ..lineTo(x + dx * arm, y);
+      c.drawPath(path, p);
+      if (star) {
+        final sx = x + dx * 4.5;
+        final sy = y + dy * 1.5;
+        final d = Path()
+          ..moveTo(sx, sy - 1.6)
+          ..lineTo(sx + 1.6, sy)
+          ..lineTo(sx, sy + 1.6)
+          ..lineTo(sx - 1.6, sy)
+          ..close();
+        c.drawPath(d, Paint()..color = starColor);
+      }
+    }
+
+    corner(pad, pad, 1, 1, true);
+    corner(w - pad, pad, -1, 1, true);
+    corner(pad, h - pad, 1, -1, false);
+    corner(w - pad, h - pad, -1, -1, false);
+  }
+
   @override
-  bool shouldRepaint(_GlowPainter o) => o.style != style || o.kind != kind;
+  bool shouldRepaint(_GlowPainter o) =>
+      o.style != style || o.kind != kind || o.glassClarity != glassClarity;
 }
 
 class OpticalAmbientBackdrop extends StatelessWidget {
-  const OpticalAmbientBackdrop({super.key, required this.child});
+  const OpticalAmbientBackdrop({
+    super.key,
+    required this.child,
+    this.showArtwork = true,
+  });
   final Widget child;
+  final bool showArtwork;
+
+  static const _artworkColorMatrix = <double>[
+    0.86, 0, 0, 0, 0,
+    0, 0.86, 0, 0, 0,
+    0, 0, 0.86, 0, 0,
+    0, 0, 0, 1, 0,
+  ];
+
+  static const _fullSceneColorMatrix = <double>[
+    0.66, 0, 0, 0, 0,
+    0, 0.64, 0, 0, 0,
+    0, 0, 0.68, 0, 0,
+    0, 0, 0, 1, 0,
+  ];
+
+  Widget _buildShaulaBackdrop(
+    ThemeSurfaceStyle s,
+    ShaulaThemeController ctrl,
+  ) {
+    final opacity = ctrl.artworkOpacity;
+    if (opacity <= 0.01) return const SizedBox.shrink();
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: RepaintBoundary(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 560 || constraints.maxHeight < 320) {
+                return const SizedBox.shrink();
+              }
+              final mode = ctrl.artworkMode;
+              if (mode == ShaulaArtworkMode.standing) {
+                final h = constraints.maxHeight;
+                return Stack(
+                  fit: StackFit.expand,
+                  children: [
+                    Positioned(
+                      right: constraints.maxWidth * 0.02,
+                      top: 56,
+                      height: h * 0.98,
+                      child: Opacity(
+                        opacity: opacity,
+                        child: ShaderMask(
+                          blendMode: BlendMode.dstIn,
+                          shaderCallback: (bounds) => const LinearGradient(
+                            begin: Alignment.topCenter,
+                            end: Alignment.bottomCenter,
+                            stops: [0.0, 0.68, 0.88, 1.0],
+                            colors: [
+                              Color(0xFFFFFFFF),
+                              Color(0xFFFFFFFF),
+                              Color(0x73FFFFFF),
+                              Color(0x00FFFFFF),
+                            ],
+                          ).createShader(bounds),
+                          child: ColorFiltered(
+                            colorFilter: const ColorFilter.matrix(
+                              _artworkColorMatrix,
+                            ),
+                            child: Image.asset(
+                              ShaulaThemeController.standingAsset,
+                              fit: BoxFit.contain,
+                              alignment: Alignment.topRight,
+                              filterQuality: FilterQuality.medium,
+                              errorBuilder: (_, _, _) =>
+                                  const SizedBox.shrink(),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ],
+                );
+              }
+              // Full-bleed KV4 official visual or user-selected local image
+              // with directional reading scrim so text on left stays crisp.
+              final customPath = ctrl.customArtworkPath;
+              final Widget art =
+                  mode == ShaulaArtworkMode.custom &&
+                      customPath != null &&
+                      customPath.isNotEmpty
+                  ? Image.file(
+                      File(customPath),
+                      fit: BoxFit.cover,
+                      alignment: const Alignment(0.35, -0.35),
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => Image.asset(
+                        ShaulaThemeController.kv4Asset,
+                        fit: BoxFit.cover,
+                        alignment: const Alignment(0.25, -0.45),
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    )
+                  : Image.asset(
+                      ShaulaThemeController.kv4Asset,
+                      fit: BoxFit.cover,
+                      alignment: const Alignment(0.25, -0.45),
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    );
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  Opacity(
+                    opacity: opacity,
+                    child: ColorFiltered(
+                      colorFilter: const ColorFilter.matrix(
+                        _fullSceneColorMatrix,
+                      ),
+                      child: art,
+                    ),
+                  ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        stops: [0.0, 0.45, 0.82, 1.0],
+                        colors: [
+                          Color(0xE6070505),
+                          Color(0x9E070505),
+                          Color(0x38070505),
+                          Color(0x66070505),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [0.0, 0.18, 0.78, 1.0],
+                        colors: [
+                          Color(0xD9070505),
+                          Color(0x00070505),
+                          Color(0x00070505),
+                          Color(0xCC070505),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  static const _abyssSceneColorMatrix = <double>[
+    0.84, 0, 0, 0, 0,
+    0, 0.84, 0, 0, 0,
+    0, 0, 0.86, 0, 0,
+    0, 0, 0, 1, 0,
+  ];
+
+  Widget _buildAbyssBackdrop(AbyssThemeController ctrl) {
+    final opacity = ctrl.artworkOpacity;
+    if (opacity <= 0.01) return const SizedBox.shrink();
+    return Positioned.fill(
+      child: IgnorePointer(
+        child: RepaintBoundary(
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              if (constraints.maxWidth < 480 || constraints.maxHeight < 280) {
+                return const SizedBox.shrink();
+              }
+              final customPath = ctrl.customArtworkPath;
+              final alignment = switch (ctrl.artworkMode) {
+                AbyssArtworkMode.goblet => const Alignment(0.10, -0.04),
+                AbyssArtworkMode.chasm => const Alignment(0.04, -0.10),
+                AbyssArtworkMode.orth => const Alignment(0.12, -0.16),
+                AbyssArtworkMode.lyza => const Alignment(0.04, -0.10),
+                AbyssArtworkMode.custom => Alignment.center,
+              };
+              final Widget art =
+                  ctrl.artworkMode == AbyssArtworkMode.custom &&
+                      customPath != null &&
+                      customPath.isNotEmpty
+                  ? Image.file(
+                      File(customPath),
+                      fit: BoxFit.cover,
+                      alignment: alignment,
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => Image.asset(
+                        AbyssThemeController.gobletAsset,
+                        fit: BoxFit.cover,
+                        alignment: const Alignment(0.10, -0.04),
+                        errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                      ),
+                    )
+                  : Image.asset(
+                      ctrl.activeBuiltInAsset,
+                      fit: BoxFit.cover,
+                      alignment: alignment,
+                      filterQuality: FilterQuality.medium,
+                      errorBuilder: (_, _, _) => const SizedBox.shrink(),
+                    );
+              return Stack(
+                fit: StackFit.expand,
+                children: [
+                  Opacity(
+                    opacity: opacity,
+                    child: ColorFiltered(
+                      colorFilter: const ColorFilter.matrix(
+                        _abyssSceneColorMatrix,
+                      ),
+                      child: art,
+                    ),
+                  ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.centerLeft,
+                        end: Alignment.centerRight,
+                        stops: [0.0, 0.38, 0.76, 1.0],
+                        colors: [
+                          Color(0xCC06090D),
+                          Color(0x6E06090D),
+                          Color(0x1406090D),
+                          Color(0x2806090D),
+                        ],
+                      ),
+                    ),
+                  ),
+                  const DecoratedBox(
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        stops: [0.0, 0.16, 0.78, 1.0],
+                        colors: [
+                          Color(0xD406090D),
+                          Color(0x0006090D),
+                          Color(0x0006090D),
+                          Color(0xC206090D),
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final s = ThemeSurfaceStyle.current;
@@ -346,12 +686,48 @@ class OpticalAmbientBackdrop extends StatelessWidget {
     final bg = RepaintBoundary(
       child: CustomPaint(painter: _GlowPainter(s, _GlowKind.backdrop)),
     );
-    return Stack(
-      fit: StackFit.passthrough,
-      children: [
-        Positioned.fill(child: IgnorePointer(child: bg)),
-        child,
-      ],
+    final isShaula = s == ThemeSurfaceStyle.obsidianShaula;
+    final isAbyss = s == ThemeSurfaceStyle.obsidianAbyss;
+    if ((!isShaula && !isAbyss) || !showArtwork) {
+      return Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(child: IgnorePointer(child: bg)),
+          child,
+        ],
+      );
+    }
+    if (isAbyss) {
+      final ctrl = AbyssThemeController.instance;
+      return ListenableBuilder(
+        listenable: ctrl,
+        builder: (context, _) => Stack(
+          fit: StackFit.passthrough,
+          children: [
+            Positioned.fill(child: IgnorePointer(child: bg)),
+            _buildAbyssBackdrop(ctrl),
+            const Positioned.fill(
+              child: IgnorePointer(child: AbyssForcefieldParticles()),
+            ),
+            child,
+          ],
+        ),
+      );
+    }
+    final ctrl = ShaulaThemeController.instance;
+    return ListenableBuilder(
+      listenable: ctrl,
+      builder: (context, _) => Stack(
+        fit: StackFit.passthrough,
+        children: [
+          Positioned.fill(child: IgnorePointer(child: bg)),
+          _buildShaulaBackdrop(s, ctrl),
+          const Positioned.fill(
+            child: IgnorePointer(child: ShaulaStarlightParticles()),
+          ),
+          child,
+        ],
+      ),
     );
   }
 }
@@ -367,13 +743,43 @@ class OpticalCardSurface extends StatelessWidget {
   final bool frosted;
   final Widget child;
   @override
-  Widget build(BuildContext context) => CustomPaint(
-    painter: _GlowPainter(
-      style,
-      frosted ? _GlowKind.cardFrosted : _GlowKind.cardMatte,
-    ),
-    child: child,
-  );
+  Widget build(BuildContext context) {
+    if (frosted && style == ThemeSurfaceStyle.obsidianShaula) {
+      final ctrl = ShaulaThemeController.instance;
+      return ListenableBuilder(
+        listenable: ctrl,
+        builder: (context, _) => CustomPaint(
+          painter: _GlowPainter(
+            style,
+            _GlowKind.cardFrosted,
+            glassClarity: ctrl.glassClarity,
+          ),
+          child: child,
+        ),
+      );
+    }
+    if (frosted && style == ThemeSurfaceStyle.obsidianAbyss) {
+      final ctrl = AbyssThemeController.instance;
+      return ListenableBuilder(
+        listenable: ctrl,
+        builder: (context, _) => CustomPaint(
+          painter: _GlowPainter(
+            style,
+            _GlowKind.cardFrosted,
+            glassClarity: ctrl.glassClarity,
+          ),
+          child: child,
+        ),
+      );
+    }
+    return CustomPaint(
+      painter: _GlowPainter(
+        style,
+        frosted ? _GlowKind.cardFrosted : _GlowKind.cardMatte,
+      ),
+      child: child,
+    );
+  }
 }
 
 class OpticalFrostedSurface extends StatelessWidget {
@@ -2185,9 +2591,23 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
   final _loop = StepLoop(OpticalRunningBorder.period);
   bool _still = false;
 
+  bool get _effectiveRunning {
+    final s = ThemeSurfaceStyle.current;
+    if (s == null || !widget.running) return false;
+    if (s == ThemeSurfaceStyle.obsidianShaula &&
+        !ShaulaThemeController.instance.runningBeamEnabled) {
+      return false;
+    }
+    if (s == ThemeSurfaceStyle.obsidianAbyss &&
+        !AbyssThemeController.instance.runningBeamEnabled) {
+      return false;
+    }
+    return true;
+  }
+
   void _sync() {
     _still = MediaQuery.disableAnimationsOf(context);
-    if (widget.running && ThemeSurfaceStyle.current != null) {
+    if (_effectiveRunning) {
       _loop.isGoing ? _loop.keepTo(context) : _loop.start(context);
     } else if (_loop.isGoing) {
       _loop.stop();
@@ -2215,8 +2635,37 @@ class _OpticalRunningBorderState extends State<OpticalRunningBorder> {
   @override
   Widget build(BuildContext context) {
     final s = ThemeSurfaceStyle.current;
+    if (s == null) {
+      _sync();
+      return widget.child;
+    }
+    if (s == ThemeSurfaceStyle.obsidianShaula ||
+        s == ThemeSurfaceStyle.obsidianAbyss) {
+      final Listenable ctrl = s == ThemeSurfaceStyle.obsidianAbyss
+          ? AbyssThemeController.instance
+          : ShaulaThemeController.instance;
+      return ListenableBuilder(
+        listenable: ctrl,
+        builder: (context, _) {
+          _sync();
+          final p = _RunningBorderPainter(
+            s,
+            _loop,
+            _effectiveRunning,
+            widget.focused,
+            _still,
+            widget.borderRadius,
+          );
+          return RepaintBoundary(
+            child: CustomPaint(
+              foregroundPainter: p,
+              child: RepaintBoundary(child: widget.child),
+            ),
+          );
+        },
+      );
+    }
     _sync();
-    if (s == null) return widget.child;
     final p = _RunningBorderPainter(
       s,
       _loop,

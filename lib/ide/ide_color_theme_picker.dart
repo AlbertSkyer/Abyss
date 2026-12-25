@@ -84,6 +84,8 @@ const ideSelectColorThemeKeybinding = IdeKeybinding(
 const _defaultDark = 'Bao Dark';
 const _defaultLight = 'Bao Light';
 const _obsidianIndigo = 'Obsidian Indigo';
+const _obsidianShaula = 'Obsidian Shaula';
+const _obsidianAbyss = 'Obsidian Abyss';
 
 /// Localized display name for a bundled theme when one exists.
 String localizedColorThemeLabel(
@@ -91,6 +93,8 @@ String localizedColorThemeLabel(
   AppLocalizations l10n,
 ) => switch (theme.id) {
   _obsidianIndigo => l10n.themeObsidianIndigo,
+  _obsidianShaula => l10n.themeObsidianShaula,
+  _obsidianAbyss => l10n.themeObsidianAbyss,
   _ => theme.label,
 };
 

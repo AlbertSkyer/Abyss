@@ -143,6 +143,9 @@ class Island extends StatelessWidget {
     final radius = radiusOf(topLeft: topLeft);
     final style = ThemeSurfaceStyle.current;
     if (style != null) {
+      if (_InsideOpticalIsland.of(context) && cardLink == null) {
+        return child;
+      }
       final hasSync = OpticalSyncScope.maybeOf(context) != null;
       final surface = OpticalHoverRim(
         scale: SpecularScale.surface,
@@ -154,7 +157,11 @@ class Island extends StatelessWidget {
         topBorderGap: cardLink?.tabFoot,
         child: ClipRRect(
           borderRadius: radius,
-          child: OpticalCardSurface(style: style, frosted: true, child: child),
+          child: OpticalCardSurface(
+            style: style,
+            frosted: true,
+            child: _InsideOpticalIsland(child: child),
+          ),
         ),
       );
       if (cardLink case final link?) {
@@ -175,6 +182,17 @@ class Island extends StatelessWidget {
       ),
     );
   }
+}
+
+class _InsideOpticalIsland extends InheritedWidget {
+  const _InsideOpticalIsland({required super.child});
+
+  static bool of(BuildContext context) =>
+      context.dependOnInheritedWidgetOfExactType<_InsideOpticalIsland>() !=
+      null;
+
+  @override
+  bool updateShouldNotify(_InsideOpticalIsland oldWidget) => false;
 }
 
 /// [tabs] on the window's color over [body]'s card, as a browser's: the

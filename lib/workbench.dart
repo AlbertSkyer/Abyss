@@ -140,7 +140,9 @@ import 'sidebar/sidebar.dart';
 import 'theme/code_font.dart';
 import 'theme/codicons.dart';
 import 'icons/project_icon_view.dart';
+import 'theme/abyss_overlay_widgets.dart';
 import 'theme/app_theme.dart';
+import 'theme/shaula_overlay_widgets.dart';
 import 'theme/theme_optical_widgets.dart';
 import 'theme/workbench_theme.dart' show WorkbenchThemeService, themeColors;
 import 'tips/feature_tip.dart';
@@ -3550,6 +3552,20 @@ class _WorkbenchState extends State<Workbench>
                   left: AppMetrics.trafficLightsWidth + 12,
                   right: 12,
                   child: _RemoteScreenTopBanner(screenHost: screenHost),
+                ),
+              // Watchtower Sentinel companion widget (only under Obsidian Shaula).
+              if (!_showsIde)
+                Positioned(
+                  right: 18,
+                  bottom: 14,
+                  child: ShaulaCompanionOverlay(workspace: _workspace),
+                ),
+              // Abyss Depth Meter telemetry widget (only under Obsidian Abyss).
+              if (!_showsIde)
+                Positioned(
+                  right: 18,
+                  bottom: 14,
+                  child: AbyssDepthOverlay(workspace: _workspace),
                 ),
               // As the IDE's toasts: above its status bar.
               Positioned(

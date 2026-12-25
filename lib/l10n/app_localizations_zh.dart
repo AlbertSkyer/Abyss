@@ -4092,6 +4092,12 @@ class AppLocalizationsZh extends AppLocalizations {
   String get themeObsidianIndigo => '曜石靛光 (Alpha)';
 
   @override
+  String get themeObsidianShaula => '曜石蝎光 · 夏乌拉';
+
+  @override
+  String get themeObsidianAbyss => '阿比斯深界 · 来自深渊';
+
+  @override
   String get dateNow => '现在';
 
   @override

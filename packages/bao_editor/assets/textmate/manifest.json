@@ -2421,6 +2421,20 @@
       "label": "Obsidian Indigo",
       "uiTheme": "vs-dark",
       "path": "themes/theme-bao/themes/obsidian-indigo-color-theme.json"
+    },
+    {
+      "extension": "theme-bao",
+      "id": "Obsidian Shaula",
+      "label": "Obsidian Shaula",
+      "uiTheme": "vs-dark",
+      "path": "themes/theme-bao/themes/obsidian-shaula-color-theme.json"
+    },
+    {
+      "extension": "theme-bao",
+      "id": "Obsidian Abyss",
+      "label": "Obsidian Abyss",
+      "uiTheme": "vs-dark",
+      "path": "themes/theme-bao/themes/obsidian-abyss-color-theme.json"
     }
   ]
 }

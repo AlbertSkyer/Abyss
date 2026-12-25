@@ -417,6 +417,7 @@ class SettingsDialogState extends State<SettingsDialog> {
                       ? AppColors.background
                       : AppColors.code,
                   child: OpticalAmbientBackdrop(
+                    showArtwork: false,
                     child: narrow ? _buildNarrow() : _buildWide(),
                   ),
                 ),

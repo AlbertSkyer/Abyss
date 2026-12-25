@@ -1179,6 +1179,8 @@
   "themeFollowSystem": "跟随系统",
   "themeSelectPlaceholder": "选择颜色主题",
   "themeObsidianIndigo": "曜石靛光 (Alpha)",
+  "themeObsidianShaula": "曜石蝎光 · 夏乌拉",
+  "themeObsidianAbyss": "阿比斯深界 · 来自深渊",
   "dateNow": "现在",
   "dateAgo": "{time}前",
   "dateIn": "{time}后",

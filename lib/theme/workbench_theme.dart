@@ -64,6 +64,8 @@ abstract final class ThemeSettingDefaults {
   static const colorThemeDark = 'Bao Dark';
   static const colorThemeLight = 'Bao Light';
   static const colorThemeObsidianIndigo = 'Obsidian Indigo';
+  static const colorThemeObsidianShaula = 'Obsidian Shaula';
+  static const colorThemeObsidianAbyss = 'Obsidian Abyss';
   static const colorThemeHcDark = 'Default High Contrast';
   static const colorThemeHcLight = 'Default High Contrast Light';
 }

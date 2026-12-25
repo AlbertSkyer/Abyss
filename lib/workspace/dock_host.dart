@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
 import '../browser/embedded_browser.dart';
 import '../ide/ide_hover.dart';
 import '../theme/app_theme.dart';
+import '../theme/theme_surface_style.dart';
 import '../theme/workbench_theme.dart';
 import 'dock_layout.dart';
 import 'islands.dart';
@@ -185,7 +186,9 @@ class _DockHostSurfaceState extends State<_DockHostSurface> {
               );
         return ColoredBox(
           key: _boundsKey,
-          color: AppColors.background,
+          color: ThemeSurfaceStyle.current != null
+              ? Colors.transparent
+              : AppColors.background,
           child: Padding(
             padding: const EdgeInsets.all(Islands.gap),
             child: group == null && !DockHost._isEmpty(controller.root)
@@ -332,6 +335,8 @@ class _EmptyDockState extends State<_EmptyDock> {
       key: const ValueKey('dock-empty-drop-target'),
       color: _hovered
           ? themeColors['tab.activeForeground'].withValues(alpha: 0.12)
+          : ThemeSurfaceStyle.current != null
+          ? Colors.transparent
           : AppColors.code,
       child: Stack(
         fit: StackFit.expand,

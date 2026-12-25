@@ -2974,6 +2974,14 @@
   "@themeObsidianIndigo": {
     "description": "Display name of the built-in Obsidian Indigo dark theme."
   },
+  "themeObsidianShaula": "Obsidian Shaula",
+  "@themeObsidianShaula": {
+    "description": "Display name of the built-in Obsidian Shaula dark theme."
+  },
+  "themeObsidianAbyss": "Obsidian Abyss",
+  "@themeObsidianAbyss": {
+    "description": "Display name of the built-in Made in Abyss dark theme."
+  },
   "dateNow": "now",
   "@dateNow": {
     "description": "A time within half a minute of now."

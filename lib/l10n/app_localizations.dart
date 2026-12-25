@@ -7174,6 +7174,18 @@ abstract class AppLocalizations {
   /// **'Obsidian Indigo (Alpha)'**
   String get themeObsidianIndigo;
 
+  /// Display name of the built-in Obsidian Shaula dark theme.
+  ///
+  /// In en, this message translates to:
+  /// **'Obsidian Shaula'**
+  String get themeObsidianShaula;
+
+  /// Display name of the built-in Made in Abyss dark theme.
+  ///
+  /// In en, this message translates to:
+  /// **'Obsidian Abyss'**
+  String get themeObsidianAbyss;
+
   /// A time within half a minute of now.
   ///
   /// In en, this message translates to:

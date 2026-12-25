@@ -24,6 +24,8 @@ import '../../settings/abyss_workbench_settings.dart';
 import '../../sidebar/sidebar.dart';
 import '../../theme/codicons.dart';
 import '../../theme/app_theme.dart';
+import '../../theme/abyss_overlay_widgets.dart';
+import '../../theme/shaula_overlay_widgets.dart';
 import '../../theme/theme_surface_style.dart';
 import '../back_to_chat_button.dart';
 import '../chat_terminal.dart';
@@ -240,6 +242,8 @@ class _WindowHeaderState extends State<WindowHeader> {
   final _pin = GlobalKey(debugLabel: 'header pin');
   final _terminal = GlobalKey(debugLabel: 'header terminal');
   final _sidePanel = GlobalKey(debugLabel: 'header side panel');
+  final _shaulaDock = GlobalKey(debugLabel: 'header shaula dock');
+  final _abyssDock = GlobalKey(debugLabel: 'header abyss dock');
   final _open = GlobalKey(debugLabel: 'header open in editor');
   final _back = GlobalKey(debugLabel: 'header back to chat');
   final _center = GlobalKey(debugLabel: 'header command center');
@@ -502,6 +506,22 @@ class _WindowHeaderState extends State<WindowHeader> {
           ),
         ),
       ),
+    if (!ide && ThemeSurfaceStyle.current == ThemeSurfaceStyle.obsidianShaula)
+      KeyedSubtree(
+        key: _shaulaDock,
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4),
+          child: ShaulaSkinDockButton(),
+        ),
+      ),
+    if (!ide && ThemeSurfaceStyle.current == ThemeSurfaceStyle.obsidianAbyss)
+      KeyedSubtree(
+        key: _abyssDock,
+        child: const Padding(
+          padding: EdgeInsets.symmetric(horizontal: 4),
+          child: AbyssCompassDockButton(),
+        ),
+      ),
     const SizedBox(width: 2),
     KeyedSubtree(
       key: _pin,
@@ -557,6 +577,8 @@ class _WindowHeaderState extends State<WindowHeader> {
         _chat,
         _terminal,
         _sidePanel,
+        _shaulaDock,
+        _abyssDock,
         _pin,
         _open,
         _back,
