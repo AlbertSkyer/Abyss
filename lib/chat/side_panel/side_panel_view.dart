@@ -451,9 +451,22 @@ class _AgentSidePanelAreaState extends State<AgentSidePanelArea> {
       // on the panel), for its keys.
       Listener(
         onPointerDown: (_) {
-          if (!_focusNode.hasFocus) {
-            _focusNode.requestFocus();
-          }
+          final focusNode = _focusNode;
+          if (focusNode.hasFocus) return;
+          // Wait for a descendant's own onPointerDown requestFocus (queued
+          // in the same microtask turn by FocusManager) before falling back
+          // to the panel node, otherwise this overwrites it.
+          scheduleMicrotask(() {
+            if (mounted &&
+                _shownHere &&
+                !widget.hidden &&
+                identical(focusNode, _focusNode) &&
+                focusNode.context != null &&
+                focusNode.canRequestFocus &&
+                !focusNode.hasFocus) {
+              focusNode.requestFocus();
+            }
+          });
         },
         child: Focus(
           focusNode: _focusNode,
@@ -844,7 +857,7 @@ class AgentSidePanelView extends StatelessWidget {
                     IdePaneAction(
                       icon: Codicons.refresh,
                       tooltip: l10n.cmdRefreshExplorer,
-                      onPressed: () => unawaited(explorer.refresh()),
+                      onPressed: explorer.refresh,
                     ),
                     IdePaneAction(
                       icon: Codicons.collapseAll,

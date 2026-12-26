@@ -6,7 +6,6 @@ import 'package:baocode/icons/project_icon.dart';
 import 'package:baocode/ide/ide_hover.dart';
 import 'package:baocode/ide/ide_button.dart';
 import 'package:baocode/ide/ide_back_button.dart';
-import 'package:baocode/ide/ide_spinning.dart';
 import 'package:baocode/models/featured_upstreams.dart';
 import 'package:baocode/theme/codicons.dart';
 import 'package:baocode/kernel/claude_code/claude_core_setting.dart';
@@ -478,7 +477,7 @@ void main() {
       find.descendant(of: haiku.first, matching: find.text('Unset')),
     );
     await tester.pumpAndSettle();
-    await tester.tap(find.text('gpt-5-mini').last);
+    await tester.tap(find.text('GPT-5 mini').last);
     await tester.pumpAndSettle();
     expect(providers.provider(id)!.roles.haiku, 'gpt-5-mini');
     expect(
@@ -781,11 +780,11 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('DeepSeek').last);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('deepseek-chat').last);
+    await tester.tap(find.text('DeepSeek Chat').last);
     await tester.pumpAndSettle();
     expect(providers.provider('an')!.roles.subagent, '@ds/deepseek-chat');
     expect(providers.provider('an')!.throughProxy, isTrue);
-    expect(find.text('DeepSeek · deepseek-chat'), findsOneWidget);
+    expect(find.text('DeepSeek · DeepSeek Chat'), findsOneWidget);
     expect(find.textContaining('no longer one of'), findsNothing);
 
     // The model gone from its upstream: warned, kept as it was picked.
@@ -836,17 +835,17 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    await pick('Opus Tier', 'DeepSeek', 'deepseek-reasoner');
-    await pick('Sonnet Tier', 'DeepSeek', 'deepseek-chat');
-    await pick('Haiku Tier', 'DeepSeek', 'deepseek-chat');
+    await pick('Opus Tier', 'DeepSeek', 'DeepSeek Reasoner');
+    await pick('Sonnet Tier', 'DeepSeek', 'DeepSeek Chat');
+    await pick('Haiku Tier', 'DeepSeek', 'DeepSeek Chat');
     var roles = providers.provider('an')!.roles;
     expect(
       (roles.opus, roles.sonnet, roles.haiku),
       ('@ds/deepseek-reasoner', '@ds/deepseek-chat', '@ds/deepseek-chat'),
     );
     expect(providers.provider('an')!.throughProxy, isTrue);
-    expect(find.text('DeepSeek · deepseek-reasoner'), findsOneWidget);
-    expect(find.text('DeepSeek · deepseek-chat'), findsNWidgets(2));
+    expect(find.text('DeepSeek · DeepSeek Reasoner'), findsOneWidget);
+    expect(find.text('DeepSeek · DeepSeek Chat'), findsNWidgets(2));
     // The Haiku warning is for one unset.
     expect(
       find.textContaining('Unset, background work runs on the model picked'),
@@ -860,7 +859,7 @@ void main() {
       find.descendant(of: row('Main Model'), matching: find.text('Unset')),
     );
     await tester.pumpAndSettle();
-    expect(find.text('claude-opus-4-5'), findsWidgets);
+    expect(find.text('Opus 4.5'), findsWidgets);
     expect(find.text('DeepSeek'), findsNothing);
     await tester.tapAt(Offset.zero);
     await tester.pumpAndSettle();
@@ -1240,6 +1239,12 @@ void main() {
     await pump(tester);
     tester.view.physicalSize = const Size(420, 1200);
     await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(
+      find.text('magpie'),
+      200,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.pumpAndSettle();
     await tester.tap(find.text('magpie'));
     await tester.pumpAndSettle();
     expect(find.text('Duplicate Upstream'), findsNothing);
@@ -1456,7 +1461,7 @@ void main() {
       await tester.pump();
       final busy = tester.widget<IdeActionButton>(refresh('a@example.com'));
       expect(busy.onPressed, isNull);
-      expect(busy.iconWidget, isA<IdeSpinning>());
+      expect(busy.spinning, isTrue);
       expect(
         tester.widget<IdeActionButton>(refresh('b@example.com')).onPressed,
         isNotNull,
@@ -1480,8 +1485,8 @@ void main() {
         isNotNull,
       );
       expect(
-        tester.widget<IdeActionButton>(refresh('a@example.com')).iconWidget,
-        isNull,
+        tester.widget<IdeActionButton>(refresh('a@example.com')).spinning,
+        isFalse,
       );
       expect(tester.widget<IdeButton>(refreshAll()).onPressed, isNotNull);
     });

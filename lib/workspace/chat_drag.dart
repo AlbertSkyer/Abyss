@@ -12,6 +12,7 @@ import 'workspace.dart';
 /// the half of [target]'s pane on [side], or [target]'s place (null
 /// [side]). From the sidebar, [thread] shown already only focuses its own
 /// pane. From a title bar ([rearrange]), the center swaps their places.
+/// From a pane's tabs ([detach]), it pulls that tab out of its pane.
 @immutable
 class ChatDrop {
   const ChatDrop({
@@ -22,10 +23,11 @@ class ChatDrop {
     this.growth = Size.zero,
     this.fits = true,
     this.rearrange = false,
+    this.detach = false,
     this.covers = false,
     this.dockTarget,
     this.dockRoot = false,
-  });
+  }) : assert(!(rearrange && detach));
 
   final AgentThread thread;
   final AgentThread target;
@@ -48,6 +50,11 @@ class ChatDrop {
   /// the sidebar: the center swaps their places, the edges move it beside.
   final bool rearrange;
 
+  /// A single tab pulled out of a pane's tab strip: the edges split it into
+  /// a pane of its own (leaving the other tabs behind), the center of
+  /// another pane moves it into that pane's tabs.
+  final bool detach;
+
   /// Released, [thread] goes over [target], in its place, which shows again
   /// once it closes (see [ChatGrid.cover]).
   final bool covers;
@@ -62,6 +69,7 @@ class ChatDrop {
       other.growth == growth &&
       other.fits == fits &&
       other.rearrange == rearrange &&
+      other.detach == detach &&
       other.covers == covers &&
       other.dockTarget == dockTarget &&
       other.dockRoot == dockRoot;
@@ -75,6 +83,7 @@ class ChatDrop {
     growth,
     fits,
     rearrange,
+    detach,
     covers,
     dockTarget,
     dockRoot,
@@ -122,6 +131,11 @@ class ChatDrag extends ChangeNotifier {
   bool get rearranging => _rearranging;
   bool _rearranging = false;
 
+  /// A tab dragged out of a pane's tab strip: stays within the grid, leaves
+  /// the other tabs behind in its pane.
+  bool get detaching => _detaching;
+  bool _detaching = false;
+
   /// The selection at drag start, in sidebar order; empty while idle.
   List<AgentThread> get threads => _threads;
   List<AgentThread> _threads = const [];
@@ -168,10 +182,13 @@ class ChatDrag extends ChangeNotifier {
     List<AgentThread>? threads,
     VoidCallback? onMissed,
     bool rearrange = false,
+    bool detach = false,
   }) {
+    assert(!(rearrange && detach));
     if (_thread != null) _stop();
     _thread = thread;
     _rearranging = rearrange;
+    _detaching = detach;
     _threads = List.unmodifiable(threads ?? [thread]);
     _pointer = pointer;
     _position = position;
@@ -258,11 +275,12 @@ class ChatDrag extends ChangeNotifier {
   void _update() {
     final thread = _thread;
     if (thread == null) return;
-    // One made to be dragged is in no order of the list yet; a pane moved
-    // within the grid never reorders it.
+    // One made to be dragged is in no order of the list yet; a pane or tab
+    // moved within the grid never reorders it.
     _overList =
         _onMissed == null &&
         !_rearranging &&
+        !_detaching &&
         (list?.hover(_threads, _position) ?? false);
     _drop = _overList || _threads.length != 1
         ? null
@@ -277,6 +295,7 @@ class ChatDrag extends ChangeNotifier {
     HardwareKeyboard.instance.removeHandler(_key);
     _thread = null;
     _rearranging = false;
+    _detaching = false;
     _threads = const [];
     _pointer = null;
     _drop = null;
@@ -302,7 +321,8 @@ class ChatDragSource extends StatefulWidget {
     required this.child,
     this.threads,
     this.rearrange = false,
-  });
+    this.detach = false,
+  }) : assert(!(rearrange && detach));
 
   /// None for now (e.g. while the row is renamed): [child] as it is.
   final ChatDrag? drag;
@@ -312,6 +332,10 @@ class ChatDragSource extends StatefulWidget {
 
   /// The title of an existing pane, not a sidebar row.
   final bool rearrange;
+
+  /// A tab in a pane's tab strip, dragged out to split or move into another
+  /// pane.
+  final bool detach;
 
   @override
   State<ChatDragSource> createState() => _ChatDragSourceState();
@@ -339,6 +363,7 @@ class _ChatDragSourceState extends State<ChatDragSource> {
                           details.globalPosition,
                           threads: widget.threads?.call(),
                           rearrange: widget.rearrange,
+                          detach: widget.detach,
                         );
                       }
                     },

@@ -1664,6 +1664,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'changes': 'Checked the changes of',
       'list': 'Listed the conversations',
       'models': 'Checked the models',
+      'merge': 'Merged',
       'other': 'Coordinated',
     });
     return '$_temp0';
@@ -1680,6 +1681,7 @@ class AppLocalizationsEn extends AppLocalizations {
       'changes': 'Checking the changes of',
       'list': 'Listing the conversations',
       'models': 'Checking the models',
+      'merge': 'Merging',
       'other': 'Coordinating',
     });
     return '$_temp0';
@@ -1873,6 +1875,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get sidebarGroupingProject => 'Project';
+
+  @override
+  String get sidebarFolderTree => 'Folder tree';
 
   @override
   String get sidebarGroupingDate => 'Date';
@@ -2263,6 +2268,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get iconPickerUploaded => 'Uploaded';
+
+  @override
+  String get iconPickerFoundInProject => 'Found in this project';
 
   @override
   String get iconPickerDeleteFromLibrary => 'Delete from Library';
@@ -2724,6 +2732,108 @@ class AppLocalizationsEn extends AppLocalizations {
   String get toolAccessedMcpResource => 'Accessed MCP resource';
 
   @override
+  String get toolCheckingSwarmStatus => 'Checking swarm status';
+
+  @override
+  String get toolCheckedSwarmStatus => 'Checked swarm status';
+
+  @override
+  String get toolAddingSwarmWorker => 'Adding swarm worker';
+
+  @override
+  String get toolAddedSwarmWorker => 'Added swarm worker';
+
+  @override
+  String get toolRemovingSwarmWorker => 'Removing swarm worker';
+
+  @override
+  String get toolRemovedSwarmWorker => 'Removed swarm worker';
+
+  @override
+  String get toolSwitchingWorkerModel => 'Switching worker model';
+
+  @override
+  String get toolSwitchedWorkerModel => 'Switched worker model';
+
+  @override
+  String get toolListingSwarmModels => 'Listing swarm models';
+
+  @override
+  String get toolListedSwarmModels => 'Listed swarm models';
+
+  @override
+  String get toolNamingSwarm => 'Naming swarm';
+
+  @override
+  String get toolNamedSwarm => 'Named swarm';
+
+  @override
+  String get toolUpdatingSwarmChannel => 'Updating swarm channel';
+
+  @override
+  String get toolUpdatedSwarmChannel => 'Updated swarm channel';
+
+  @override
+  String get toolRunningSwarm => 'Running swarm';
+
+  @override
+  String get toolSwarm => 'Swarm';
+
+  @override
+  String get toolReadingSwarmBoard => 'Reading swarm board';
+
+  @override
+  String get toolReadSwarmBoard => 'Read swarm board';
+
+  @override
+  String get toolWaitingSwarmBoard => 'Waiting on swarm board';
+
+  @override
+  String get toolWaitedSwarmBoard => 'Waited on swarm board';
+
+  @override
+  String get toolReadingBoard => 'Reading board';
+
+  @override
+  String get toolReadBoard => 'Read board';
+
+  @override
+  String get toolCheckingTeamStatus => 'Checking team status';
+
+  @override
+  String get toolCheckedTeamStatus => 'Checked team status';
+
+  @override
+  String get toolNamingBoard => 'Naming board';
+
+  @override
+  String get toolNamedBoard => 'Named board';
+
+  @override
+  String get toolPausingMember => 'Pausing';
+
+  @override
+  String get toolPausedMember => 'Paused';
+
+  @override
+  String get toolResumingMember => 'Resuming';
+
+  @override
+  String get toolResumedMember => 'Resumed';
+
+  @override
+  String get toolStoppingWorker => 'Stopping worker';
+
+  @override
+  String get toolStoppedWorker => 'Stopped worker';
+
+  @override
+  String get toolManagingTeam => 'Managing team';
+
+  @override
+  String get toolManagedTeam => 'Managed team';
+
+  @override
   String get goalAdopt => 'Set as goal';
 
   @override
@@ -2804,6 +2914,9 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get chatQuoteAside => 'By the Way';
+
+  @override
+  String get chatOpenLink => 'Open';
 
   @override
   String pastedTextGone(String path) {
@@ -2897,6 +3010,17 @@ class AppLocalizationsEn extends AppLocalizations {
       locale: localeName,
       other: 'used $count tools',
       one: 'used 1 tool',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stepsMessaged(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: 'exchanged $count messages',
+      one: 'exchanged 1 message',
     );
     return '$_temp0';
   }
@@ -3093,9 +3217,6 @@ class AppLocalizationsEn extends AppLocalizations {
   String get activityWaitingSubagent => 'Waiting for subagent';
 
   @override
-  String get activityStalled => 'Waiting for response (no progress)';
-
-  @override
   String get activityMusings =>
       'Pondering\nNoodling\nPercolating\nCogitating\nSimmering\nMarinating\nTinkering\nGrokking\nMulling it over\nConnecting the dots\nChasing a hunch\nBrewing a plan\nHatching a plan\nWeighing the options\nUntangling threads\nHerding tokens\nSummoning context\nAsking the rubber duck\nReading the tea leaves\nSketching on a napkin\nDoodling in the margins\nSquinting at the diff\nCounting parentheses\nBefriending the compiler\nNegotiating with types\nWrangling edge cases\nTracing the stack\nFlipping through the docs\nSpelunking the codebase\nLining up the ducks\nShaking the magic 8-ball\nWarming up the neurons\nFolding thoughts\nBinding the monad\nAsking the oracle\nStirring the pot\nPolishing the plan';
 
@@ -3229,8 +3350,8 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String stripRunningElapsed(int seconds) {
-    return 'Running · ${seconds}s';
+  String stripRunningElapsed(String elapsed) {
+    return 'Running · $elapsed';
   }
 
   @override
@@ -3557,6 +3678,46 @@ class AppLocalizationsEn extends AppLocalizations {
     );
     return '$_temp0 · sent when the agent is done';
   }
+
+  @override
+  String queuedAllHeld(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count on hold',
+      one: '1 on hold',
+    );
+    return '$_temp0 · won\'t auto-send';
+  }
+
+  @override
+  String queuedMixed(int active, int held) {
+    String _temp0 = intl.Intl.pluralLogic(
+      active,
+      locale: localeName,
+      other: '$active queued',
+      one: '1 queued',
+    );
+    String _temp1 = intl.Intl.pluralLogic(
+      held,
+      locale: localeName,
+      other: '$held on hold',
+      one: '1 on hold',
+    );
+    return '$_temp0 · $_temp1';
+  }
+
+  @override
+  String get queuedHeldBadge => 'Hold';
+
+  @override
+  String get queuedHold => 'Hold (don\'t auto-send when done)';
+
+  @override
+  String get queuedUnhold => 'Resume auto-send';
+
+  @override
+  String get queuedSend => 'Send now';
 
   @override
   String queuedImages(int count) {
@@ -5840,12 +6001,12 @@ class AppLocalizationsEn extends AppLocalizations {
   }
 
   @override
-  String workspaceCovered(int count) {
+  String workspacePaneConversations(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
       locale: localeName,
-      other: '$count conversations under this one',
-      one: '1 conversation under this one',
+      other: '$count conversations in this pane',
+      one: '1 conversation in this pane',
     );
     return '$_temp0';
   }
@@ -8508,6 +8669,36 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get minimapSideRight => 'Right';
+
+  @override
+  String get minimapMarkMessage => 'Mark for review';
+
+  @override
+  String get minimapUnmarkMessage => 'Unmark';
+
+  @override
+  String get appearanceSettingsMarkedMessageHue => 'Marked Message Colour';
+
+  @override
+  String get appearanceSettingsMarkedMessageHueDescription =>
+      'The colour of messages marked for review on the minimap, turned from the theme\'s accent hue: split complementary (150°) by default, complementary (180°), triadic (120°) or tetradic (90°).';
+
+  @override
+  String appearanceSettingsMarkedMessageHueLabel(String hue) {
+    return 'Marked message colour: $hue';
+  }
+
+  @override
+  String get markedMessageHueSplit => 'Split complementary (150°)';
+
+  @override
+  String get markedMessageHueComplementary => 'Complementary (180°)';
+
+  @override
+  String get markedMessageHueTriadic => 'Triadic (120°)';
+
+  @override
+  String get markedMessageHueTetradic => 'Tetradic (90°)';
 
   @override
   String get appearanceSettingsCodeFont => 'Code Font';
@@ -11399,6 +11590,21 @@ class AppLocalizationsEn extends AppLocalizations {
       'The conversations and terminals running there end.';
 
   @override
+  String get sshCliAutoChannel => 'Auto-Update Channel';
+
+  @override
+  String get sshCliUpdates => 'CLI Updates';
+
+  @override
+  String get sshCliOnlyStable => 'Only Stable';
+
+  @override
+  String get sshCliAlwaysLatest => 'Always Latest';
+
+  @override
+  String get sshCliCurrent => 'Up to date';
+
+  @override
   String sshSettingsCore(String core) {
     return 'Core: $core';
   }
@@ -13586,7 +13792,7 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get ustatKeywords =>
-      'usage statistics tokens cache calls cost dashboard upstream model';
+      'usage statistics tokens cache calls cost dashboard upstream model raw content';
 
   @override
   String get ustatAll => 'All';
@@ -14069,6 +14275,14 @@ class AppLocalizationsEn extends AppLocalizations {
   String get autoResetCreditsToggle => 'Auto-Use Reset Credits';
 
   @override
+  String get modelsUseCreditsAfterFiveHours =>
+      'Use Extra Credits After Five-Hour Limit';
+
+  @override
+  String get modelsUseCreditsAfterFiveHoursDescription =>
+      'When the five-hour window is full and the account still has extra credits, keep selecting it locally unless the server blocks it or returns 429.';
+
+  @override
   String modelsResetCredits(int count) {
     String _temp0 = intl.Intl.pluralLogic(
       count,
@@ -14339,20 +14553,20 @@ class AppLocalizationsEn extends AppLocalizations {
       'Count Claude Code\'s requests beside the conversation (suggesting the next prompt, naming the conversation, summing up a web page) in the charts and totals. They are kept either way.';
 
   @override
-  String get ustatTrace => 'Debug capture';
+  String get ustatTrace => 'Raw content';
 
   @override
   String get ustatTraceDescription =>
-      'Also keep every request to a custom upstream whole: as Claude Code sent it, as it went to the upstream, the upstream\'s raw answer and what went back; of Claude Code\'s own models, only their answers. Keys are masked. Takes a lot of space: turn it off when done.';
+      'Keep the raw content of each request: for custom upstreams, the original request, what was sent upstream, the upstream\'s raw response, and what went back; for Claude Code\'s own models, only their answers. Keys are masked. Uses noticeable disk space; clear below or turn off anytime.';
 
   @override
-  String get ustatTraceTitle => 'Raw exchange';
+  String get ustatTraceTitle => 'Raw content';
 
   @override
   String get ustatTraceLoading => 'Reading…';
 
   @override
-  String get ustatTraceGone => 'The raw exchange was cleared.';
+  String get ustatTraceGone => 'The raw content was cleared.';
 
   @override
   String get ustatTraceNone =>
@@ -14411,15 +14625,15 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String ustatSpaceTraces(String size, int count) {
-    return '; raw exchanges $size ($count)';
+    return '; raw content $size ($count)';
   }
 
   @override
-  String get ustatClearTraces => 'Clear the raw exchanges only';
+  String get ustatClearTraces => 'Clear raw content only';
 
   @override
   String get ustatClearTracesDetail =>
-      'The calls stay; their raw requests and answers are deleted from this computer.';
+      'The calls stay; their raw content is deleted from this computer.';
 
   @override
   String get ustatColumnTotal => 'Total';
@@ -16533,4 +16747,104 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get orchestratorExitDesignAction => 'Exit design';
+
+  @override
+  String swarmStallUnanswered(String members, int seq) {
+    return 'Swarm stalled: $members did not reply to #$seq';
+  }
+
+  @override
+  String swarmStallUnread(int count) {
+    return 'Swarm stalled: coordinator missed $count board posts';
+  }
+
+  @override
+  String swarmStallReported(int seq) {
+    return 'Swarm stalled: monitor reported a stall at #$seq';
+  }
+
+  @override
+  String swarmStallMemberQuota(String member) {
+    return 'Swarm stalled: @$member ran out of quota';
+  }
+
+  @override
+  String swarmStallMemberFailed(String member) {
+    return 'Swarm stalled: @$member stopped with an error';
+  }
+
+  @override
+  String get swarmStallResume => 'Resume';
+
+  @override
+  String get swarmStallDismiss => 'Dismiss';
+
+  @override
+  String get modelsDisplayNames => 'Model Display Names';
+
+  @override
+  String get modelsDisplayNamesDescription =>
+      'Unified display names shown on desktop and mobile. Leave a field blank to auto-shorten.';
+
+  @override
+  String get modelsDisplayNamesEdit => 'Edit';
+
+  @override
+  String modelsDisplayNamesCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count custom',
+      one: '1 custom',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get modelsDisplayNamesSearch => 'Filter models…';
+
+  @override
+  String get modelsDisplayNamesCustomHeading => 'Custom rules';
+
+  @override
+  String get modelsDisplayNamesAddRule => 'Add rule';
+
+  @override
+  String get modelsDisplayNamesKeyPlaceholder => 'Model ID or name';
+
+  @override
+  String get modelsDisplayNamesValuePlaceholder => 'Display name';
+
+  @override
+  String get modelsDisplayNamesResetAll => 'Reset all';
+
+  @override
+  String get modelsDisplayNamesEmpty =>
+      'No models discovered yet. Add a custom rule below by model ID or original name.';
+
+  @override
+  String turnUsageBreakdownCost(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageBreakdownTokens(String coordinator, String worker) {
+    return 'Coordinator $coordinator · Worker $worker';
+  }
+
+  @override
+  String turnUsageUnpriced(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count unpriced calls',
+      one: '1 unpriced call',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String turnUsageUnclassified(String tokens) {
+    return 'Unclassified $tokens';
+  }
 }

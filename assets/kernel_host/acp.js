@@ -107,7 +107,8 @@ class AcpClient {
       env: cleanEnv(options.env),
       stdin: "pipe",
       stdout: "pipe",
-      stderr: "pipe"
+      stderr: "pipe",
+      windowsHide: true
     });
     if (!this.proc.stdin || typeof this.proc.stdin === "number") {
       throw new Error("Failed to open piped stdin for ACP process");
@@ -410,10 +411,6 @@ import {
 var DEFAULT_VERSION_TIMEOUT_MS = 3000;
 var DEFAULT_INIT_TIMEOUT_MS = 60000;
 var DEFAULT_TERMINAL_OUTPUT_LIMIT = 256 * 1024;
-var DEFAULT_STALL_AFTER_MS = 5 * 60000;
-var DEFAULT_TOOL_STALL_AFTER_MS = 12 * 60000;
-var DEFAULT_STALL_CHECK_EVERY_MS = 15000;
-var DEFAULT_SLEEP_TOLERANCE_MS = 1e4;
 var DEFAULT_CANCEL_GRACE_MS = 1e4;
 var MAX_LCS_CELLS = 250000;
 var MAX_SYMLINK_DEPTH = 40;
@@ -1064,7 +1061,8 @@ async function probeVersion(executable, versionArgs, env) {
       stdout: "pipe",
       stderr: "pipe",
       stdin: "ignore",
-      env: clean
+      env: clean,
+      windowsHide: true
     });
     const timer = setTimeout(() => {
       try {
@@ -1201,7 +1199,8 @@ function spawnManagedTerminal(id, params, workspaceRoot, baseEnv) {
     env: envMap,
     stdin: "ignore",
     stdout: "pipe",
-    stderr: "pipe"
+    stderr: "pipe",
+    windowsHide: true
   });
   const term = {
     id,
@@ -1507,6 +1506,8 @@ function createAcpKernel(opts) {
     const { emit, host } = ctx;
     let client = null;
     let startPromise = null;
+    let clientProxyKey = null;
+    let pendingProxyRestart = false;
     let resolvedMcp = null;
     let lastMcpServers = null;
     let acpSessionId = ctx.resume?.id ?? null;
@@ -1514,40 +1515,14 @@ function createAcpKernel(opts) {
     let intentionalClose = false;
     let activeTurnId = null;
     let cancelled = false;
-    let stalled = false;
-    let lastActivityAt = 0;
-    let stallTimer = null;
     let cancelGraceTimer = null;
     let loadingHistory = false;
-    const stallAfterMs = opts.stallAfterMs ?? DEFAULT_STALL_AFTER_MS;
-    const toolStallAfterMs = opts.toolStallAfterMs ?? (opts.stallAfterMs !== undefined ? Math.max(opts.stallAfterMs * 2, opts.stallAfterMs) : DEFAULT_TOOL_STALL_AFTER_MS);
-    const stallCheckEveryMs = opts.stallCheckEveryMs ?? (stallAfterMs > 0 ? Math.min(DEFAULT_STALL_CHECK_EVERY_MS, Math.max(10, Math.floor(stallAfterMs / 4))) : DEFAULT_STALL_CHECK_EVERY_MS);
-    const sleepToleranceMs = opts.sleepToleranceMs ?? DEFAULT_SLEEP_TOLERANCE_MS;
     const cancelGraceMs = opts.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
-    function touchActivity() {
-      lastActivityAt = Date.now();
-    }
     function clearTurnTimers() {
-      if (stallTimer !== null) {
-        clearInterval(stallTimer);
-        stallTimer = null;
-      }
       if (cancelGraceTimer !== null) {
         clearTimeout(cancelGraceTimer);
         cancelGraceTimer = null;
       }
-    }
-    function hasActiveToolOrTerminal(turnStartedAt) {
-      for (const term of terminals.values()) {
-        if (term.exitStatus === null)
-          return true;
-      }
-      for (const call of toolCalls.values()) {
-        if (call.startedAt >= turnStartedAt && mapToolStatus(call.status) === "running") {
-          return true;
-        }
-      }
-      return false;
     }
     let lastSessionCostUsd = null;
     let turnCostDeltaUsd = 0;
@@ -1826,7 +1801,6 @@ function createAcpKernel(opts) {
       }
     }
     function handleNotification(method, params) {
-      touchActivity();
       if (method !== "session/update")
         return;
       const update = asRecord2(params.update ?? params);
@@ -1991,7 +1965,6 @@ function createAcpKernel(opts) {
       }
     }
     async function handleServerRequest(method, params) {
-      touchActivity();
       switch (method) {
         case "session/request_permission": {
           const rawOptions = Array.isArray(params.options) ? params.options : [];
@@ -2207,6 +2180,7 @@ function createAcpKernel(opts) {
         emit.health({ status: "starting" });
         const spec = await resolveLaunch(host, workspaceRoot, desiredSettings, "session");
         assertActive();
+        clientProxyKey = JSON.stringify(host.proxyEnv ?? {});
         currentEnv = buildMergedEnv(host, opts, spec.env);
         intentionalClose = false;
         serverModel = null;
@@ -2442,6 +2416,8 @@ function createAcpKernel(opts) {
       startGen++;
       intentionalClose = true;
       startPromise = null;
+      clientProxyKey = null;
+      pendingProxyRestart = false;
       lastMcpServers = null;
       lastSessionCostUsd = null;
       turnCostDeltaUsd = 0;
@@ -2457,6 +2433,27 @@ function createAcpKernel(opts) {
       }
       await closeResolvedMcp();
     }
+    const unsubConfig = typeof host.onConfigUpdated === "function" ? host.onConfigUpdated((update) => {
+      if (disposed)
+        return;
+      const nextProxyKey = JSON.stringify(update.proxyEnv ?? {});
+      if (clientProxyKey === null || nextProxyKey === clientProxyKey) {
+        return;
+      }
+      if (!client && !startPromise) {
+        clientProxyKey = null;
+        return;
+      }
+      if (activeTurnId !== null) {
+        pendingProxyRestart = true;
+        return;
+      }
+      pendingProxyRestart = false;
+      stopClient().then(() => {
+        if (!disposed)
+          emit.health({ status: "idle" });
+      }).catch(() => {});
+    }) : null;
     return {
       async prepare() {
         await ensureStarted();
@@ -2476,11 +2473,9 @@ function createAcpKernel(opts) {
         seenTurns.add(turn.id);
         activeTurnId = turn.id;
         cancelled = false;
-        stalled = false;
         turnCostDeltaUsd = 0;
         turnUpdateUsage = null;
         const startedAt = Date.now();
-        lastActivityAt = startedAt;
         emit.turnStarted(turn.id);
         emit.userMessage(turn.id, turn);
         activitySet = true;
@@ -2531,33 +2526,6 @@ function createAcpKernel(opts) {
               mimeType: image.mediaType
             });
           }
-          touchActivity();
-          if (stallAfterMs > 0) {
-            let lastCheckAt = Date.now();
-            stallTimer = setInterval(() => {
-              const now = Date.now();
-              const slept = now - lastCheckAt > stallCheckEveryMs + sleepToleranceMs;
-              lastCheckAt = now;
-              if (disposed || activeTurnId !== turn.id || cancelled)
-                return;
-              if (slept || pendingApprovals.size > 0) {
-                lastActivityAt = now;
-                return;
-              }
-              const limit = hasActiveToolOrTerminal(startedAt) ? toolStallAfterMs : stallAfterMs;
-              if (now - lastActivityAt < limit)
-                return;
-              stalled = true;
-              cancelled = true;
-              clearTurnTimers();
-              cancelAllApprovals();
-              if (client && !client.closed && acpSessionId) {
-                client.notify("session/cancel", { sessionId: acpSessionId });
-              }
-              stopClient();
-            }, stallCheckEveryMs);
-            stallTimer.unref?.();
-          }
           const result = await client.request("session/prompt", { sessionId: acpSessionId, prompt }, { timeoutMs: 0 });
           flushStreaming();
           clearActivity();
@@ -2598,9 +2566,7 @@ function createAcpKernel(opts) {
           clearActivity();
           cancelAllApprovals();
           const finishedAt = Date.now();
-          if (stalled && !disposed) {
-            emit.notice(`${turn.id}:error`, "error", `${opts.id} stopped answering and was restarted.`);
-          } else if (!cancelled && !disposed) {
+          if (!cancelled && !disposed) {
             const msg = err instanceof Error ? err.message : String(err);
             emit.notice(`${turn.id}:error`, "error", msg);
           }
@@ -2613,9 +2579,15 @@ function createAcpKernel(opts) {
           clearTurnTimers();
           if (activeTurnId === turn.id) {
             activeTurnId = null;
-            stalled = false;
             turnCostDeltaUsd = 0;
             turnUpdateUsage = null;
+          }
+          if (pendingProxyRestart && !disposed && activeTurnId === null) {
+            pendingProxyRestart = false;
+            stopClient().then(() => {
+              if (!disposed)
+                emit.health({ status: "idle" });
+            }).catch(() => {});
           }
         }
       },
@@ -2640,7 +2612,6 @@ function createAcpKernel(opts) {
         const pending = pendingApprovals.get(requestId);
         if (!pending)
           return;
-        touchActivity();
         pendingApprovals.delete(requestId);
         emit.interactionResolved(requestId);
         if (answer.type === "approval") {
@@ -2681,6 +2652,7 @@ function createAcpKernel(opts) {
       },
       async dispose() {
         disposed = true;
+        unsubConfig?.();
         await stopClient();
       }
     };

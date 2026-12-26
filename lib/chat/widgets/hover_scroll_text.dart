@@ -9,14 +9,46 @@ import 'scroll_edge_fade.dart';
 /// rest, back and forth, then shows its start again once the pointer leaves.
 /// Without animations (the system's reduced motion), it is only cut off.
 class HoverScrollText extends StatefulWidget {
-  const HoverScrollText(this.text, {super.key, this.style, this.hovered});
+  const HoverScrollText(
+    this.text, {
+    super.key,
+    this.style,
+    this.strutStyle,
+    this.hovered,
+    this.initialPause,
+  }) : textSpan = null,
+       placeholderDimensions = null;
+
+  /// Rich single-line variant for styled spans (including [WidgetSpan]s).
+  ///
+  /// [text] serves as the stable content key used to detect text changes
+  /// without resetting scroll on unrelated rebuilds. Pass
+  /// [placeholderDimensions] matching any [WidgetSpan]s in [textSpan] so
+  /// overflow measurement accounts for inline widgets.
+  const HoverScrollText.rich(
+    InlineSpan this.textSpan, {
+    super.key,
+    required this.text,
+    this.placeholderDimensions,
+    this.style,
+    this.strutStyle,
+    this.hovered,
+    this.initialPause,
+  });
 
   final String text;
+  final InlineSpan? textSpan;
+  final List<PlaceholderDimensions>? placeholderDimensions;
   final TextStyle? style;
+  final StrutStyle? strutStyle;
 
   /// Optional external hover state (e.g. an enclosing row's hover). When null,
   /// tracks pointer hover on the text itself.
   final bool? hovered;
+
+  /// Optional pause before the very first scroll starts after hover begins;
+  /// defaults to [pause]. Pass [Duration.zero] to begin scrolling immediately.
+  final Duration? initialPause;
 
   /// How fast it scrolls, in logical pixels a second.
   static const speed = 40.0;
@@ -44,8 +76,11 @@ class _HoverScrollTextState extends State<HoverScrollText> {
   void initState() {
     super.initState();
     if (widget.hovered == true) {
+      final run = _run;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (mounted && widget.hovered == true) _start();
+        if (!mounted || widget.hovered != true) return;
+        if (MediaQuery.disableAnimationsOf(context)) return;
+        _next(run, delay: widget.initialPause ?? HoverScrollText.pause);
       });
     }
   }
@@ -82,7 +117,9 @@ class _HoverScrollTextState extends State<HoverScrollText> {
     _stop();
     final run = _run;
     // Once the scrolling text is laid out.
-    WidgetsBinding.instance.addPostFrameCallback((_) => _next(run));
+    WidgetsBinding.instance.addPostFrameCallback(
+      (_) => _next(run, delay: widget.initialPause ?? HoverScrollText.pause),
+    );
   }
 
   void _enter() {
@@ -97,39 +134,70 @@ class _HoverScrollTextState extends State<HoverScrollText> {
   }
 
   /// Rests, then scrolls to the other end, and so on while [run] goes.
-  void _next(int run) {
+  void _next(int run, {Duration delay = HoverScrollText.pause}) {
     bool going() => mounted && run == _run && _scroll.hasClients;
     if (!going()) return;
-    _rest = Timer(HoverScrollText.pause, () async {
+    Future<void> scroll() async {
       if (!going()) return;
       final end = _scroll.position.maxScrollExtent;
       if (end <= 0) return;
       final at = _scroll.offset;
       final to = at < end / 2 ? end : 0.0;
+      final ms = ((to - at).abs() / HoverScrollText.speed * 1000).round();
+      if (ms <= 0) return;
       await _scroll.animateTo(
         to,
-        duration: Duration(
-          milliseconds: ((to - at).abs() / HoverScrollText.speed * 1000)
-              .round(),
-        ),
+        duration: Duration(milliseconds: ms),
         curve: Curves.linear,
       );
       _next(run);
-    });
+    }
+
+    if (delay == Duration.zero) {
+      unawaited(scroll());
+    } else {
+      _rest = Timer(delay, scroll);
+    }
   }
 
   @override
   Widget build(BuildContext context) {
     final style = DefaultTextStyle.of(context).style.merge(widget.style);
     final animationsOff = MediaQuery.disableAnimationsOf(context);
+    final InlineSpan measureSpan = widget.textSpan != null
+        ? TextSpan(style: style, children: [widget.textSpan!])
+        : TextSpan(text: widget.text, style: style);
+    Widget buildText({required bool ellipsis}) => switch (widget.textSpan) {
+      final rich? => Text.rich(
+        rich,
+        maxLines: 1,
+        softWrap: false,
+        overflow: ellipsis ? TextOverflow.ellipsis : null,
+        strutStyle: widget.strutStyle,
+        style: style,
+      ),
+      null => Text(
+        widget.text,
+        maxLines: 1,
+        softWrap: false,
+        overflow: ellipsis ? TextOverflow.ellipsis : null,
+        strutStyle: widget.strutStyle,
+        style: style,
+      ),
+    };
     return LayoutBuilder(
       builder: (context, constraints) {
         final painter = TextPainter(
-          text: TextSpan(text: widget.text, style: style),
+          text: measureSpan,
           maxLines: 1,
           textDirection: Directionality.of(context),
           textScaler: MediaQuery.textScalerOf(context),
-        )..layout();
+          strutStyle: widget.strutStyle,
+        );
+        if (widget.placeholderDimensions case final dims?) {
+          painter.setPlaceholderDimensions(dims);
+        }
+        painter.layout();
         final overflows =
             constraints.hasBoundedWidth && painter.width > constraints.maxWidth;
         painter.dispose();
@@ -142,15 +210,10 @@ class _HoverScrollTextState extends State<HoverScrollText> {
                   controller: _scroll,
                   scrollDirection: Axis.horizontal,
                   physics: const NeverScrollableScrollPhysics(),
-                  child: Text(widget.text, maxLines: 1, style: style),
+                  child: buildText(ellipsis: false),
                 ),
               )
-            : Text(
-                widget.text,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: style,
-              );
+            : buildText(ellipsis: true);
         if (widget.hovered != null) return text;
         return MouseRegion(
           onEnter: overflows ? (_) => _enter() : null,

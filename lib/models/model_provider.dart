@@ -560,6 +560,10 @@ class ProviderAccount {
     _ => id,
   };
 
+  /// [displayName] masked for user-facing attribution (e.g.
+  /// `alice.smith@gmail.com` → `al***th@gmail.com`).
+  String get maskedDisplayName => maskSubscriptionAccount(displayName);
+
   ProviderAccount copyWith({
     String? email,
     String? plan,
@@ -655,6 +659,7 @@ class ModelProvider {
     this.balance = AccountBalance.roundRobin,
     this.autoResetCredits = false,
     this.resetCreditsFiveHours = false,
+    this.useCreditsAfterFiveHours = false,
     this.icon,
     this.follows,
   });
@@ -725,6 +730,11 @@ class ModelProvider {
   /// of its own, if it has one, and goes on.
   final bool autoResetCredits;
   final bool resetCreditsFiveHours;
+
+  /// Codex: when the five-hour window is full but the backend still allows
+  /// requests and the account has usable extra credits, keep it eligible
+  /// locally instead of excluding it until reset.
+  final bool useCreditsAfterFiveHours;
 
   /// What the picker heads its models with, picked in the icon picker
   /// (the site's icon among its choices); its maker's logo, as its base URL
@@ -935,6 +945,7 @@ class ModelProvider {
     AccountBalance? balance,
     bool? autoResetCredits,
     bool? resetCreditsFiveHours,
+    bool? useCreditsAfterFiveHours,
     ProjectIcon? Function()? icon,
   }) => ModelProvider(
     id: id,
@@ -958,6 +969,8 @@ class ModelProvider {
     balance: balance ?? this.balance,
     autoResetCredits: autoResetCredits ?? this.autoResetCredits,
     resetCreditsFiveHours: resetCreditsFiveHours ?? this.resetCreditsFiveHours,
+    useCreditsAfterFiveHours:
+        useCreditsAfterFiveHours ?? this.useCreditsAfterFiveHours,
     icon: icon == null ? this.icon : icon(),
     follows: follows,
   );
@@ -1004,6 +1017,7 @@ class ModelProvider {
     if (balance != AccountBalance.roundRobin) 'balance': balance.id,
     if (autoResetCredits) 'autoResetCredits': true,
     if (resetCreditsFiveHours) 'resetCreditsFiveHours': true,
+    if (useCreditsAfterFiveHours) 'useCreditsAfterFiveHours': true,
     'icon': ?icon?.toJson(),
     'follows': ?follows,
   };
@@ -1051,6 +1065,7 @@ class ModelProvider {
       balance: AccountBalance.parse(json['balance']),
       autoResetCredits: json['autoResetCredits'] == true,
       resetCreditsFiveHours: json['resetCreditsFiveHours'] == true,
+      useCreditsAfterFiveHours: json['useCreditsAfterFiveHours'] == true,
       icon: ProjectIcon.fromJson(json['icon']),
       follows: switch (json['follows']) {
         final String app when app.isNotEmpty => app,
@@ -1104,6 +1119,35 @@ String modelRef(String providerId, String modelId) => '@$providerId/$modelId';
     provider: value.substring(1, slash),
     model: value.substring(slash + 1),
   );
+}
+
+/// Masks a subscription account identifier (e.g. `alice.smith@gmail.com` →
+/// `al***th@gmail.com`, `8f3a9c1b2d4e` → `8f***4e`), leaving empty or
+/// already-masked values unchanged.
+String maskSubscriptionAccount(String account) {
+  final trimmed = account.trim();
+  if (trimmed.isEmpty || trimmed.contains('***')) return trimmed;
+  final at = trimmed.indexOf('@');
+  if (at > 0 && at < trimmed.length - 1) {
+    final local = trimmed.substring(0, at);
+    final domain = trimmed.substring(at);
+    return '${_maskAccountToken(local)}$domain';
+  }
+  return _maskAccountToken(trimmed);
+}
+
+String _maskAccountToken(String value) {
+  final runes = value.runes.toList(growable: false);
+  return switch (runes.length) {
+    0 => '',
+    <= 3 => '${String.fromCharCode(runes.first)}***',
+    4 || 5 =>
+      '${String.fromCharCode(runes.first)}***'
+          '${String.fromCharCode(runes.last)}',
+    _ =>
+      '${String.fromCharCodes(runes.take(2))}***'
+          '${String.fromCharCodes(runes.skip(runes.length - 2))}',
+  };
 }
 
 /// Whether [name] can be a request header name: an RFC 7230 token.

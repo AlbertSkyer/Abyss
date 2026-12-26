@@ -720,7 +720,7 @@ class LinkHost extends ChangeNotifier {
       allowControl: _allowScreenControl,
     );
     if (allowed) {
-      unawaited(screenHost.refreshPermissions());
+      unawaited(screenHost.ensurePermissions(screen: true));
     }
     unawaited(_save());
     notifyListeners();
@@ -733,7 +733,7 @@ class LinkHost extends ChangeNotifier {
     _allowScreenControl = effective;
     screenHost.configure(allowControl: _allowScreenControl);
     if (effective) {
-      unawaited(screenHost.refreshPermissions());
+      unawaited(screenHost.ensurePermissions(input: true));
     }
     unawaited(_save());
     notifyListeners();

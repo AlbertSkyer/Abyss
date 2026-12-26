@@ -594,6 +594,7 @@ class WorkspaceBridge {
       now: params['now'] == true,
       from: _from(thread),
       notes: notes,
+      fromUser: true,
     );
     return {'session': idOf(thread), 'turn': ?turnId};
   }
@@ -716,6 +717,15 @@ class WorkspaceBridge {
         }
         session.moveQueued(id, index);
         return null;
+      case LinkMethods.setQueuedHeld:
+        final session = _thread(params['session']).session;
+        final id = params['id'];
+        final held = params['held'];
+        if (id is! String || held is! bool) {
+          throw const LinkRemoteException('bad', 'Bad queued hold');
+        }
+        final updatedId = await session.setQueuedHeld(id, held: held);
+        return {'changed': updatedId != null, 'id': ?updatedId};
       case LinkMethods.answer:
         final session = _thread(params['session']).session;
         final pending = session.pendingInteraction;
@@ -877,6 +887,8 @@ class WorkspaceBridge {
           _filesProject(params),
           params['path'] as String? ?? '',
           pieces: params['pieces'] == true,
+          offset: (params['offset'] as num?)?.toInt() ?? 0,
+          expectedSize: (params['expectedSize'] as num?)?.toInt(),
         );
       case LinkMethods.upload:
         return _upload(_filesProject(params), params);
@@ -1316,18 +1328,32 @@ class WorkspaceBridge {
     Project project,
     String path, {
     bool pieces = false,
+    int offset = 0,
+    int? expectedSize,
   }) async {
     await _reach(project);
     final (:files, paths: _) = _filesOf(project);
     for (final full in _candidates(project, path)) {
       if (pieces) {
-        final ({int size, Stream<Uint8List> bytes}) read;
+        final ({int size, int totalSize, int offset, Stream<Uint8List> bytes})
+        read;
         try {
-          read = await readPiecesThrough(files, full, length: LinkLimits.piece);
+          read = await readPiecesThrough(
+            files,
+            full,
+            length: LinkLimits.piece,
+            offset: offset,
+            expectedSize: expectedSize,
+          );
         } on Object {
           continue; // Not there: the next place it may be.
         }
-        return LinkPieces(read.size, read.bytes);
+        return LinkPieces(
+          read.size,
+          read.bytes,
+          offset: read.offset,
+          totalSize: read.totalSize,
+        );
       }
       final Uint8List bytes;
       try {
@@ -2304,7 +2330,7 @@ class _Follow {
     final queued = session.canQueue
         ? [
             for (final (id, item) in session.queued)
-              {'id': id, 'item': _encode(item)},
+              {'id': id, 'item': _encode(item), if (item.held) 'held': true},
           ]
         : null;
     final rest = <Object?>[

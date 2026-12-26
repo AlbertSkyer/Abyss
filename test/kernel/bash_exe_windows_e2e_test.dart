@@ -174,9 +174,8 @@ void main() {
               QuestionRequest(:final questions) => QuestionAnswer([
                 for (final q in questions) [q.options.first.label],
               ]),
-              ApprovalRequest() => const ApprovalAnswer(
-                ApprovalDecision.allowOnce,
-              ),
+              ApprovalRequest() || AgentApprovalRequest() =>
+                const ApprovalAnswer(ApprovalDecision.allowOnce),
             }),
           );
         }
