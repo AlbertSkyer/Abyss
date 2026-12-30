@@ -691,8 +691,8 @@ class AbyssDepthOverlay extends StatelessWidget {
         }
         return ThreadStatusBuilder(
           thread,
-          (context, status) => _AbyssDepthCard(
-            status: status,
+          (context, indicator) => _AbyssDepthCard(
+            status: indicator.status,
             expanded: AbyssThemeController.instance.depthLogExpanded,
             onToggle: AbyssThemeController.instance.toggleDepthLogExpanded,
           ),

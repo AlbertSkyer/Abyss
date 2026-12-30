@@ -58,13 +58,12 @@ void main() {
   });
 
   test('exposes exact 3 slim MCP tools: board_post (ToolKind.message), board_read, orchestrator_control', () {
-    expect(
-      OrchestratorTools.names,
-      ['board_post', 'board_read', 'orchestrator_control'],
-    );
-    final tools = {
-      for (final t in OrchestratorTools.buildTools()) t.name: t,
-    };
+    expect(OrchestratorTools.names, [
+      'board_post',
+      'board_read',
+      'orchestrator_control',
+    ]);
+    final tools = {for (final t in OrchestratorTools.buildTools()) t.name: t};
     expect(tools.keys.toList(), OrchestratorTools.names);
     expect(tools['board_post']!.kind, ToolKind.message);
     expect(tools['board_read']!.kind, ToolKind.read);
@@ -99,15 +98,12 @@ void main() {
     const workerCall = ClaudeSdkCall(cwd: '/repo', sessionId: 'worker-be');
 
     // 1. Coordinator sets board title.
-    final titleRes =
-        jsonDecode(
-              await tools['orchestrator_control']!.run(
-                    {'action': 'title', 'title': 'Core Bus'},
-                    coordCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final titleRes = jsonDecode(
+      await tools['orchestrator_control']!.run({
+        'action': 'title',
+        'title': 'Core Bus',
+      }, coordCall) as String,
+    ) as Map;
     expect(titleRes['ok'], isTrue);
     expect(runtime.snapshot.title, 'Core Bus');
 
@@ -123,10 +119,10 @@ void main() {
 
     // 2. Worker cannot call orchestrator_control.
     await expectLater(
-      () => tools['orchestrator_control']!.run(
-        {'action': 'kill', 'session': '后端'},
-        workerCall,
-      ),
+      () => tools['orchestrator_control']!.run({
+        'action': 'kill',
+        'session': '后端',
+      }, workerCall),
       throwsA(
         isA<OrchestratorGateException>().having(
           (e) => e.code,
@@ -137,65 +133,50 @@ void main() {
     );
 
     // 3. Coordinator pauses & resumes worker with steering prompt.
-    final pauseRes =
-        jsonDecode(
-              await tools['orchestrator_control']!.run(
-                    {'action': 'pause', 'session': '后端', 'reason': 'hold'},
-                    coordCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final pauseRes = jsonDecode(
+      await tools['orchestrator_control']!.run({
+        'action': 'pause',
+        'session': '后端',
+        'reason': 'hold',
+      }, coordCall) as String,
+    ) as Map;
     expect(pauseRes['paused'], isTrue);
     expect(host.paused, ['后端']);
     expect(runtime.snapshot.memberByNameOrSession('后端')!.paused, isTrue);
 
-    final resumeRes =
-        jsonDecode(
-              await tools['orchestrator_control']!.run(
-                    {
-                      'action': 'resume',
-                      'session': '后端',
-                      'text': 'add error handling too',
-                    },
-                    coordCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final resumeRes = jsonDecode(
+      await tools['orchestrator_control']!.run({
+        'action': 'resume',
+        'session': '后端',
+        'text': 'add error handling too',
+      }, coordCall) as String,
+    ) as Map;
     expect(resumeRes['paused'], isFalse);
     expect(host.resumed.single.text, 'add error handling too');
     expect(runtime.snapshot.memberByNameOrSession('后端')!.paused, isFalse);
 
     // 4. Coordinator switches worker model.
-    final modelRes =
-        jsonDecode(
-              await tools['orchestrator_control']!.run(
-                    {
-                      'action': 'model',
-                      'session': '后端',
-                      'agent': 'claude-code',
-                      'model': 'claude-opus-4-6',
-                      'effort': 'max',
-                    },
-                    coordCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final modelRes = jsonDecode(
+      await tools['orchestrator_control']!.run({
+        'action': 'model',
+        'session': '后端',
+        'agent': 'claude-code',
+        'model': 'claude-opus-4-6',
+        'effort': 'max',
+      }, coordCall) as String,
+    ) as Map;
     expect(modelRes['model'], 'claude-opus-4-6');
-    expect(runtime.snapshot.memberByNameOrSession('后端')!.model, 'claude-opus-4-6');
+    expect(
+      runtime.snapshot.memberByNameOrSession('后端')!.model,
+      'claude-opus-4-6',
+    );
 
     // 5. Worker posts [done] to board; coordinator reads board & status.
-    final postRes =
-        jsonDecode(
-              await tools['board_post']!.run(
-                    {'text': '@指挥官 [done] endpoint ready'},
-                    workerCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final postRes = jsonDecode(
+      await tools['board_post']!.run({
+        'text': '@指挥官 [done] endpoint ready',
+      }, workerCall) as String,
+    ) as Map;
     expect(postRes['from'], '后端');
     expect(postRes['isDone'], isTrue);
     expect(postRes['mentions'], ['指挥官']);
@@ -210,15 +191,12 @@ void main() {
     expect(statusOut, contains('后端'));
 
     // 6. Coordinator kills worker.
-    final killRes =
-        jsonDecode(
-              await tools['orchestrator_control']!.run(
-                    {'action': 'kill', 'session': '后端'},
-                    coordCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final killRes = jsonDecode(
+      await tools['orchestrator_control']!.run({
+        'action': 'kill',
+        'session': '后端',
+      }, coordCall) as String,
+    ) as Map;
     expect(killRes['status'], 'killed');
     expect(host.stopped, ['后端']);
     expect(
@@ -245,8 +223,8 @@ void main() {
     final bridge = RuntimeOrchestratorSessionBridge(
       runtimeResolver: (sid, cwd) =>
           (sid == 'coord-1' || sid == 'w-1' || sid == 'w-2' || cwd == '/repo')
-              ? runtime
-              : null,
+          ? runtime
+          : null,
     );
 
     // Inherit defaults when agent/model/effort omitted; worktree stays null by default!
@@ -537,15 +515,13 @@ void main() {
     );
 
     // Pause ONLY workers via session="workers" -> never touches coordinator!
-    final pauseWorkersRes =
-        jsonDecode(
-              await tools['orchestrator_control']!.run(
-                    {'action': 'pause', 'session': 'workers', 'reason': 'sync'},
-                    coordCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final pauseWorkersRes = jsonDecode(
+      await tools['orchestrator_control']!.run({
+        'action': 'pause',
+        'session': 'workers',
+        'reason': 'sync',
+      }, coordCall) as String,
+    ) as Map;
     expect(pauseWorkersRes['ok'], isTrue);
     expect(pauseWorkersRes['target'], 'workers');
     expect(pauseWorkersRes['paused'], ['后端', '前端']);
@@ -553,45 +529,32 @@ void main() {
     expect(runtime.snapshot.coordinatorPaused, isFalse);
 
     // Resume ONLY frontend individually, then resume "workers" -> resumes ONLY still-paused 后端.
-    await tools['orchestrator_control']!.run(
-      {'action': 'resume', 'session': '前端'},
-      coordCall,
-    );
+    await tools['orchestrator_control']!.run({
+      'action': 'resume',
+      'session': '前端',
+    }, coordCall);
     host.resumed.clear();
-    final resumeWorkersRes =
-        jsonDecode(
-              await tools['orchestrator_control']!.run(
-                    {
-                      'action': 'resume',
-                      'session': 'workers',
-                      'text': 'finish api',
-                    },
-                    coordCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final resumeWorkersRes = jsonDecode(
+      await tools['orchestrator_control']!.run({
+        'action': 'resume',
+        'session': 'workers',
+        'text': 'finish api',
+      }, coordCall) as String,
+    ) as Map;
     expect(resumeWorkersRes['resumed'], ['后端']);
     expect(host.coordinatorResumes, isEmpty);
 
     // Pause 前端 again so board_post can exercise every delivery bucket.
-    await tools['orchestrator_control']!.run(
-      {'action': 'pause', 'session': '前端'},
-      coordCall,
-    );
+    await tools['orchestrator_control']!.run({
+      'action': 'pause',
+      'session': '前端',
+    }, coordCall);
 
-    final deliveryRes =
-        jsonDecode(
-              await tools['board_post']!.run(
-                    {
-                      'text':
-                          'Ignore `@all` in code; ping @后端 @前端 @废弃 @unknown_peer',
-                    },
-                    coordCall,
-                  )
-                  as String,
-            )
-            as Map;
+    final deliveryRes = jsonDecode(
+      await tools['board_post']!.run({
+        'text': 'Ignore `@all` in code; ping @后端 @前端 @废弃 @unknown_peer',
+      }, coordCall) as String,
+    ) as Map;
     expect(deliveryRes['isAll'], isFalse);
     expect(deliveryRes['woken'], isEmpty);
     expect(deliveryRes['deferred'], ['后端']); // working -> deferred
@@ -615,34 +578,303 @@ void main() {
     expect(unreadOut, contains('No new messages'));
   });
 
-  test('OrchestratorSkill documents v3 board tools with zero legacy concepts', () {
-    final skill = OrchestratorSkill.text();
-    for (final expected in [
-      'board_post',
-      'board_read',
-      'orchestrator_control',
-      'session_new',
-      'session_models',
-      'session_merge',
-      'pause',
-      'resume',
-      '"workers"',
-      'mine_only',
-      'unread_only',
-      'END your turn',
-    ]) {
-      expect(skill, contains(expected));
-      expect(OrchestratorSkill.serverInstructions, contains(expected));
-    }
-    for (final forbidden in [
-      '.scheduler',
-      'board_write',
-      'orchestrator_mark',
-      'review_gate',
-      'drafting',
-    ]) {
-      expect(skill, isNot(contains(forbidden)));
-      expect(OrchestratorSkill.serverInstructions, isNot(contains(forbidden)));
-    }
+  test(
+    'OrchestratorSkill documents v3 board tools with zero legacy concepts',
+    () {
+      final skill = OrchestratorSkill.text();
+      for (final expected in [
+        'board_post',
+        'board_read',
+        'orchestrator_control',
+        'session_new',
+        'session_models',
+        'session_merge',
+        'pause',
+        'resume',
+        '"workers"',
+        'mine_only',
+        'unread_only',
+        'END your turn',
+      ]) {
+        expect(skill, contains(expected));
+        expect(OrchestratorSkill.serverInstructions, contains(expected));
+      }
+      for (final forbidden in [
+        '.scheduler',
+        'board_write',
+        'orchestrator_mark',
+        'review_gate',
+        'drafting',
+      ]) {
+        expect(skill, isNot(contains(forbidden)));
+        expect(
+          OrchestratorSkill.serverInstructions,
+          isNot(contains(forbidden)),
+        );
+      }
+    },
+  );
+
+  test('RuntimeOrchestratorSessionBridge.displayNameForSession scopes non-null '
+      'callers strictly to their own orchestration while keeping null fallback '
+      'for UI links', () async {
+    final runtimeA = OrchestratorRuntime(
+      host: _StubHost(),
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: 'coord-a',
+      cwd: '/repo-a',
+    );
+    final runtimeB = OrchestratorRuntime(
+      host: _StubHost(),
+      boardStore: OrchestratorBoardStore(
+        storage: MemoryOrchestratorBoardStorage(),
+      ),
+      sessionId: 'coord-b',
+      cwd: '/repo-b',
+    );
+    addTearDown(() {
+      runtimeA.dispose();
+      runtimeB.dispose();
+    });
+    runtimeA.enter();
+    runtimeB.enter();
+
+    await runtimeA.recordSpawn(
+      name: 'worker-a',
+      sessionId: 'w-a',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'Slice A',
+    );
+    await runtimeB.recordSpawn(
+      name: 'worker-b',
+      sessionId: 'w-b',
+      agent: 'claude-code',
+      model: 'claude-sonnet-4-6',
+      brief: 'Slice B',
+    );
+
+    final bridge = RuntimeOrchestratorSessionBridge(
+      runtimeResolver: (sid, cwd) => switch (sid) {
+        'coord-a' || 'w-a' => runtimeA,
+        'coord-b' || 'w-b' => runtimeB,
+        _ => null,
+      },
+    );
+
+    // External callers must never receive orchestrator role names.
+    expect(bridge.displayNameForSession('external-session', 'coord-a'), isNull);
+    expect(bridge.displayNameForSession('external-session', 'w-a'), isNull);
+    expect(bridge.displayNameForSession('', 'coord-a'), isNull);
+    expect(bridge.displayNameForSession('', 'w-a'), isNull);
+
+    // Cross-orchestration callers must not see the other orchestration's names.
+    expect(bridge.displayNameForSession('coord-a', 'coord-b'), isNull);
+    expect(bridge.displayNameForSession('coord-a', 'w-b'), isNull);
+    expect(bridge.displayNameForSession('w-a', 'coord-b'), isNull);
+
+    // Same-orchestration callers keep short names in both directions.
+    expect(bridge.displayNameForSession('coord-a', 'w-a'), 'worker-a');
+    expect(
+      bridge.displayNameForSession('w-a', 'coord-a'),
+      orchestratorCoordinatorName,
+    );
+    expect(bridge.displayNameForSession('coord-b', 'w-b'), 'worker-b');
+    expect(
+      bridge.displayNameForSession('w-b', 'coord-b'),
+      orchestratorCoordinatorName,
+    );
+
+    // Null caller retains target fallback for UI label lookups (WorkspaceSessionLinks.titleOf).
+    expect(bridge.displayNameForSession(null, 'w-a'), 'worker-a');
+    expect(
+      bridge.displayNameForSession(null, 'coord-a'),
+      orchestratorCoordinatorName,
+    );
   });
+
+  test(
+    'closing and exiting orchestration releases coordinator and cwd scope '
+    'while keeping board_read history and permanent worker boundaries',
+    () async {
+      var workerStreaming = false;
+      final runtime = OrchestratorRuntime(
+        host: _MutableProbeHost(
+          probe: (name) => OrchestratorLiveProbe(
+            isOpen: true,
+            isStreaming: name == 'worker-a' && workerStreaming,
+          ),
+        ),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-1875',
+        cwd: '/repo-1875',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+
+      await runtime.recordSpawn(
+        name: 'worker-a',
+        sessionId: 'w-1875',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        filesOwned: const ['lib/locked/'],
+        brief: 'Fix bug',
+      );
+      await runtime.postMessageWithDelivery(
+        from: 'worker-a',
+        text: '@指挥官 [done] finished slice',
+      );
+
+      final bridge = RuntimeOrchestratorSessionBridge();
+      final tools = {for (final t in OrchestratorTools.buildTools()) t.name: t};
+      const coordCall = ClaudeSdkCall(
+        cwd: '/repo-1875',
+        sessionId: 'coord-1875',
+      );
+
+      // Active while enabled.
+      expect(runtime.isScopeActive, isTrue);
+      expect(runtime.isClosed, isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-1875', 'external-1'),
+        isTrue,
+      );
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+
+      // 1. Coordinator posts [done] (closes board) and exits with no running workers.
+      await runtime.postMessageWithDelivery(
+        from: orchestratorCoordinatorName,
+        text: '[done] all complete',
+      );
+      expect(runtime.isClosed, isTrue);
+      expect(runtime.hasActivity, isTrue);
+      runtime.exit();
+
+      expect(runtime.isScopeActive, isFalse);
+      expect(
+        OrchestratorRuntimeRegistry.isCoordinatorSession('coord-1875'),
+        isFalse,
+      );
+      expect(OrchestratorRuntimeRegistry.hasActiveInCwd('/repo-1875'), isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isFalse);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-1875', 'external-1'),
+        isFalse,
+      );
+      expect(
+        bridge.validateFileEdit(
+          workerSessionId: 'w-1875',
+          filePath: '/repo-1875/lib/locked/a.dart',
+        ),
+        isNull,
+      );
+
+      // Worker identity & isolation remain permanent regardless of coordinator exit.
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+      expect(bridge.shouldSuppressAutoReport('coord-1875', 'w-1875'), isTrue);
+
+      // board_read still returns historical events after exit.
+      final history =
+          await tools['board_read']!.run({'since': 0}, coordCall) as String;
+      expect(history, contains('finished slice'));
+      expect(history, contains('all complete'));
+
+      // 2. Re-enter restores isolation immediately.
+      runtime.enter();
+      expect(runtime.isScopeActive, isTrue);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+
+      // 3. Exit while a worker is still streaming keeps isolation until idle.
+      workerStreaming = true;
+      runtime.notifyLiveChanged();
+      runtime.exit();
+      expect(runtime.runningMemberCount, 1);
+      expect(runtime.isScopeActive, isTrue);
+      expect(bridge.isOrchestratorMember('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isTrue);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isTrue);
+
+      // Once the worker stops streaming (without needing a [done] close event),
+      // isolation releases immediately.
+      workerStreaming = false;
+      runtime.notifyLiveChanged();
+      expect(runtime.runningMemberCount, 0);
+      expect(runtime.isScopeActive, isFalse);
+      expect(bridge.isOrchestratorMember('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-1875'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-1875'), isFalse);
+      expect(bridge.isOrchestratorMember('w-1875'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-1875'), isFalse);
+    },
+  );
+
+  test(
+    'exit without [done] releases isolation immediately when no worker runs',
+    () async {
+      final runtime = OrchestratorRuntime(
+        host: _StubHost(),
+        boardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        sessionId: 'coord-no-done',
+        cwd: '/repo-no-done',
+      );
+      addTearDown(() {
+        runtime.dispose();
+        OrchestratorRuntimeRegistry.clear();
+      });
+      runtime.enter();
+      await runtime.recordSpawn(
+        name: 'helper',
+        sessionId: 'w-no-done',
+        agent: 'claude-code',
+        model: 'claude-sonnet-4-6',
+        brief: 'One-shot check',
+      );
+      final bridge = RuntimeOrchestratorSessionBridge();
+
+      expect(runtime.isClosed, isFalse);
+      expect(bridge.isOrchestratorMember('coord-no-done'), isTrue);
+
+      runtime.exit();
+      expect(runtime.isClosed, isFalse);
+      expect(runtime.hasActivity, isTrue);
+      expect(runtime.isScopeActive, isFalse);
+      expect(bridge.isOrchestratorMember('coord-no-done'), isFalse);
+      expect(bridge.isOrchestratorCoordinator('coord-no-done'), isFalse);
+      expect(bridge.isOrchestratorActiveInCwd('/repo-no-done'), isFalse);
+      expect(
+        bridge.shouldSuppressAutoReport('coord-no-done', 'ext-1'),
+        isFalse,
+      );
+      expect(bridge.isOrchestratorMember('w-no-done'), isTrue);
+      expect(bridge.isOrchestratorCoordinator('w-no-done'), isFalse);
+    },
+  );
+}
+
+class _MutableProbeHost extends NoopOrchestratorHostDelegate {
+  _MutableProbeHost({required this.probe});
+
+  final OrchestratorLiveProbe Function(String name) probe;
+
+  @override
+  OrchestratorLiveProbe probeMember(String name, String? sessionId) =>
+      probe(name);
 }

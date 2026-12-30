@@ -58,6 +58,7 @@ import 'package:baocode/usage/usage_ledger.dart';
 import 'package:baocode/usage/usage_record.dart';
 import 'package:baocode/workspace/islands.dart';
 import 'package:baocode/workspace/preference_store.dart';
+import 'package:baocode/workspace/workspace.dart' show Project;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
@@ -2800,7 +2801,7 @@ void main() {
       '[notes](<docs/release notes.md>).',
       texts: {'/p/lib/chat_screen.dart': _lines(10, 'screen line')},
     );
-    _tapSpan(tester, 'the screen');
+    _tapSpan(tester, 'chat_screen.dart');
     await tester.pumpAndSettle();
     final tab = _active(panel, session)!;
     expect(tab.path, '/p/lib/chat_screen.dart');
@@ -2809,7 +2810,7 @@ void main() {
     final edited = _edited(tester);
     expect(edited.selection.baseOffset, edited.text.indexOf('screen line 4'));
 
-    _tapSpan(tester, 'notes');
+    _tapSpan(tester, 'release notes.md');
     await tester.pumpAndSettle();
     expect(_active(panel, session)!.path, '/p/docs/release notes.md');
   });
@@ -2824,7 +2825,7 @@ void main() {
     );
     expect(_span(tester, 'lib/missing.dart')?.recognizer, isNull);
     expect(_span(tester, 'setState()')?.recognizer, isNull);
-    _tapSpan(tester, 'lib/main.dart:12');
+    _tapSpan(tester, 'main.dart');
     await tester.pumpAndSettle();
     final tab = _active(panel, session)!;
     expect(tab.path, '/p/lib/main.dart');
@@ -2839,9 +2840,9 @@ void main() {
       '`/etc/hosts` and [the site](https://baocode.dev).',
       texts: {'/etc/hosts': 'x', '/outside/key.pem': 'x'},
     );
-    expect(_span(tester, 'key')?.recognizer, isNotNull);
+    expect(_span(tester, 'key.pem')?.recognizer, isNotNull);
     expect(_span(tester, 'passwd')?.recognizer, isNotNull);
-    expect(_span(tester, '/etc/hosts')?.recognizer, isNotNull);
+    expect(_span(tester, 'hosts')?.recognizer, isNotNull);
     // The web link keeps its own (the browser's), which no file takes.
     expect(_span(tester, 'the site')?.recognizer, isA<TapGestureRecognizer>());
     final scope = tester.element(find.byType(MarkdownView));
@@ -2851,7 +2852,7 @@ void main() {
     );
     expect(panel.shown, isFalse);
     expect(_active(panel, session), isNull);
-    _tapSpan(tester, '/etc/hosts');
+    _tapSpan(tester, 'hosts');
     await tester.pumpAndSettle();
     expect(_active(panel, session)!.path, '/etc/hosts');
   });
@@ -3022,14 +3023,10 @@ void main() {
       // Room enough: the column in the middle, as without the rail.
       expect(composer.center.dx, closeTo(chat.center.dx, 0.5));
       // As far under the row along the top of its card as in from its
-      // right; that row at the top under Windows' header, none over it.
+      // right; both macOS and Windows put the window title bar above the card.
       expect(
         rail.top - chat.top,
-        (defaultTargetPlatform == TargetPlatform.windows
-                ? 0
-                : AppMetrics.titleBarHeight) +
-            ChatScreen.cardHeaderHeight +
-            AgentSidePanelArea.railRight,
+        ChatScreen.cardHeaderHeight + AgentSidePanelArea.railRight,
       );
 
       // A narrow window has no room to spare: no rail.
@@ -3749,6 +3746,156 @@ void main() {
       expect(panel.focusNode.hasPrimaryFocus, isTrue);
     },
   );
+
+  testWidgets('single-pane side panel visibility is isolated per session '
+      'across same-project and cross-project switches', (tester) async {
+    final workspace = await pumpLoaded(
+      tester,
+      preferences: MemoryPreferenceStore({
+        'sidePanel': {'shown': true, 'width': 520.0},
+      }),
+    );
+    await tester.pumpAndSettle();
+    final first = workspace.current!;
+    final same = workspace.threads.firstWhere(
+      (thread) => thread.project == first.project && !identical(thread, first),
+    );
+    bool toggleShown() =>
+        tester.widget<SidePanelToggle>(find.byType(SidePanelToggle)).shown;
+
+    // Restored shown state applies to the initial session only.
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    expect(toggleShown(), isTrue);
+
+    workspace.select(same);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    expect(toggleShown(), isFalse);
+
+    final other = workspace.create(
+      project: const Project('other', '/tmp/other'),
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    expect(toggleShown(), isFalse);
+
+    // Opening on the second session does not open the third, and hiding on
+    // the second does not hide the first.
+    await tester.tap(find.byType(SidePanelToggle));
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    workspace.select(same);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
+    workspace.select(other);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    await tester.tap(find.byType(SidePanelToggle));
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsNothing);
+
+    workspace.select(first);
+    await tester.pumpAndSettle();
+    expect(find.byType(AgentSidePanelView), findsOneWidget);
+    expect(toggleShown(), isTrue);
+  });
+
+  test('AgentSidePanel seeds restored visibility once and persists only in '
+      'single-pane mode', () {
+    final first = Object();
+    final second = Object();
+    Object? active = first;
+    var singlePane = true;
+    var saves = 0;
+    final panel = AgentSidePanel(onSave: () => saves += 1)
+      ..pane = (() => active)
+      ..singlePane = (() => singlePane);
+    addTearDown(panel.dispose);
+
+    // Restored before an active conversation exists, then seeded once; touching
+    // an inactive session beforehand does not swallow the pending restore.
+    panel.pane = null;
+    panel.restore({'shown': true});
+    panel.setShownIn(second, false);
+    panel.pane = () => active;
+    expect(panel.shownIn(first), isFalse);
+    panel.applyRestoredShown(first);
+    expect(panel.shownIn(first), isTrue);
+    expect(panel.shownIn(second), isFalse);
+    panel.applyRestoredShown(second);
+    expect(panel.shownIn(second), isFalse);
+
+    // Single-pane layout state reads the window's gaveWay entry.
+    panel.setGaveWay(null, true);
+    expect(panel.givenWay, isTrue);
+    panel.setGaveWay(null, false);
+    expect(panel.givenWay, isFalse);
+
+    // Single-pane changes persist to toJson()['shown'].
+    saves = 0;
+    panel.hide();
+    expect(panel.isShown, isFalse);
+    expect(panel.toJson()['shown'], isFalse);
+    expect(saves, 1);
+
+    // Split-pane changes keep the window's kept value intact.
+    singlePane = false;
+    active = second;
+    saves = 0;
+    panel.show();
+    expect(panel.shownIn(second), isTrue);
+    expect(panel.toJson()['shown'], isFalse);
+    expect(saves, 0);
+  });
+
+  test('single-pane open with listAway keeps the list hidden until shown '
+      'or switched explicitly', () {
+    final first = Object();
+    final panel = AgentSidePanel()
+      ..pane = (() => first)
+      ..singlePane = (() => true);
+    addTearDown(panel.dispose);
+
+    expect(panel.listShown, isTrue);
+
+    panel.open(first, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.shown, isTrue);
+    expect(panel.isShown, isTrue);
+    expect(panel.shownIn(first), isTrue);
+    expect(panel.listShown, isFalse);
+
+    panel.hide();
+    panel.show();
+    expect(panel.listShown, isTrue);
+
+    panel.open(first, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.listShown, isFalse);
+
+    panel.showSection(first, SidePanelSection.changes);
+    expect(panel.listShown, isTrue);
+  });
+
+  test('open with listAway false clears stale listAway when hidden, '
+      'and keeps list away when panel is already shown', () {
+    final session = Object();
+    final panel = AgentSidePanel();
+    addTearDown(panel.dispose);
+
+    panel.open(session, const FileOpenRequest('/p/a.dart'), listAway: true);
+    expect(panel.shown, isTrue);
+    expect(panel.listShown, isFalse);
+
+    // Still shown (e.g. Go to Definition inside a link preview): stays away.
+    panel.open(session, const FileOpenRequest('/p/b.dart'));
+    expect(panel.listShown, isFalse);
+
+    // Closing the panel and opening with listAway: false clears stale flag.
+    panel.hide();
+    expect(panel.shown, isFalse);
+    panel.open(session, const FileOpenRequest('/p/c.dart'));
+    expect(panel.shown, isTrue);
+    expect(panel.listShown, isTrue);
+  });
 }
 
 /// A conversation the kernel has given its id.

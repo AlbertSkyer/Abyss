@@ -1,10 +1,13 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 
 import '../bots/bot_tools.dart';
 import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
+import '../chat/composer/composer_embeds.dart'
+    show sessionReferenceText, sessionReferencesIn;
 import '../ide/git/git_checkout.dart' show ideSanitizeBranchName;
 import '../ide/git/git_model.dart' show ideWorktreeOf;
 import '../ide/git/git_service.dart';
@@ -17,6 +20,7 @@ import '../kernel/claude_code/claude_sdk_tools.dart';
 import '../kernel/kernel_types.dart';
 import '../platform/app_edition.dart';
 import '../remote/project_host.dart';
+import '../remote/remote_location.dart';
 import '../remote/remote_services.dart' show remoteGitService;
 import '../remote/ssh_host.dart' show SshHost;
 import '../usage/usage_ledger.dart';
@@ -99,7 +103,9 @@ abstract final class SessionTools {
       'whole reply: hand out the work, go on with your own, and take up each '
       'report as it comes rather than waiting (session_wait only when there '
       'is nothing else to do). Only the user answers what one waits on them '
-      'for: tell them. session_changes lists the files one edited, to '
+      'for: tell them. session_read inspects another conversation (including '
+      '[Session <id>: ...] references in user messages) without waking it; '
+      'session_changes lists the files one edited, to '
       'check its work; session_rename updates a conversation\'s title '
       'without waking or interrupting it; session_models, the models one '
       'can be on, as the user picks them.';
@@ -128,6 +134,12 @@ abstract final class SessionTools {
   /// Conversations these tools started, with the note told them of it: what
   /// session_read says of where their first task came from.
   static final Map<AgentThread, String> _origins = Map.identity();
+
+  /// Delay before an idle background `session_new` conversation with no
+  /// attached UI view (`hasView == false`) automatically releases its kernel
+  /// runtime to reclaim memory and MCP child processes (overridable in tests).
+  @visibleForTesting
+  static Duration backgroundIdleReleaseDelay = const Duration(seconds: 60);
 
   /// Worktrees created via `session_new`, by thread, for `session_merge`.
   static final Map<AgentThread, ({String path, String branch})> _worktrees =
@@ -159,6 +171,9 @@ abstract final class SessionTools {
 
   static const _resendAfter = Duration(minutes: 10);
 
+  /// Minimum length required to resolve a session by a unique ID prefix.
+  static const minShortPrefixLength = 8;
+
   /// A reply read whole: long enough for an agent's report.
   static const _whole = 20000;
 
@@ -178,6 +193,281 @@ abstract final class SessionTools {
     );
   }
 
+  static List<String> _referenceNotesOf(AgentThread sender, String text) {
+    final workspace = _workspace;
+    if (workspace == null) return const [];
+    return referenceNotes(workspace, sender, text);
+  }
+
+  static bool _isSameOrchestrationThread(String? callerId, AgentThread thread) {
+    final bridge = orchestratorBridge;
+    if (bridge == null || callerId == null) return false;
+    final tid = thread.id;
+    if (tid != null && bridge.isSameOrchestration(callerId, tid)) {
+      return true;
+    }
+    final fallbackId = BotTools.idOf(thread);
+    if (fallbackId != tid && bridge.isSameOrchestration(callerId, fallbackId)) {
+      return true;
+    }
+    return false;
+  }
+
+  static final _reminderTagPattern = RegExp(
+    r'<\s*/?\s*system-reminder\b(?:[^>]*>)?',
+    caseSensitive: false,
+  );
+
+  // C0 control characters (excluding \n and \t for multiline text) + DEL +
+  // Unicode Bidi control characters (U+202A–U+202E, U+2066–U+2069).
+  static final _unsafeControls = RegExp(
+    r'[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F\u202A-\u202E\u2066-\u2069]',
+  );
+
+  static final _singleLineWhitespace = RegExp(r'[\r\n\t]+');
+
+  /// Neutralizes `<system-reminder>` / `</system-reminder >` tags, C0 control
+  /// characters, and Unicode Bidi controls for multiline excerpt lines.
+  /// Controls are stripped first so split tags (e.g. `</system-\u0000reminder>`)
+  /// cannot evade tag neutralization.
+  static String _escapeReminderMultiline(String value) => value
+      .replaceAll('\r\n', '\n')
+      .replaceAll('\r', '\n')
+      .replaceAll(_unsafeControls, '')
+      .replaceAllMapped(
+        _reminderTagPattern,
+        (m) => m[0]!.replaceFirst('<', '&lt;'),
+      );
+
+  /// Same as [_escapeReminderMultiline], plus flattens line breaks and tabs so
+  /// single-line fields cannot forge system lines inside `<system-reminder>`.
+  static String _escapeReminderSingleLine(String value) => value
+      .replaceAll(_singleLineWhitespace, ' ')
+      .replaceAll(_unsafeControls, '')
+      .replaceAllMapped(
+        _reminderTagPattern,
+        (m) => m[0]!.replaceFirst('<', '&lt;'),
+      )
+      .trim();
+
+  static String _quoteSessionId(String id) {
+    final clean = _escapeReminderSingleLine(id);
+    return '"${clean.replaceAll(r'\', r'\\').replaceAll('"', r'\"')}"';
+  }
+
+  static String _truncateText(String value, int maxChars) {
+    if (value.length <= maxChars) return value;
+    var end = maxChars;
+    if (end > 0 && (value.codeUnitAt(end - 1) & 0xFC00) == 0xD800) {
+      end--;
+    }
+    return '${value.substring(0, end)}…';
+  }
+
+  /// Builds `<system-reminder>` notes for any `[Session <id>: <title>]`
+  /// references in [text] sent from [sender].
+  ///
+  /// - When [sender] has `session_read` access to the target conversation, the
+  ///   note directs it to call `session_read` / `session_changes` on demand.
+  /// - Otherwise (e.g. `chat.sessionTools` off, a non-SDK kernel like Codex,
+  ///   or a coordinator session referencing a conversation outside its
+  ///   orchestration), the note attaches a bounded read-only excerpt from any
+  ///   in-memory transcript and/or the same-host transcript file path (never a
+  ///   cross-host or broken path).
+  /// - Background orchestrator workers never receive fallback excerpts or
+  ///   transcript paths for conversations outside their orchestration.
+  static List<String> referenceNotes(
+    Workspace workspace,
+    AgentThread sender,
+    String text,
+  ) {
+    if (!text.contains('[Session ')) return const [];
+    final refs = <String, String>{};
+    for (final ref in sessionReferencesIn(text)) {
+      refs.putIfAbsent(ref.id, () => ref.title);
+    }
+    if (refs.isEmpty) return const [];
+
+    final senderCwd =
+        (sender.isOpen ? sender.session.kernelContext.cwd : null) ??
+        sender.project.path;
+    final senderHost = RemoteLocation.hostOf(senderCwd);
+    final senderId = idOf(sender);
+    final bridge = orchestratorBridge;
+    final inOrchestration =
+        bridge != null && bridge.isOrchestratorMember(senderId);
+    final senderIsWorker =
+        workspace.isOrchestratorWorkerThread(sender) ||
+        (inOrchestration && !bridge.isOrchestratorCoordinator(senderId));
+    final offersSessionRead =
+        sender.isOpen &&
+        sender.session.exposesSdkTools &&
+        ClaudeSdkTools.offeredToolNamesFor(senderCwd).contains('session_read');
+
+    const maxRefs = 12;
+    const maxTotalChars = 6000;
+    const maxPreviewChars = 500;
+    const maxExcerptItems = 10;
+    const maxExcerptChars = 3000;
+    const maxItemChars = 500;
+    const omittedLine = '- … (additional referenced conversations omitted)';
+    const sectionBudget = maxTotalChars - omittedLine.length - 1;
+
+    final sections = <String>[];
+    var totalChars = 0;
+    var omitted = false;
+
+    for (final MapEntry(key: refId, value: refTitle) in refs.entries) {
+      AgentThread? target;
+      for (final thread in workspace.threads) {
+        if (_threadMatchesId(thread, refId)) {
+          target = thread;
+          break;
+        }
+      }
+      if (target == null ||
+          identical(target, sender) ||
+          workspace.isAppFolder(target.project.path)) {
+        continue;
+      }
+      final sameOrch = _isSameOrchestrationThread(senderId, target);
+      if (workspace.isOrchestratorWorkerThread(target) && !sameOrch) {
+        continue;
+      }
+      if (senderIsWorker && !sameOrch) {
+        continue;
+      }
+      final canonicalId = _escapeReminderSingleLine(target.id ?? '');
+      if (canonicalId.isEmpty) continue;
+
+      if (sections.length >= maxRefs) {
+        omitted = true;
+        break;
+      }
+      final sep = sections.isEmpty ? 0 : 1;
+      final remaining = sectionBudget - totalChars - sep;
+      if (remaining <= 0) {
+        omitted = true;
+        break;
+      }
+
+      final label = _escapeReminderSingleLine(
+        sessionReferenceText(
+          canonicalId,
+          refTitle.isNotEmpty ? refTitle : target.title,
+        ),
+      );
+      final projectInfo = _escapeReminderSingleLine(
+        '${target.project.name} (${target.project.path})',
+      );
+      final canReadViaTool =
+          offersSessionRead && (!inOrchestration || sameOrch);
+      String section;
+      if (canReadViaTool) {
+        final quotedId = _quoteSessionId(canonicalId);
+        section =
+            '- $label in $projectInfo: call `session_read` with '
+            '`session: $quotedId` to inspect its messages '
+            '(or `session_changes` for files it edited).';
+      } else {
+        final sameHost =
+            RemoteLocation.hostOf(target.project.path) == senderHost;
+        final rawPath = target.record?.path;
+        final cleanPath = rawPath == null
+            ? ''
+            : _escapeReminderSingleLine(rawPath);
+        final usablePath = sameHost && cleanPath.isNotEmpty ? cleanPath : null;
+        final buffer = StringBuffer('- $label in $projectInfo');
+        var wroteDetail = false;
+        var truncated = false;
+        if (target.isOpen && target.session.itemCount > 0) {
+          final session = target.session;
+          final excerptBudget = math.min(
+            maxExcerptChars,
+            math.max(0, remaining - buffer.length - 64),
+          );
+          final lines = <String>[];
+          var chars = 0;
+          for (var i = session.itemCount - 1; i >= 0; i--) {
+            final rawLine = BotTools.lineOf(
+              session.itemAt(i),
+              max: maxItemChars,
+            );
+            if (rawLine == null) continue;
+            final line = _escapeReminderMultiline(rawLine)
+                .replaceAll('\n', '\n  ');
+            final lineCost = line.length + 3;
+            if (lines.length >= maxExcerptItems ||
+                (lines.isNotEmpty && chars + lineCost > excerptBudget) ||
+                (lines.isEmpty && lineCost > excerptBudget)) {
+              truncated = true;
+              break;
+            }
+            lines.add(line);
+            chars += lineCost;
+          }
+          if (lines.isNotEmpty) {
+            wroteDetail = true;
+            buffer.write(
+              ':\n  Recent messages${truncated ? ' (latest excerpt)' : ''}:\n',
+            );
+            for (final line in lines.reversed) {
+              buffer
+                ..write('  ')
+                ..writeln(line);
+            }
+          }
+        }
+        if (usablePath != null && (!wroteDetail || truncated)) {
+          buffer.write(
+            wroteDetail
+                ? '  Transcript file: $usablePath'
+                : ': transcript file at $usablePath.',
+          );
+          wroteDetail = true;
+        }
+        if (!wroteDetail) {
+          final rawPreview = target.record?.lastUserMessage;
+          final lastPreview = rawPreview == null
+              ? ''
+              : _truncateText(
+                  _escapeReminderSingleLine(rawPreview),
+                  maxPreviewChars,
+                );
+          if (lastPreview.isNotEmpty) {
+            buffer.write(': latest user message: "$lastPreview"');
+          } else {
+            buffer.write(': no local transcript excerpt is available');
+          }
+          if (!SessionToolsSetting.current()) {
+            buffer.write(' (session tools are turned off in Settings).');
+          } else {
+            buffer.write('.');
+          }
+        }
+        section = buffer.toString().trimRight();
+      }
+
+      if (section.length > remaining) {
+        if (sections.isNotEmpty) {
+          omitted = true;
+          break;
+        }
+        section = _truncateText(section, math.max(1, remaining - 1));
+      }
+      sections.add(section);
+      totalChars += sep + section.length;
+    }
+    if (sections.isEmpty) return const [];
+    if (omitted) sections.add(omittedLine);
+    return [
+      '<system-reminder>The user referenced other BaoCode '
+          '${sections.length == 1 ? 'conversation' : 'conversations'}:\n'
+          '${sections.join('\n')}\n'
+          '</system-reminder>',
+    ];
+  }
+
   static String? _resolveParentForUsage(String session) =>
       orchestratorBridge?.parentSessionIdOf(session) ??
       _workspace?.orchestratorParentSessionIdOf(session);
@@ -194,8 +484,12 @@ abstract final class SessionTools {
           _onWorkerDirectMessage) {
         _workspace!.onOrchestratorWorkerUserMessage = null;
       }
+      if (_workspace?.sessionReferenceNotes == _referenceNotesOf) {
+        _workspace!.sessionReferenceNotes = null;
+      }
       _workspace = workspace;
       workspace.onOrchestratorWorkerUserMessage = _onWorkerDirectMessage;
+      workspace.sessionReferenceNotes = _referenceNotesOf;
       UsageLedger.parentSessionOf ??= _resolveParentForUsage;
       UsageLedger.childSessionsOf ??= _resolveChildrenForUsage;
       _reports?.dispose();
@@ -232,6 +526,9 @@ abstract final class SessionTools {
     ClaudeSdkTools.instruct(_feature, null);
     if (_workspace?.onOrchestratorWorkerUserMessage == _onWorkerDirectMessage) {
       _workspace!.onOrchestratorWorkerUserMessage = null;
+    }
+    if (_workspace?.sessionReferenceNotes == _referenceNotesOf) {
+      _workspace!.sessionReferenceNotes = null;
     }
     if (identical(UsageLedger.parentSessionOf, _resolveParentForUsage)) {
       UsageLedger.parentSessionOf = null;
@@ -273,20 +570,8 @@ abstract final class SessionTools {
     bool internal(AgentThread thread) =>
         workspace.isScratch(thread) || thread.session.kernelContext.chatOnly;
 
-    bool isSameOrchestrationThread(String? callerId, AgentThread thread) {
-      final bridge = orchestratorBridge;
-      if (bridge == null || callerId == null) return false;
-      final tid = thread.id;
-      if (tid != null && bridge.isSameOrchestration(callerId, tid)) {
-        return true;
-      }
-      final fallbackId = BotTools.idOf(thread);
-      if (fallbackId != tid &&
-          bridge.isSameOrchestration(callerId, fallbackId)) {
-        return true;
-      }
-      return false;
-    }
+    bool isSameOrchestrationThread(String? callerId, AgentThread thread) =>
+        _isSameOrchestrationThread(callerId, thread);
 
     /// The conversations listed, but the one asking and Abyss's internal
     /// children.
@@ -310,7 +595,7 @@ abstract final class SessionTools {
     AgentThread? findThreadById(String candidate) {
       for (final thread in workspace.threads) {
         if (internal(thread)) continue;
-        if (thread.id == candidate || BotTools.idOf(thread) == candidate) {
+        if (_threadMatchesId(thread, candidate)) {
           return thread;
         }
       }
@@ -323,7 +608,8 @@ abstract final class SessionTools {
       final inOrchestration =
           bridge != null && bridge.isOrchestratorMember(callerId);
       final raw = id is String ? id.trim() : null;
-      final resolved = (bridge != null && raw != null && raw.isNotEmpty)
+      final resolved =
+          (bridge != null && inOrchestration && raw != null && raw.isNotEmpty)
           ? bridge.resolveMemberSessionId(callerId, raw)
           : null;
 
@@ -354,8 +640,28 @@ abstract final class SessionTools {
           }
         }
       }
-      if (found == null && id is String) {
-        found = findThreadById(id);
+      if (found == null && raw != null && raw.isNotEmpty) {
+        found = findThreadById(raw);
+      }
+      if (found == null && raw != null && raw.isNotEmpty) {
+        final callerMatch = _matchesCallerQuery(workspace, call, raw);
+        if (callerMatch == _CallerMatch.exact) {
+          throw ArgumentError('That is this conversation.');
+        }
+        if (callerMatch == _CallerMatch.prefix) {
+          final prefixMatches = _prefixMatches(chats(call), raw);
+          if (prefixMatches.isNotEmpty) {
+            final caller = _callerOf(workspace, call);
+            throw StateError(
+              _formatAmbiguous(raw, [
+                ?caller,
+                ...prefixMatches,
+              ], extraId: caller == null ? call.sessionId : null),
+            );
+          }
+          throw ArgumentError('That is this conversation.');
+        }
+        return resolveThread(chats(call), raw);
       }
       if (found == null) {
         throw StateError('No session $id. List them with session_list.');
@@ -980,6 +1286,7 @@ abstract final class SessionTools {
           }
           _created[key] = (thread, now);
           _origins[thread] = origin;
+          _reports?.trackBackgroundSession(thread);
           return [
             'Started: ${BotTools.idOf(thread)} in ${project.name} '
                 '(${project.path})'
@@ -1484,16 +1791,29 @@ abstract final class SessionTools {
     return '<system-reminder>$trimmed</system-reminder>';
   }
 
-  static String _displayIdOf(String? callerSessionId, AgentThread thread) {
-    final raw = idOf(thread);
+  static String? _sameOrchestrationDisplayName(
+    String? callerSessionId,
+    AgentThread thread,
+  ) {
     final bridge = orchestratorBridge;
-    if (bridge == null) return raw;
-    return bridge.displayNameForSession(callerSessionId, raw) ??
-        (thread.id != null && thread.id != raw
-            ? bridge.displayNameForSession(callerSessionId, thread.id!)
-            : null) ??
-        raw;
+    if (bridge == null || callerSessionId == null || callerSessionId.isEmpty) {
+      return null;
+    }
+    final raw = idOf(thread);
+    if (bridge.isSameOrchestration(callerSessionId, raw)) {
+      return bridge.displayNameForSession(callerSessionId, raw);
+    }
+    final tid = thread.id;
+    if (tid != null &&
+        tid != raw &&
+        bridge.isSameOrchestration(callerSessionId, tid)) {
+      return bridge.displayNameForSession(callerSessionId, tid);
+    }
+    return null;
   }
+
+  static String _displayIdOf(String? callerSessionId, AgentThread thread) =>
+      _sameOrchestrationDisplayName(callerSessionId, thread) ?? idOf(thread);
 
   /// [text] to [thread] from the agent asking: as another agent's message,
   /// shown as such, with what the agent there should know of it. The one
@@ -1531,7 +1851,7 @@ abstract final class SessionTools {
     final targetId = idOf(thread);
     final fromLabel =
         bot ??
-        (callerInOrch
+        (callerInOrch && bridge.isSameOrchestration(targetId, callerId)
             ? bridge.displayNameForSession(targetId, callerId)
             : null) ??
         from?.title ??
@@ -1625,11 +1945,151 @@ abstract final class SessionTools {
   /// from run to run), else the one it goes by until then.
   static String idOf(AgentThread thread) => thread.id ?? BotTools.idOf(thread);
 
+  static bool _threadMatchesId(AgentThread thread, String id) {
+    if (id.isEmpty) return false;
+    if (thread.id == id) return true;
+    if (BotTools.idOf(thread) == id) return true;
+    return BotTools.syntheticAliasOf(thread) == id;
+  }
+
+  static Iterable<String> _idsOf(AgentThread thread) sync* {
+    final primary = thread.id;
+    if (primary != null && primary.isNotEmpty) yield primary;
+    final bridgeId = BotTools.idOf(thread);
+    if (bridgeId.isNotEmpty && bridgeId != primary) yield bridgeId;
+    final alias = BotTools.syntheticAliasOf(thread);
+    if (alias != null &&
+        alias.isNotEmpty &&
+        alias != primary &&
+        alias != bridgeId) {
+      yield alias;
+    }
+  }
+
+  /// Resolves [rawQuery] against [candidates] using a 3-tier deterministic
+  /// lookup shared by `session_*` and `bot_*` tools:
+  /// 1. Exact ID match (`thread.id`, `BotTools.idOf(thread)`, or synthetic
+  ///    `new-*` alias).
+  /// 2. Unique case-insensitive ID prefix match when length >=
+  ///    [minShortPrefixLength]. Synthetic `new-*` handles match only in Tier 1
+  ///    (never Tier 2 prefix match) so an archived/deleted `new-<run>-1` cannot
+  ///    prefix-match a live `new-<run>-10`.
+  /// 3. Unique case-insensitive exact title match.
+  ///
+  /// Throws a [StateError] listing matching candidates whenever tiers 2–3 are
+  /// ambiguous so callers never act on the wrong conversation.
+  static AgentThread resolveThread(
+    Iterable<AgentThread> candidates,
+    String rawQuery, {
+    String notFoundLabel = 'No session',
+  }) {
+    final query = rawQuery.trim();
+    if (query.isEmpty) {
+      throw StateError(
+        '$notFoundLabel $rawQuery. List them with session_list.',
+      );
+    }
+    final list = candidates is List<AgentThread>
+        ? candidates
+        : candidates.toList(growable: false);
+
+    // Tier 1: Exact ID match (including synthetic new-* aliases).
+    for (final thread in list) {
+      if (_threadMatchesId(thread, query)) return thread;
+    }
+
+    final lower = query.toLowerCase();
+
+    // Tier 2: Unique case-insensitive ID prefix match (8+ characters).
+    // Synthetic new-* handles are excluded from prefix matching so an archived
+    // or deleted new-<run>-1 never prefix-matches a live new-<run>-10.
+    final prefixMatches = _prefixMatches(list, query);
+    if (prefixMatches.length == 1) return prefixMatches.single;
+    if (prefixMatches.length > 1) {
+      throw StateError(_formatAmbiguous(query, prefixMatches));
+    }
+
+    // Tier 3: Unique case-insensitive exact title match.
+    final exactTitleMatches = [
+      for (final thread in list)
+        if (thread.title.trim().toLowerCase() == lower) thread,
+    ];
+    if (exactTitleMatches.length == 1) return exactTitleMatches.single;
+    if (exactTitleMatches.length > 1) {
+      throw StateError(_formatAmbiguous(query, exactTitleMatches));
+    }
+
+    throw StateError('$notFoundLabel $rawQuery. List them with session_list.');
+  }
+
+  static List<AgentThread> _prefixMatches(
+    Iterable<AgentThread> candidates,
+    String rawQuery,
+  ) {
+    final lower = rawQuery.trim().toLowerCase();
+    if (lower.length < minShortPrefixLength || lower.startsWith('new-')) {
+      return const [];
+    }
+    return [
+      for (final thread in candidates)
+        if (_idsOf(thread).any((id) {
+          final idLower = id.toLowerCase();
+          return !idLower.startsWith('new-') && idLower.startsWith(lower);
+        }))
+          thread,
+    ];
+  }
+
+  static String _formatAmbiguous(
+    String query,
+    List<AgentThread> matches, {
+    String? extraId,
+  }) {
+    const maxListed = 10;
+    final total = matches.length + (extraId == null ? 0 : 1);
+    final lines = [
+      'Ambiguous session "$query" matches $total conversations. '
+          'Specify a full or longer session id:',
+      if (extraId != null) '  $extraId | (this conversation)',
+      for (final thread in matches.take(maxListed))
+        '  ${idOf(thread)} | ${thread.project.name} | ${thread.title}',
+      if (matches.length > maxListed)
+        '  ... and ${matches.length - maxListed} more.',
+    ];
+    return lines.join('\n');
+  }
+
+  static _CallerMatch _matchesCallerQuery(
+    Workspace workspace,
+    ClaudeSdkCall call,
+    String rawQuery,
+  ) {
+    final query = rawQuery.trim();
+    if (query.isEmpty) return _CallerMatch.none;
+    final lower = query.toLowerCase();
+    final caller = _callerOf(workspace, call);
+    final ids = <String>{
+      if (call.sessionId case final sid? when sid.isNotEmpty) sid,
+      if (caller != null) ..._idsOf(caller),
+    };
+    if (ids.contains(query)) return _CallerMatch.exact;
+    if (lower.length >= minShortPrefixLength && !lower.startsWith('new-')) {
+      for (final id in ids) {
+        final idLower = id.toLowerCase();
+        if (!idLower.startsWith('new-') && idLower.startsWith(lower)) {
+          return _CallerMatch.prefix;
+        }
+      }
+    }
+    return _CallerMatch.none;
+  }
+
   /// The conversation [id] names ([idOf], the one it went by before its
   /// session started, or an orchestrator short name); null for none.
   static AgentThread? threadOf(Workspace workspace, String id) {
+    if (id.isEmpty) return null;
     for (final thread in workspace.threads) {
-      if (thread.id == id || BotTools.idOf(thread) == id) return thread;
+      if (_threadMatchesId(thread, id)) return thread;
     }
     final bridge = orchestratorBridge;
     if (bridge != null) {
@@ -1638,7 +2098,7 @@ abstract final class SessionTools {
           bridge.resolveMemberSessionId(null, id);
       if (resolved != null && resolved != id) {
         for (final thread in workspace.threads) {
-          if (thread.id == resolved || BotTools.idOf(thread) == resolved) {
+          if (_threadMatchesId(thread, resolved)) {
             return thread;
           }
         }
@@ -1647,29 +2107,49 @@ abstract final class SessionTools {
     return null;
   }
 
+  /// The child or peer conversation id referenced by [item] for the handed-work
+  /// strip (`session_new`, `session_send`, or `<agent-message>`), or `null` if
+  /// [item] carries no handed reference.
+  static String? handedIdOf(ChatItem item) => switch (item) {
+    ToolCallItem(tool: 'session_new', :final output?) => _started.firstMatch(
+      output,
+    )?[1],
+    ToolCallItem(tool: 'session_send', :final input) =>
+      switch (input['session']) {
+        final String id => id,
+        _ => null,
+      },
+    UserMessageItem(fromSession: final id?) => id,
+    _ => null,
+  };
+
+  /// Whether [item] is an in-flight `session_new` or `session_send` call whose
+  /// handed session id has not arrived yet and may populate in place without
+  /// changing [ChatSession.itemCount].
+  static bool isPendingHandedItem(ChatItem item) =>
+      item is ToolCallItem &&
+      handedIdOf(item) == null &&
+      ((item.tool == 'session_new' && item.output == null) ||
+          (item.tool == 'session_send' && item.status == ToolStatus.running));
+
   /// The conversations [session] handed work to (session_new,
   /// session_send) or heard from, in the order it first did: as its steps
   /// and messages say, from run to run.
   static List<AgentThread> handedFrom(
     ChatSession session,
-    Workspace workspace,
-  ) {
+    Workspace workspace, {
+    AgentThread? Function(String id)? lookup,
+  }) {
     final ids = <String>{};
     for (var i = 0; i < session.itemCount; i++) {
-      switch (session.itemAt(i)) {
-        case ToolCallItem(tool: 'session_new', :final output?):
-          if (_started.firstMatch(output)?[1] case final id?) ids.add(id);
-        case ToolCallItem(tool: 'session_send', :final input):
-          if (input['session'] case final String id) ids.add(id);
-        case UserMessageItem(fromSession: final id?):
-          ids.add(id);
-        default:
-      }
+      if (handedIdOf(session.itemAt(i)) case final id?) ids.add(id);
     }
+    if (ids.isEmpty) return const [];
+    final resolve = lookup ?? (String id) => threadOf(workspace, id);
+    final seen = Set<AgentThread>.identity();
     final threads = <AgentThread>[];
     for (final id in ids) {
-      if (threadOf(workspace, id) case final thread?
-          when !threads.contains(thread)) {
+      if (resolve(id) case final thread? when seen.add(thread)) {
         threads.add(thread);
       }
     }
@@ -1790,10 +2270,7 @@ abstract final class SessionTools {
     ChatSession session, {
     String? callerSessionId,
   }) {
-    final shortName = orchestratorBridge?.displayNameForSession(
-      callerSessionId,
-      idOf(thread),
-    );
+    final shortName = _sameOrchestrationDisplayName(callerSessionId, thread);
     final name = shortName ?? '${idOf(thread)} ("${thread.title}")';
     String reply() => switch (session.lastTurnReply) {
       final reply? => '\nIts reply:\n\n${_clip(reply, _whole)}',
@@ -1819,10 +2296,7 @@ abstract final class SessionTools {
     ChatSession session, {
     String? recipientSessionId,
   }) {
-    final shortName = orchestratorBridge?.displayNameForSession(
-      recipientSessionId,
-      idOf(thread),
-    );
+    final shortName = _sameOrchestrationDisplayName(recipientSessionId, thread);
     final name = shortName ?? '${idOf(thread)} ("${thread.title}")';
     final reply = switch (session.lastTurnReply) {
       final reply? => _clip(reply, _whole),
@@ -1972,10 +2446,83 @@ class _Reports {
   final List<(String, AgentThread, ({String text, String note}))> _undelivered =
       [];
 
+  /// Non-orchestrator background conversations spawned via `session_new` that
+  /// should release their idle kernel runtime once out of view.
+  final Set<AgentThread> _backgroundOwned = Set.identity();
+  final Map<AgentThread, Timer> _idleReleaseTimers = Map.identity();
+  bool _disposed = false;
+
   void follow(String by, AgentThread thread) {
     (mine[by] ??= {}).add(thread);
     (_told[thread] ??= {}).add(by);
     _was[thread] = _State.sent;
+    _cancelBackgroundRelease(thread);
+  }
+
+  void trackBackgroundSession(AgentThread thread) {
+    if (_disposed || workspace.isOrchestratorWorkerThread(thread)) return;
+    _backgroundOwned.add(thread);
+    _cancelBackgroundRelease(thread);
+    _syncBackgroundIdleRelease(thread, workspace.threads.toSet());
+  }
+
+  void _cancelBackgroundRelease(AgentThread thread) {
+    _idleReleaseTimers.remove(thread)?.cancel();
+  }
+
+  void _syncBackgroundIdleRelease(
+    AgentThread thread,
+    Set<AgentThread> liveThreads,
+  ) {
+    if (_disposed ||
+        !liveThreads.contains(thread) ||
+        thread.archived ||
+        workspace.isOrchestratorWorkerThread(thread) ||
+        !thread.isOpen ||
+        thread.session.isDisposed) {
+      _cancelBackgroundRelease(thread);
+      _backgroundOwned.remove(thread);
+      return;
+    }
+    final session = thread.session;
+    final state = SessionTools._stateOf(thread);
+    final busyOrViewed =
+        state == _State.running ||
+        state == _State.sent ||
+        state == _State.waiting ||
+        session.pendingInteraction != null ||
+        session.hasView;
+    if (busyOrViewed) {
+      _cancelBackgroundRelease(thread);
+      return;
+    }
+    if (_idleReleaseTimers.containsKey(thread)) return;
+    _idleReleaseTimers[thread] = Timer(
+      SessionTools.backgroundIdleReleaseDelay,
+      () {
+        _idleReleaseTimers.remove(thread);
+        if (_disposed) return;
+        if (!workspace.threads.contains(thread) || thread.archived) {
+          _backgroundOwned.remove(thread);
+          return;
+        }
+        if (!thread.isOpen || thread.session.isDisposed) {
+          _backgroundOwned.remove(thread);
+          return;
+        }
+        final currentSession = thread.session;
+        final currentState = SessionTools._stateOf(thread);
+        if (currentSession.hasView ||
+            currentSession.isStreaming ||
+            currentSession.pendingInteraction != null ||
+            currentState == _State.running ||
+            currentState == _State.sent ||
+            currentState == _State.waiting) {
+          return;
+        }
+        currentSession.release();
+      },
+    );
   }
 
   void unfollow(String by, AgentThread thread) {
@@ -2004,6 +2551,8 @@ class _Reports {
 
   void unwatch(AgentThread thread) {
     _forget(thread);
+    _cancelBackgroundRelease(thread);
+    _backgroundOwned.remove(thread);
     _undelivered.removeWhere((report) => identical(report.$2, thread));
     for (final set in mine.values) {
       set.remove(thread);
@@ -2045,6 +2594,12 @@ class _Reports {
       }
     }
     if (_told.isNotEmpty) _look();
+    if (_backgroundOwned.isNotEmpty) {
+      final liveThreads = workspace.threads.toSet();
+      for (final thread in List.of(_backgroundOwned)) {
+        _syncBackgroundIdleRelease(thread, liveThreads);
+      }
+    }
     if (_undelivered.isNotEmpty) scheduleMicrotask(_deliver);
   }
 
@@ -2104,9 +2659,8 @@ class _Reports {
       }
       _undelivered.remove(report);
       final fromId = SessionTools.idOf(from);
-      final bridge = SessionTools.orchestratorBridge;
       final displayName =
-          bridge?.displayNameForSession(to, fromId) ?? from.title;
+          SessionTools._sameOrchestrationDisplayName(to, from) ?? from.title;
       session.send(
         ComposerMessage(
           text: SessionTools.agentMessage(displayName, text, session: fromId),
@@ -2121,5 +2675,15 @@ class _Reports {
     }
   }
 
-  void dispose() => workspace.removeListener(_changed);
+  void dispose() {
+    _disposed = true;
+    for (final timer in _idleReleaseTimers.values) {
+      timer.cancel();
+    }
+    _idleReleaseTimers.clear();
+    _backgroundOwned.clear();
+    workspace.removeListener(_changed);
+  }
 }
+
+enum _CallerMatch { none, exact, prefix }

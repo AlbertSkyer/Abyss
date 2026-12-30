@@ -47,7 +47,7 @@ class _NoopPluginKernel with KernelEventSource implements AgentKernel {
   void restart() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   void dispose() {
@@ -131,29 +131,40 @@ void main() {
       },
     );
 
-    test('installPluginSkill writes into the edition Claude root', () async {
-      await installPluginSkill();
+    test(
+      'installPluginSkill writes into the edition managed skills dir',
+      () async {
+        await installPluginSkill();
 
-      final expectedRoot = AppEdition.isAbyss
-          ? p.join(fakeAbyssData.path, 'claude')
-          : fakeBaoClaude.path;
-      final expectedSkill = File(
-        p.join(expectedRoot, 'skills', 'baocode-plugins', 'SKILL.md'),
-      );
-      expect(expectedSkill.existsSync(), isTrue);
+        final expectedSkill = File(
+          p.join(
+            DataDirectory.current.bundledSkillsDir,
+            '.claude',
+            'skills',
+            'baocode-plugins',
+            'SKILL.md',
+          ),
+        );
+        expect(expectedSkill.existsSync(), isTrue);
 
-      if (AppEdition.isAbyss) {
-        expect(
-          File(
-            p.join(fakeBaoClaude.path, 'skills', 'baocode-plugins', 'SKILL.md'),
-          ).existsSync(),
-          isFalse,
-        );
-        expect(
-          Directory(p.join(fakeHome.path, '.claude')).existsSync(),
-          isFalse,
-        );
-      }
-    });
+        if (AppEdition.isAbyss) {
+          expect(
+            File(
+              p.join(
+                fakeBaoClaude.path,
+                'skills',
+                'baocode-plugins',
+                'SKILL.md',
+              ),
+            ).existsSync(),
+            isFalse,
+          );
+          expect(
+            Directory(p.join(fakeHome.path, '.claude')).existsSync(),
+            isFalse,
+          );
+        }
+      },
+    );
   });
 }

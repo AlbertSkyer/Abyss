@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:isolate';
@@ -19,9 +20,40 @@ import 'usage_trace.dart';
 /// TurnStatsFiles): another of the app's processes writing at once loses
 /// no line. Read off the UI isolate.
 class UsageFiles implements UsageStorage, SessionUsageStorage {
-  UsageFiles(this.directory);
+  UsageFiles(
+    this.directory, {
+    @visibleForTesting int maxPendingTraces = defaultMaxPendingTraces,
+    @visibleForTesting this.traceWriter,
+  }) : maxPendingTraces = maxPendingTraces < 1 ? 1 : maxPendingTraces;
+
+  /// Maximum number of trace payloads queued waiting for the serial writer.
+  /// When exceeded, the oldest pending entry is dropped to bound memory.
+  static const int defaultMaxPendingTraces = 8;
+
+  /// Chunk size fed to gzip during streaming trace compression (64 KiB) to
+  /// avoid multi-MB contiguous C++ heap allocations inside zlib.
+  static const int traceGzipChunkBytes = 64 * 1024;
 
   final String directory;
+
+  @visibleForTesting
+  final int maxPendingTraces;
+
+  @visibleForTesting
+  final Future<void> Function(String path, Map<String, Object?> trace)?
+  traceWriter;
+  final Queue<
+    ({String day, String id, String path, Map<String, Object?> trace})
+  >
+  _pendingTraces = Queue();
+  Future<void>? _traceDrain;
+  int _droppedTraceCount = 0;
+
+  @visibleForTesting
+  int get pendingTraceCount => _pendingTraces.length;
+
+  @visibleForTesting
+  int get droppedTraceCount => _droppedTraceCount;
 
   static final _dayFile = RegExp(r'^(\d{4}-\d{2}-\d{2})\.jsonl$');
 
@@ -102,6 +134,36 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
 
   // --- Per-session shards ---------------------------------------------------
 
+  /// Serializes intra-process off-isolate flushes, shard reads/syncs,
+  /// invalidations, rewrites, and deletes per canonical directory because
+  /// POSIX `fcntl` file locks are per-process and do not exclude sibling
+  /// isolates (and concurrent rename/replace can trigger sharing violations
+  /// on Windows).
+  static final Map<String, Future<void>> _dirQueues = {};
+
+  Future<T> _serialized<T>(Future<T> Function() work) {
+    final key = p.canonicalize(directory);
+    final previous = _dirQueues[key];
+    final result = (previous ?? Future<void>.value()).then((_) => work());
+    final marker = result.then<void>((_) {}, onError: (Object _) {});
+    _dirQueues[key] = marker;
+    unawaited(
+      marker.whenComplete(() {
+        if (identical(_dirQueues[key], marker)) _dirQueues.remove(key);
+      }),
+    );
+    return result;
+  }
+
+  static Future<List<UsageCall>> _runSyncAndReadSession(
+    String dir,
+    String session,
+    List<String> days, {
+    required bool costOnly,
+  }) => Isolate.run(
+    () => _syncAndReadSession(dir, session, days, costOnly: costOnly),
+  );
+
   @override
   Future<List<UsageCall>> readSession(
     String session,
@@ -110,8 +172,8 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }) {
     final dir = directory;
     final sorted = List<String>.of(days);
-    return Isolate.run(
-      () => _syncAndReadSession(dir, session, sorted, costOnly: false),
+    return _serialized(
+      () => _runSyncAndReadSession(dir, session, sorted, costOnly: false),
     );
   }
 
@@ -123,8 +185,8 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }) {
     final dir = directory;
     final sorted = List<String>.of(days);
-    return Isolate.run(
-      () => _syncAndReadSession(dir, session, sorted, costOnly: true),
+    return _serialized(
+      () => _runSyncAndReadSession(dir, session, sorted, costOnly: true),
     );
   }
 
@@ -185,7 +247,13 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }
 
   @override
-  Future<void> invalidateSessions({String? session, Set<String>? days}) async {
+  Future<void> invalidateSessions({String? session, Set<String>? days}) =>
+      _serialized(() => _invalidateSessionsImpl(session: session, days: days));
+
+  Future<void> _invalidateSessionsImpl({
+    String? session,
+    Set<String>? days,
+  }) async {
     final folder = _sessionsDir;
     if (!await folder.exists()) return;
     if (session != null) {
@@ -251,7 +319,9 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }
 
   @override
-  Future<void> delete(String day) async {
+  Future<void> delete(String day) => _serialized(() => _deleteImpl(day));
+
+  Future<void> _deleteImpl(String day) async {
     try {
       await _file(day).delete();
     } on FileSystemException {
@@ -260,7 +330,13 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }
 
   @override
-  Future<int> rewrite(String day, bool Function(UsageCall call) drop) async {
+  Future<int> rewrite(String day, bool Function(UsageCall call) drop) =>
+      _serialized(() => _rewriteImpl(day, drop));
+
+  Future<int> _rewriteImpl(
+    String day,
+    bool Function(UsageCall call) drop,
+  ) async {
     final file = _file(day);
     if (!await file.exists()) return 0;
     final open = await file.open(mode: FileMode.append);
@@ -308,27 +384,111 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   @override
   void writeTrace(String day, String id, Map<String, Object?> trace) {
     final path = _trace(day, id).path;
-    // Encoded and squeezed off the UI isolate: a request's whole context
-    // is megabytes.
+    if (_pendingTraces.length >= maxPendingTraces) {
+      final dropped = _pendingTraces.removeFirst();
+      _droppedTraceCount++;
+      debugPrint(
+        'Trace queue full ($maxPendingTraces), dropping oldest trace '
+        '${dropped.day}/${dropped.id}',
+      );
+    }
+    _pendingTraces.addLast((day: day, id: id, path: path, trace: trace));
+    _ensureTraceDrain();
+  }
+
+  /// Waits for all queued and in-flight trace writes to finish.
+  Future<void> flushTraces() async {
+    while (true) {
+      final pending = _traceDrain;
+      if (pending == null) return;
+      await pending;
+    }
+  }
+
+  void _ensureTraceDrain() {
+    if (_traceDrain != null) return;
+    final future = _drainTraceQueue();
+    _traceDrain = future;
     unawaited(
-      Isolate.run(() {
-        final file = File(path);
-        file.parent.createSync(recursive: true);
-        file.writeAsBytesSync(gzip.encode(utf8.encode(jsonEncode(trace))));
-      }).catchError((Object error) => debugPrint('Trace not kept: $error')),
+      future.whenComplete(() {
+        if (identical(_traceDrain, future)) _traceDrain = null;
+        if (_pendingTraces.isNotEmpty) _ensureTraceDrain();
+      }),
     );
+  }
+
+  Future<void> _drainTraceQueue() async {
+    while (_pendingTraces.isNotEmpty) {
+      final job = _pendingTraces.removeFirst();
+      try {
+        await _writeTraceJob(job.path, job.trace);
+      } on Object catch (error) {
+        debugPrint('Trace not kept: $error');
+      }
+    }
+  }
+
+  Future<void> _writeTraceJob(String path, Map<String, Object?> trace) {
+    final writer = traceWriter;
+    if (writer != null) return writer(path, trace);
+    return Isolate.run(() => writeTraceGzippedSync(path, trace));
+  }
+
+  /// Streams [trace] as JSON -> UTF-8 ([chunkBytes] slices) -> gzip directly
+  /// into a sibling `.tmp` file and atomically renames it into [path].
+  /// Closes the file descriptor and cleans up `.tmp` on any failure.
+  @visibleForTesting
+  static void writeTraceGzippedSync(
+    String path,
+    Map<String, Object?> trace, {
+    int chunkBytes = traceGzipChunkBytes,
+  }) {
+    final file = File(path);
+    file.parent.createSync(recursive: true);
+    final temp = _uniqueTempFile(file);
+    RandomAccessFile? open;
+    try {
+      open = temp.openSync(mode: FileMode.writeOnly);
+      final fileSink = _RandomAccessByteSink(open);
+      final gzipSink = gzip.encoder.startChunkedConversion(fileSink);
+      final jsonSink = JsonUtf8Encoder(
+        null,
+        null,
+        chunkBytes,
+      ).startChunkedConversion(gzipSink);
+      try {
+        jsonSink.add(trace);
+      } finally {
+        jsonSink.close();
+      }
+      open.flushSync();
+      open.closeSync();
+      open = null;
+      temp.renameSync(file.path);
+    } on Object {
+      try {
+        open?.closeSync();
+      } on Object {
+        // Best-effort close before deleting the temporary file.
+      }
+      _deleteQuietSync(temp);
+      rethrow;
+    }
   }
 
   @override
   Future<UsageTrace?> readTrace(String day, String id) {
     final path = _trace(day, id).path;
-    return Isolate.run(() {
+    return Isolate.run(() async {
       final file = File(path);
       if (!file.existsSync()) return null;
       try {
-        return UsageTrace.fromJson(
-          jsonDecode(utf8.decode(gzip.decode(file.readAsBytesSync()))),
-        );
+        final decoded = await file
+            .openRead()
+            .transform(gzip.decoder)
+            .transform(const Utf8Decoder(allowMalformed: true))
+            .join();
+        return UsageTrace.fromJson(jsonDecode(decoded));
       } on Object {
         return null;
       }
@@ -399,16 +559,72 @@ class UsageFiles implements UsageStorage, SessionUsageStorage {
   }
 
   @override
+  Future<UsageFlushResult> flushBatch(UsageFlushBatch batch) {
+    if (batch.isEmpty) {
+      return Future.value((failedDays: const <String>{}, indexFailed: false));
+    }
+    final dir = directory;
+    return _serialized(() => _runFlushBatch(dir, batch));
+  }
+
+  static Future<UsageFlushResult> _runFlushBatch(
+    String dir,
+    UsageFlushBatch batch,
+  ) => Isolate.run(() => _flushBatchSync(dir, batch));
+
+  @override
   void writeIndex(Map<String, Object?> index) {
+    _writeIndexChecked(index);
+  }
+
+  bool _writeIndexChecked(Map<String, Object?> index) {
     try {
       _index.parent.createSync(recursive: true);
-      final temp = File('${_index.path}.tmp')
-        ..writeAsStringSync(jsonEncode(index), flush: true);
-      temp.renameSync(_index.path);
+      final temp = _uniqueTempFile(_index);
+      try {
+        temp.writeAsStringSync(jsonEncode(index), flush: true);
+        temp.renameSync(_index.path);
+        return true;
+      } on FileSystemException {
+        _deleteQuietSync(temp);
+        rethrow;
+      }
     } on FileSystemException catch (error) {
       debugPrint('Usage index not kept: $error');
+      return false;
     }
   }
+}
+
+UsageFlushResult _flushBatchSync(String directory, UsageFlushBatch batch) {
+  final files = UsageFiles(directory);
+  final failedDays = <String>{};
+  for (final MapEntry(:key, :value) in batch.unwritten.entries) {
+    final span = files.appendDayMeasured(key, value);
+    if (span == null) {
+      if (value.isNotEmpty) failedDays.add(key);
+      continue;
+    }
+    final sessionBuckets = batch.bySession[key];
+    if (sessionBuckets != null) {
+      for (final MapEntry(key: session, value: bucket)
+          in sessionBuckets.entries) {
+        files.appendSession(
+          session,
+          day: key,
+          lines: bucket.lines,
+          calls: bucket.calls,
+          dayOffsetBefore: span.before,
+          dayOffsetAfter: span.after,
+        );
+      }
+    }
+  }
+  var indexFailed = false;
+  if (batch.index case final index?) {
+    indexFailed = !files._writeIndexChecked(index);
+  }
+  return (failedDays: failedDays, indexFailed: indexFailed);
 }
 
 UsageStorage usageStorageIn(String directory) => UsageFiles(directory);
@@ -464,25 +680,45 @@ _ShardMeta? _readMeta(File file, {String? expectedSession}) {
   }
 }
 
+int _tempSeq = 0;
+
+File _uniqueTempFile(File file) =>
+    File('${file.path}.$pid.${Isolate.current.hashCode}.${_tempSeq++}.tmp');
+
 void _writeMetaAtomic(File file, _ShardMeta meta) {
   file.parent.createSync(recursive: true);
-  final temp = File('${file.path}.$pid.tmp')
-    ..writeAsStringSync(jsonEncode(meta.toJson()), flush: true);
-  temp.renameSync(file.path);
+  final temp = _uniqueTempFile(file);
+  try {
+    temp.writeAsStringSync(jsonEncode(meta.toJson()), flush: true);
+    temp.renameSync(file.path);
+  } on FileSystemException {
+    _deleteQuietSync(temp);
+    rethrow;
+  }
 }
 
 void _writeTextAtomic(File file, String text) {
   file.parent.createSync(recursive: true);
-  final temp = File('${file.path}.$pid.tmp')
-    ..writeAsStringSync(text, flush: true);
-  temp.renameSync(file.path);
+  final temp = _uniqueTempFile(file);
+  try {
+    temp.writeAsStringSync(text, flush: true);
+    temp.renameSync(file.path);
+  } on FileSystemException {
+    _deleteQuietSync(temp);
+    rethrow;
+  }
 }
 
 void _writeBytesAtomic(File file, Uint8List bytes) {
   file.parent.createSync(recursive: true);
-  final temp = File('${file.path}.$pid.tmp')
-    ..writeAsBytesSync(bytes, flush: true);
-  temp.renameSync(file.path);
+  final temp = _uniqueTempFile(file);
+  try {
+    temp.writeAsBytesSync(bytes, flush: true);
+    temp.renameSync(file.path);
+  } on FileSystemException {
+    _deleteQuietSync(temp);
+    rethrow;
+  }
 }
 
 void _appendTextLocked(File file, String text) {
@@ -1175,4 +1411,25 @@ class _CostReader {
     _offset += len;
     return s;
   }
+}
+
+/// Writes compressed byte chunks directly to an open [RandomAccessFile]
+/// without buffering the entire payload in memory.
+class _RandomAccessByteSink extends ByteConversionSinkBase {
+  _RandomAccessByteSink(this._file);
+
+  final RandomAccessFile _file;
+
+  @override
+  void add(List<int> chunk) {
+    if (chunk.isNotEmpty) _file.writeFromSync(chunk);
+  }
+
+  @override
+  void addSlice(List<int> chunk, int start, int end, bool isLast) {
+    if (end > start) _file.writeFromSync(chunk, start, end);
+  }
+
+  @override
+  void close() {}
 }

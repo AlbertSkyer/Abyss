@@ -207,6 +207,8 @@ class RemoteHello {
     required this.dataDir,
     this.edition = 'BaoCode',
     this.claudeConfigDir = '',
+    this.muxPort,
+    this.muxToken,
   });
 
   factory RemoteHello.fromJson(Map<String, Object?> json) => RemoteHello(
@@ -220,6 +222,8 @@ class RemoteHello {
     dataDir: json['dataDir'] as String? ?? '',
     edition: json['edition'] as String? ?? 'BaoCode',
     claudeConfigDir: json['claudeConfigDir'] as String? ?? '',
+    muxPort: json['muxPort'] as int?,
+    muxToken: json['muxToken'] as String?,
   );
 
   /// [RemoteProtocol.version] of the server.
@@ -246,6 +250,13 @@ class RemoteHello {
   /// Where Claude Code keeps its state on the host, as resolved by the server.
   final String claudeConfigDir;
 
+  /// Optional loopback port for `baocode-server`'s binary multiplexing socket
+  /// (`--mux-port`). Null when mux is disabled.
+  final int? muxPort;
+
+  /// Optional bearer token required on the first line of each mux connection.
+  final String? muxToken;
+
   Map<String, Object?> toJson() => {
     'protocol': protocol,
     'version': version,
@@ -255,6 +266,8 @@ class RemoteHello {
     'dataDir': dataDir,
     'edition': edition,
     'claudeConfigDir': claudeConfigDir,
+    if (muxPort != null) 'muxPort': muxPort,
+    if (muxToken != null) 'muxToken': muxToken,
   };
 }
 

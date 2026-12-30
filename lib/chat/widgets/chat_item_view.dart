@@ -33,6 +33,7 @@ class ChatItemView extends StatelessWidget {
     this.liveTodo = false,
     this.onToggle,
     this.onEdit,
+    this.onRewind,
     this.onMoveToBackground,
     this.onStop,
     this.onOpen,
@@ -53,6 +54,9 @@ class ChatItemView extends StatelessWidget {
 
   /// Starts editing a user message.
   final VoidCallback? onEdit;
+
+  /// Rewinds the conversation to before a user message without sending it.
+  final VoidCallback? onRewind;
 
   /// Moves a running command or subagent to the background.
   final VoidCallback? onMoveToBackground;
@@ -93,6 +97,7 @@ class ChatItemView extends StatelessWidget {
         text: text,
         images: images,
         onEdit: onEdit,
+        onRewind: onRewind,
       ),
       AssistantTextItem(:final text) => AssistantText(text),
       final ToolCallItem tool when tool.kind == ToolKind.browser => BrowserStep(
@@ -222,11 +227,9 @@ String chatItemPlainText(
 }) {
   final strings = l10n ?? englishLocalizations;
   String inline(String text) {
+    if (!text.contains('`')) return text;
     final parts = text.split('`');
-    return [
-      for (var i = 0; i < parts.length; i++)
-        if (parts[i].isNotEmpty) i.isOdd ? ' ${parts[i]} ' : parts[i],
-    ].join();
+    return parts.join();
   }
 
   return switch (item) {

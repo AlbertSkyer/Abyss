@@ -30,7 +30,7 @@ class _Kernel implements AgentKernel {
   @override
   void prepare() => prepares++;
   @override
-  void release() => releases++;
+  void release({bool force = false}) => releases++;
   @override
   void send(KernelTurn turn) => sends++;
   @override

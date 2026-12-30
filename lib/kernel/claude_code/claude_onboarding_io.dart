@@ -8,9 +8,23 @@ import '../../platform/app_paths.dart';
 import 'claude_environment.dart';
 import 'claude_edition.dart';
 
-/// Checked at app startup, before any session starts. An existing true
-/// flag needs no write; the rest of Claude Code's state is kept.
-Future<bool> prepareClaudeOnboarding({Map<String, String>? environment}) async {
+/// Outcome of ensuring Claude Code's `hasCompletedOnboarding` flag is set.
+enum ClaudeOnboardingOutcome {
+  /// The config file was updated with `hasCompletedOnboarding: true`.
+  written,
+
+  /// The config file already had `hasCompletedOnboarding: true`.
+  alreadyDone,
+
+  /// Skipped or failed (missing home, invalid JSON, concurrent edit, I/O error).
+  failed,
+}
+
+/// Checked lazily before starting the local Claude Code CLI. An existing
+/// true flag needs no write; the rest of Claude Code's state is kept.
+Future<ClaudeOnboardingOutcome> ensureClaudeOnboarding({
+  Map<String, String>? environment,
+}) async {
   Directory? aside;
   try {
     final env = environment ?? await ClaudeEnvironment.of();
@@ -25,7 +39,9 @@ Future<bool> prepareClaudeOnboarding({Map<String, String>? environment}) async {
           ? p.join(home, '.claude.json')
           : p.join(config, '.claude.json');
     } else {
-      if (home.isEmpty || !p.isAbsolute(home)) return false;
+      if (home.isEmpty || !p.isAbsolute(home)) {
+        return ClaudeOnboardingOutcome.failed;
+      }
       path = p.join(home, '.claude.json');
     }
 
@@ -42,7 +58,7 @@ Future<bool> prepareClaudeOnboarding({Map<String, String>? environment}) async {
       throw const FormatException('Claude Code config must be a JSON object');
     }
     const flag = 'hasCompletedOnboarding';
-    if (decoded[flag] == true) return false;
+    if (decoded[flag] == true) return ClaudeOnboardingOutcome.alreadyDone;
     if (decoded.containsKey(flag) && decoded[flag] != false) {
       throw const FormatException('hasCompletedOnboarding must be a boolean');
     }
@@ -76,20 +92,20 @@ Future<bool> prepareClaudeOnboarding({Map<String, String>? environment}) async {
     if (existing) {
       if (currentType != FileSystemEntityType.file ||
           await file.readAsString() != text) {
-        return false;
+        return ClaudeOnboardingOutcome.failed;
       }
     } else if (currentType != FileSystemEntityType.notFound) {
-      return false;
+      return ClaudeOnboardingOutcome.failed;
     }
     await replacement.rename(file.path);
-    return true;
+    return ClaudeOnboardingOutcome.written;
   } on FormatException catch (error) {
     // JSON errors can include a source excerpt containing credentials.
     debugPrint('Claude Code onboarding: ${error.message}');
-    return false;
+    return ClaudeOnboardingOutcome.failed;
   } on Object catch (error) {
     debugPrint('Claude Code onboarding: $error');
-    return false;
+    return ClaudeOnboardingOutcome.failed;
   } finally {
     if (aside != null) {
       try {
@@ -100,3 +116,11 @@ Future<bool> prepareClaudeOnboarding({Map<String, String>? environment}) async {
     }
   }
 }
+
+/// Writes `hasCompletedOnboarding: true` when missing or false.
+/// Returns `true` only when the file was newly written.
+Future<bool> prepareClaudeOnboarding({
+  Map<String, String>? environment,
+}) async =>
+    await ensureClaudeOnboarding(environment: environment) ==
+    ClaudeOnboardingOutcome.written;

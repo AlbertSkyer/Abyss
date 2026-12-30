@@ -38,6 +38,8 @@ import '../kernel/plugins/plugin_icon.dart';
 import '../l10n/l10n.dart';
 import '../models/codex/codex_quota_format.dart' show quotaResets;
 import '../models/plugin_quota_windows.dart' show isPluginQuotaEmpty;
+import '../models/model_provider.dart' show builtinProviderId;
+import '../models/model_providers.dart' show ModelProviders;
 import '../settings/pages/model_dialogs.dart' show ModelCheckbox;
 import '../settings/pages/settings_dropdown.dart';
 import '../settings/pages/settings_widgets.dart'
@@ -63,6 +65,7 @@ import '../workspace/editor_launcher.dart' show openExternal;
 import '../workspace/window_controls.dart';
 import '../workspace/workspace_page_header.dart' show WorkspaceWidthBuilder;
 import 'customizations.dart';
+import 'plugin_model_proxy_ui.dart';
 
 /// Responsive grid delegate used across plugins and Claude Code extensions.
 SliverGridDelegateWithMaxCrossAxisExtent pluginGridDelegate() =>
@@ -527,8 +530,7 @@ class AgentPluginsPaneState extends State<AgentPluginsPane> {
     if (record != null) {
       final locale = _localeTag(context);
       final current = _selection;
-      final wasViewing =
-          current is _CatalogSelection && current.id == entry.id;
+      final wasViewing = current is _CatalogSelection && current.id == entry.id;
       if (wasViewing) {
         setState(() => _selection = _InstalledSelection(record.id));
       }
@@ -2328,9 +2330,7 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
   Future<void> _runPluginAction(PluginActionSpec action) async {
     final manager = widget.manager;
     final pluginId = widget.record.id;
-    if (_busy ||
-        manager.runningActionOf(pluginId) != null ||
-        action.disabled) {
+    if (_busy || manager.runningActionOf(pluginId) != null || action.disabled) {
       return;
     }
     final l10n = context.l10n;
@@ -2816,7 +2816,9 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
         ListenableBuilder(
           listenable: statusListenable,
           builder: (context, _) {
-            final liveRunningId = manager.runningActionOf(record.id)?.trackingId;
+            final liveRunningId = manager
+                .runningActionOf(record.id)
+                ?.trackingId;
             final liveBusy = manager.pluginBusyOf(record.id) != null;
             return _PluginAccountsSection(
               pluginId: record.id,
@@ -2865,6 +2867,36 @@ class _InstalledPluginDetailState extends State<_InstalledPluginDetail> {
               : null,
           guideOpen: _cliGuideOpen,
           onToggleGuide: () => setState(() => _cliGuideOpen = !_cliGuideOpen),
+        ),
+      if (manifest.usesAppModels)
+        ListenableBuilder(
+          listenable: Listenable.merge([manager, ModelProviders.current]),
+          builder: (context, _) {
+            final l10n = context.l10n;
+            final eligible = [
+              for (final provider in ModelProviders.current.providers)
+                if (provider.enabled &&
+                    provider.id != builtinProviderId &&
+                    provider.connected)
+                  PluginModelProxyProviderOption.fromProvider(l10n, provider),
+            ];
+            final allowed = manager.modelProxyAllowedProvidersOf(record.id);
+            return PluginModelProxySection(
+              providers: eligible,
+              allowedProviderIds: allowed,
+              onToggleProvider: (providerId, value) {
+                final next = Set.of(allowed);
+                if (value) {
+                  next.add(providerId);
+                } else {
+                  next.remove(providerId);
+                }
+                unawaited(manager.setModelProxyProviders(record.id, next));
+              },
+              onRevokeAll: () =>
+                  unawaited(manager.revokeModelProxyAccess(record.id)),
+            );
+          },
         ),
       if (manifest.configSchema.isNotEmpty)
         ..._buildConfigSections(context, manifest.configSchema, locale),
@@ -4844,6 +4876,11 @@ class _PluginStatusSection extends StatelessWidget {
   final VoidCallback onCancelAction;
   final VoidCallback onDismissBanner;
 
+  static bool _cardOwnsAction(PluginStatusCard card, String actionId) =>
+      card.actions.any((a) => a.id == actionId) ||
+      (card.banner?.actions.any((a) => a.id == actionId) ?? false) ||
+      card.rows.any((r) => r.action?.id == actionId);
+
   PluginActionSpec? _findAction(String id, List<PluginStatusCard> cards) {
     for (final card in cards) {
       for (final action in card.actions) {
@@ -5018,6 +5055,9 @@ class _PluginStatusSection extends StatelessWidget {
             headerTrailing: i == 0 ? refreshWidget : null,
             runningActionId: runningActionId,
             disableActions: disableActions || runningActionId != null,
+            hideProgress:
+                runningActionId != null &&
+                _cardOwnsAction(card, runningActionId!),
             onRunAction: onRunAction,
           ),
         ],
@@ -5556,6 +5596,7 @@ class _PluginStatusCardView extends StatelessWidget {
     required this.runningActionId,
     required this.disableActions,
     required this.onRunAction,
+    this.hideProgress = false,
     this.headerTrailing,
   });
 
@@ -5564,6 +5605,7 @@ class _PluginStatusCardView extends StatelessWidget {
   final DateTime now;
   final String? runningActionId;
   final bool disableActions;
+  final bool hideProgress;
   final ValueChanged<PluginActionSpec> onRunAction;
   final Widget? headerTrailing;
 
@@ -5595,7 +5637,7 @@ class _PluginStatusCardView extends StatelessWidget {
             ],
           ),
         ),
-      if (progress != null)
+      if (progress != null && !hideProgress)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
           child: switch (progress.label?.resolve(locale).trim()) {

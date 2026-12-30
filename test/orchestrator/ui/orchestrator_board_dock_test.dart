@@ -16,6 +16,7 @@ import 'package:baocode/theme/app_theme.dart';
 import 'package:baocode/theme/theme_optical_widgets.dart'
     show OpticalControlSurface, OpticalRunningBorder;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -218,7 +219,7 @@ class _MinimalKernel implements AgentKernel {
   void prepare() {}
 
   @override
-  void release() {}
+  void release({bool force = false}) {}
 
   @override
   Future<void> get stopped => Future.value();
@@ -555,10 +556,14 @@ void main() {
 
         // Working member ordered above waiting member.
         final workerY = tester
-            .getTopLeft(find.byKey(const ValueKey('orchestrator-member-worker')))
+            .getTopLeft(
+              find.byKey(const ValueKey('orchestrator-member-worker')),
+            )
             .dy;
         final waiterY = tester
-            .getTopLeft(find.byKey(const ValueKey('orchestrator-member-waiter')))
+            .getTopLeft(
+              find.byKey(const ValueKey('orchestrator-member-waiter')),
+            )
             .dy;
         expect(workerY, lessThan(waiterY));
 
@@ -621,9 +626,7 @@ void main() {
           expect(text.style?.decoration, isNot(TextDecoration.lineThrough));
         }
         final killedOpacity = tester.widget<Opacity>(
-          find
-              .ancestor(of: killedRow, matching: find.byType(Opacity))
-              .first,
+          find.ancestor(of: killedRow, matching: find.byType(Opacity)).first,
         );
         expect(killedOpacity.opacity, lessThan(0.7));
 
@@ -710,10 +713,7 @@ void main() {
         }
 
         await tester.pumpWidget(
-          _wrapDock(
-            width: 380,
-            child: OrchestratorBoardDock(runtime: runtime),
-          ),
+          _wrapDock(width: 380, child: OrchestratorBoardDock(runtime: runtime)),
         );
         await tester.pumpAndSettle();
 
@@ -755,22 +755,24 @@ void main() {
         );
         expect(msg10Avatar.kernelId, 'claude-opus-4-6');
         expect(
-          tester.widget<Text>(find.byKey(const ValueKey('board-msg-model-10'))).data,
+          tester
+              .widget<Text>(find.byKey(const ValueKey('board-msg-model-10')))
+              .data,
           'claude-opus-4-6',
         );
 
         final msg9Row = find.byKey(const ValueKey('board-msg-9'));
         if (msg9Row.evaluate().isNotEmpty) {
           expect(
-            tester.widget<Text>(find.byKey(const ValueKey('board-msg-model-9'))).data,
+            tester
+                .widget<Text>(find.byKey(const ValueKey('board-msg-model-9')))
+                .data,
             'gpt-5.4-codex · High',
           );
         }
 
         // Filter to dock-ui only -> #1 (from 指挥官) hidden.
-        final dockUiFilter = find.byKey(
-          const ValueKey('board-filter-dock-ui'),
-        );
+        final dockUiFilter = find.byKey(const ValueKey('board-filter-dock-ui'));
         await tester.ensureVisible(dockUiFilter);
         await tester.pumpAndSettle();
         await tester.tap(dockUiFilter);
@@ -795,15 +797,14 @@ void main() {
         );
         // Coordinator post #1 also renders ChatKernelAvatar + coordinator model info.
         final coordAvatar = tester.widget<ChatKernelAvatar>(
-          find.descendant(
-            of: msg1Row,
-            matching: find.byType(ChatKernelAvatar),
-          ),
+          find.descendant(of: msg1Row, matching: find.byType(ChatKernelAvatar)),
         );
         expect(coordAvatar.kernelId, 'antigravity');
         expect(coordAvatar.outbound, isTrue);
         expect(
-          tester.widget<Text>(find.byKey(const ValueKey('board-msg-model-1'))).data,
+          tester
+              .widget<Text>(find.byKey(const ValueKey('board-msg-model-1')))
+              .data,
           'gemini-4-neon · XHigh',
         );
 
@@ -871,10 +872,7 @@ void main() {
           from: '指挥官',
           text: '@all 统一使用事件溯源接口并跑 targeted tests',
         );
-        await runtime.postMessage(
-          from: 'core-bus',
-          text: '@dock-ui 接口已冻结，请对接',
-        );
+        await runtime.postMessage(from: 'core-bus', text: '@dock-ui 接口已冻结，请对接');
         await runtime.postMessage(
           from: 'dock-ui',
           text: '@verifier [done] 面板完成，请验证',
@@ -924,7 +922,10 @@ void main() {
           find.byKey(const ValueKey('graph-node-core-bus')),
           findsOneWidget,
         );
-        expect(find.byKey(const ValueKey('graph-node-dock-ui')), findsOneWidget);
+        expect(
+          find.byKey(const ValueKey('graph-node-dock-ui')),
+          findsOneWidget,
+        );
         expect(
           find.byKey(const ValueKey('graph-node-verifier')),
           findsOneWidget,
@@ -1018,6 +1019,246 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('6/6'), findsOneWidget);
         expect(tester.takeException(), isNull);
+      },
+    );
+
+    testWidgets(
+      'wide graph can pan to coordinator and rightmost worker and interact with off-screen nodes',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'graph-wide-pan');
+        addTearDown(runtime.dispose);
+
+        for (var i = 1; i <= 36; i++) {
+          final name = 'w-${i.toString().padLeft(2, '0')}';
+          await runtime.recordSpawn(
+            name: name,
+            sessionId: 'sid-$name',
+            agent: 'claude-code',
+            model: 'claude-sonnet-4-6',
+            brief: 'Worker $i',
+          );
+        }
+
+        final opened = <OrchestratorMemberView>[];
+        await tester.pumpWidget(
+          _wrapDock(
+            width: 560,
+            child: OrchestratorBoardDock(
+              runtime: runtime,
+              onOpenMember: opened.add,
+            ),
+          ),
+        );
+        await _settleDock(tester);
+
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-board-dock-header')),
+        );
+        await _settleDock(tester);
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
+        await _settleDock(tester);
+
+        final viewerFinder = find.byType(InteractiveViewer);
+        final coordFinder = find.byKey(
+          const ValueKey('graph-node-coordinator'),
+        );
+        final firstWorkerFinder = find.byKey(const ValueKey('graph-node-w-01'));
+        final lastWorkerFinder = find.byKey(const ValueKey('graph-node-w-36'));
+
+        final viewport = tester.getRect(viewerFinder);
+        final coordInit = tester.getRect(coordFinder);
+        // Wide graph clamps at 42% and starts centered, so both ends overflow
+        // beyond the original +/-240px margin.
+        expect(find.text('42%'), findsOneWidget);
+        expect(coordInit.right, lessThan(viewport.left));
+        expect(
+          tester.getRect(lastWorkerFinder).left,
+          greaterThan(viewport.right),
+        );
+
+        // Drag the top background strip rightward to reveal the far-left
+        // coordinator and first worker column.
+        final panY = viewport.top + 12;
+        for (var i = 0; i < 3; i++) {
+          await tester.dragFrom(
+            Offset(viewport.left + 20, panY),
+            const Offset(360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final coordAfterPan = tester.getRect(coordFinder);
+        expect(coordAfterPan.left, greaterThanOrEqualTo(viewport.left));
+        expect(coordAfterPan.right, lessThanOrEqualTo(viewport.right));
+        expect(coordAfterPan.left - viewport.left, lessThanOrEqualTo(242.0));
+
+        final firstAfterPan = tester.getRect(firstWorkerFinder);
+        expect(firstAfterPan.left, greaterThanOrEqualTo(viewport.left));
+        expect(firstAfterPan.right, lessThanOrEqualTo(viewport.right));
+
+        // Nodes that started at negative x (outside the initial viewport) must
+        // remain tappable and draggable once panned into view.
+        final coordDrag = await tester.startGesture(
+          coordAfterPan.center,
+          kind: PointerDeviceKind.mouse,
+        );
+        await coordDrag.moveBy(const Offset(0, 10));
+        await tester.pump();
+        await coordDrag.moveBy(const Offset(0, 24));
+        await tester.pump();
+        await coordDrag.up();
+        await tester.pumpAndSettle();
+        expect(
+          tester.getRect(coordFinder).center.dy,
+          greaterThan(coordAfterPan.center.dy + 12),
+        );
+
+        await tester.tapAt(firstAfterPan.center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['w-01']);
+
+        // Reset restores the centered default view and clears node drag offsets.
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+        final coordAfterReset = tester.getRect(coordFinder);
+        expect(coordAfterReset.right, lessThan(viewport.left));
+        expect(coordAfterReset.center.dy, closeTo(coordInit.center.dy, 0.5));
+
+        // Drag leftward past the far-right column to verify both reachability
+        // and tight right-hand clamping (no oversized blank space past it).
+        for (var i = 0; i < 4; i++) {
+          await tester.dragFrom(
+            Offset(viewport.right - 20, panY),
+            const Offset(-360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final lastAfterPan = tester.getRect(lastWorkerFinder);
+        expect(lastAfterPan.left, greaterThanOrEqualTo(viewport.left));
+        expect(lastAfterPan.right, lessThanOrEqualTo(viewport.right));
+        expect(viewport.right - lastAfterPan.right, lessThanOrEqualTo(242.0));
+
+        await tester.tapAt(lastAfterPan.center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['w-01', 'w-36']);
+      },
+    );
+
+    testWidgets(
+      'small graph preserves +/-240 pan bounds and expands bounds for dragged nodes',
+      (tester) async {
+        final host = _TestHostDelegate();
+        final runtime = _makeRuntime(host: host, sessionId: 'graph-small-pan');
+        addTearDown(runtime.dispose);
+
+        await runtime.recordSpawn(
+          name: 'alpha',
+          sessionId: 'sid-alpha',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          brief: 'Alpha task',
+        );
+        await runtime.recordSpawn(
+          name: 'beta',
+          sessionId: 'sid-beta',
+          agent: 'claude-code',
+          model: 'claude-sonnet-4-6',
+          brief: 'Beta task',
+        );
+
+        final opened = <OrchestratorMemberView>[];
+        await tester.pumpWidget(
+          _wrapDock(
+            width: 560,
+            child: OrchestratorBoardDock(
+              runtime: runtime,
+              onOpenMember: opened.add,
+            ),
+          ),
+        );
+        await _settleDock(tester);
+
+        await tester.tap(
+          find.byKey(const ValueKey('orchestrator-board-dock-header')),
+        );
+        await _settleDock(tester);
+        await tester.tap(find.byKey(const ValueKey('orchestrator-tab-graph')));
+        await _settleDock(tester);
+
+        final viewerFinder = find.byType(InteractiveViewer);
+        final coordFinder = find.byKey(
+          const ValueKey('graph-node-coordinator'),
+        );
+        final betaFinder = find.byKey(const ValueKey('graph-node-beta'));
+        final viewport = tester.getRect(viewerFinder);
+        final coordInit = tester.getRect(coordFinder);
+        final panY = viewport.top + 12;
+
+        expect(find.text('100%'), findsOneWidget);
+        expect(coordInit.left, greaterThanOrEqualTo(viewport.left));
+
+        // Panning far right clamps at exactly +240px around the viewport.
+        for (var i = 0; i < 2; i++) {
+          await tester.dragFrom(
+            Offset(viewport.left + 20, panY),
+            const Offset(360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(
+          tester.getRect(coordFinder).left - coordInit.left,
+          closeTo(240.0, 2.0),
+        );
+
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+
+        // Panning far left clamps at exactly -240px around the viewport.
+        for (var i = 0; i < 2; i++) {
+          await tester.dragFrom(
+            Offset(viewport.right - 20, panY),
+            const Offset(-360, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+        expect(
+          tester.getRect(coordFinder).left - coordInit.left,
+          closeTo(-240.0, 2.0),
+        );
+
+        await tester.tap(find.byKey(const ValueKey('canvas-zoom-reset-btn')));
+        await tester.pumpAndSettle();
+
+        // Dragging a node past the initial scene width expands sceneSize and
+        // pan bounds so the moved node stays reachable and tappable.
+        for (var step = 0; step < 2; step++) {
+          final betaNow = tester.getRect(betaFinder);
+          final drag = await tester.startGesture(
+            betaNow.center,
+            kind: PointerDeviceKind.mouse,
+          );
+          await drag.moveBy(const Offset(10, 0));
+          await tester.pump();
+          await drag.moveBy(const Offset(260, 0));
+          await tester.pump();
+          await drag.up();
+          await tester.pumpAndSettle();
+
+          await tester.dragFrom(
+            Offset(viewport.right - 20, panY),
+            const Offset(-260, 0),
+          );
+          await tester.pumpAndSettle();
+        }
+
+        final betaMoved = tester.getRect(betaFinder);
+        expect(betaMoved.left, greaterThanOrEqualTo(viewport.left));
+        expect(betaMoved.right, lessThanOrEqualTo(viewport.right));
+        await tester.tapAt(betaMoved.center);
+        await tester.pump();
+        expect(opened.map((m) => m.name), ['beta']);
       },
     );
   });
@@ -1401,10 +1642,7 @@ void main() {
           find.byKey(const ValueKey('orchestrator-control-error')),
           findsOneWidget,
         );
-        expect(
-          find.textContaining('工作节点正在执行临界写入，暂不可暂停'),
-          findsOneWidget,
-        );
+        expect(find.textContaining('工作节点正在执行临界写入，暂不可暂停'), findsOneWidget);
 
         // Dismiss inline error notice cleanly.
         await tester.tap(
@@ -1590,10 +1828,7 @@ void main() {
               body: SizedBox(
                 width: 480,
                 height: 200,
-                child: OrchestratorBoardFeed(
-                  messages: list,
-                  members: const [],
-                ),
+                child: OrchestratorBoardFeed(messages: list, members: const []),
               ),
             ),
           );
@@ -1699,43 +1934,40 @@ void main() {
   });
 
   group('Kernel resolution & v2 Graph node states', () {
-    test(
-      'resolveOrchestratorKernelId prioritizes plugin refs, custom model refs, and non-claude agents',
-      () {
-        expect(
-          resolveOrchestratorKernelId(
-            agent: 'codex',
-            model: '@plugin:codex/gpt-5.4-codex',
-          ),
-          'codex',
-        );
-        expect(
-          resolveOrchestratorKernelId(
-            agent: 'claude-code',
-            model: '@deepseek/deepseek-v4.1-flash',
-          ),
-          '@deepseek/deepseek-v4.1-flash',
-        );
-        expect(
-          resolveOrchestratorKernelId(
-            agent: 'antigravity',
-            model: 'gemini-4-neon',
-          ),
-          'antigravity',
-        );
-        expect(
-          resolveOrchestratorKernelId(
-            agent: 'claude-code',
-            model: 'claude-opus-4-6',
-          ),
-          'claude-opus-4-6',
-        );
-        expect(
-          resolveOrchestratorKernelId(agent: 'claude-code', model: 'default'),
-          'claude-code',
-        );
-      },
-    );
+    test('resolveOrchestratorKernelId prioritizes plugin refs, custom model refs, and non-claude agents', () {
+      expect(
+        resolveOrchestratorKernelId(
+          agent: 'codex',
+          model: '@plugin:codex/gpt-5.4-codex',
+        ),
+        'codex',
+      );
+      expect(
+        resolveOrchestratorKernelId(
+          agent: 'claude-code',
+          model: '@deepseek/deepseek-v4.1-flash',
+        ),
+        '@deepseek/deepseek-v4.1-flash',
+      );
+      expect(
+        resolveOrchestratorKernelId(
+          agent: 'antigravity',
+          model: 'gemini-4-neon',
+        ),
+        'antigravity',
+      );
+      expect(
+        resolveOrchestratorKernelId(
+          agent: 'claude-code',
+          model: 'claude-opus-4-6',
+        ),
+        'claude-opus-4-6',
+      );
+      expect(
+        resolveOrchestratorKernelId(agent: 'claude-code', model: 'default'),
+        'claude-code',
+      );
+    });
 
     testWidgets(
       'graph shows PixelLoader on working node and muted opacity without strikethrough on killed node',
@@ -1846,78 +2078,75 @@ void main() {
   });
 
   group('Performance gating: ChatSession._orchestratorChanged & GraphView painter', () {
-    test(
-      'ChatSession skips notifyListeners on pure live activity ticks and notifies on structural changes',
-      () async {
-        final kernel = _MinimalKernel();
-        final host = _TestHostDelegate(
-          probes: {
-            'w1': const OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              stepsCount: 1,
-              currentActivity: 'reading file 1',
-            ),
-          },
-        );
-        final session = ChatSession(
-          kernel: kernel.descriptor,
-          kernels: [kernel.descriptor],
-          orchestratorHost: host,
-          orchestratorBoardStore: OrchestratorBoardStore(
-            storage: MemoryOrchestratorBoardStorage(),
+    test('ChatSession skips notifyListeners on pure live activity ticks and notifies on structural changes', () async {
+      final kernel = _MinimalKernel();
+      final host = _TestHostDelegate(
+        probes: {
+          'w1': const OrchestratorLiveProbe(
+            isOpen: true,
+            isStreaming: true,
+            stepsCount: 1,
+            currentActivity: 'reading file 1',
           ),
-          historyCount: 0,
-        );
-        addTearDown(session.dispose);
+        },
+      );
+      final session = ChatSession(
+        kernel: kernel.descriptor,
+        kernels: [kernel.descriptor],
+        orchestratorHost: host,
+        orchestratorBoardStore: OrchestratorBoardStore(
+          storage: MemoryOrchestratorBoardStorage(),
+        ),
+        historyCount: 0,
+      );
+      addTearDown(session.dispose);
 
-        var sessionNotifications = 0;
-        session.addListener(() => sessionNotifications++);
+      var sessionNotifications = 0;
+      session.addListener(() => sessionNotifications++);
 
-        // Structural change: enter orchestrator mode -> notifies.
-        session.enterOrchestratorMode();
-        expect(sessionNotifications, 1);
+      // Structural change: enter orchestrator mode -> notifies.
+      session.enterOrchestratorMode();
+      expect(sessionNotifications, 1);
 
-        // Structural change: spawn worker -> notifies.
-        await session.orchestrator.recordSpawn(
-          name: 'w1',
-          sessionId: 'sid-w1',
-          agent: 'codex',
-          model: 'gpt-5.4-codex',
-          brief: 'work',
-        );
-        final afterSpawn = sessionNotifications;
-        expect(afterSpawn, greaterThan(1));
+      // Structural change: spawn worker -> notifies.
+      await session.orchestrator.recordSpawn(
+        name: 'w1',
+        sessionId: 'sid-w1',
+        agent: 'codex',
+        model: 'gpt-5.4-codex',
+        brief: 'work',
+      );
+      final afterSpawn = sessionNotifications;
+      expect(afterSpawn, greaterThan(1));
 
-        // Pure streaming activity / step-count ticks -> MUST NOT notify ChatSession!
-        for (var step = 2; step <= 10; step++) {
-          host.setProbe(
-            'w1',
-            OrchestratorLiveProbe(
-              isOpen: true,
-              isStreaming: true,
-              stepsCount: step,
-              currentActivity: 'streaming token batch $step',
-            ),
-          );
-          session.orchestrator.notifyLiveChanged(structural: false);
-        }
-        expect(sessionNotifications, afterSpawn);
-
-        // Status transition (working -> waiting) -> structural change, MUST notify!
+      // Pure streaming activity / step-count ticks -> MUST NOT notify ChatSession!
+      for (var step = 2; step <= 10; step++) {
         host.setProbe(
           'w1',
-          const OrchestratorLiveProbe(
+          OrchestratorLiveProbe(
             isOpen: true,
-            isStreaming: false,
-            stepsCount: 10,
-            currentActivity: '',
+            isStreaming: true,
+            stepsCount: step,
+            currentActivity: 'streaming token batch $step',
           ),
         );
-        session.orchestrator.notifyLiveChanged();
-        expect(sessionNotifications, afterSpawn + 1);
-      },
-    );
+        session.orchestrator.notifyLiveChanged(structural: false);
+      }
+      expect(sessionNotifications, afterSpawn);
+
+      // Status transition (working -> waiting) -> structural change, MUST notify!
+      host.setProbe(
+        'w1',
+        const OrchestratorLiveProbe(
+          isOpen: true,
+          isStreaming: false,
+          stepsCount: 10,
+          currentActivity: '',
+        ),
+      );
+      session.orchestrator.notifyLiveChanged();
+      expect(sessionNotifications, afterSpawn + 1);
+    });
 
     testWidgets(
       'OrchestratorGraphView painter shouldRepaint compares edges and rects by value',
@@ -2031,7 +2260,10 @@ void main() {
       'short board feed shrinks tightly below 340px and graph scrubber keeps Live when clicking rightmost edge',
       (tester) async {
         final host = _TestHostDelegate();
-        final runtime = _makeRuntime(host: host, sessionId: 'sess-compact-feed');
+        final runtime = _makeRuntime(
+          host: host,
+          sessionId: 'sess-compact-feed',
+        );
         addTearDown(runtime.dispose);
         runtime.enter();
         await runtime.recordSpawn(
@@ -2082,16 +2314,18 @@ void main() {
           const ValueKey('graph-replay-slider'),
         );
         final livePillFinder = find.byKey(const ValueKey('graph-replay-live'));
-        BoxDecoration liveDecoration() => tester
-            .widget<Container>(
-              find
-                  .descendant(
-                    of: livePillFinder,
-                    matching: find.byType(Container),
-                  )
-                  .first,
-            )
-            .decoration! as BoxDecoration;
+        BoxDecoration liveDecoration() =>
+            tester
+                    .widget<Container>(
+                      find
+                          .descendant(
+                            of: livePillFinder,
+                            matching: find.byType(Container),
+                          )
+                          .first,
+                    )
+                    .decoration!
+                as BoxDecoration;
 
         expect(liveDecoration().color, isNot(Colors.transparent));
 
@@ -2112,5 +2346,50 @@ void main() {
         expect(liveDecoration().color, Colors.transparent);
       },
     );
+
+    testWidgets('shows coordinator quota/auth warning label in header', (
+      tester,
+    ) async {
+      final host = _TestHostDelegate();
+      final runtime = OrchestratorRuntime(
+        host: host,
+        sessionId: 'dock-coord-block',
+      )..enter();
+      addTearDown(runtime.dispose);
+      await runtime.recordSpawn(
+        name: 'backend',
+        sessionId: 's-be',
+        agent: 'claude-code',
+        model: 'claude-opus-4-6',
+        brief: 'Build API',
+      );
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(body: OrchestratorBoardDock(runtime: runtime)),
+        ),
+      );
+      await tester.pump();
+
+      runtime.setCoordinatorBlock(
+        OrchestratorCoordinatorBlock(
+          kind: OrchestratorCoordinatorBlockKind.quota,
+          reason: 'Individual quota reached',
+          detectedAt: DateTime.utc(2026, 12, 28, 10, 0),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('额度受限'), findsOneWidget);
+
+      runtime.setCoordinatorBlock(
+        OrchestratorCoordinatorBlock(
+          kind: OrchestratorCoordinatorBlockKind.auth,
+          reason: '401 Unauthorized',
+          detectedAt: DateTime.utc(2026, 12, 28, 10, 0),
+        ),
+      );
+      await tester.pump();
+      expect(find.text('需登录'), findsOneWidget);
+    });
   });
 }

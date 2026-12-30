@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import 'package:path/path.dart' as p;
+
 import '../../models/launch_environment.dart';
 import '../commit_attribution.dart';
 import '../extension_switches.dart';
@@ -61,6 +63,7 @@ class ClaudeLaunch {
   const ClaudeLaunch({
     required this.cwd,
     this.resume,
+    this.sessionId,
     this.newSessionId,
     this.model,
     this.permissionMode,
@@ -79,6 +82,7 @@ class ClaudeLaunch {
     this.promptPath,
     this.directories = const [],
     this.skillsDirectory,
+    this.extraSkillsDirectories = const [],
     this.folderInstructions = true,
     this.readable = const [],
     this.instructions,
@@ -142,6 +146,20 @@ class ClaudeLaunch {
   /// host: given as `--add-dir` without affecting [folderInstructions].
   final String? skillsDirectory;
 
+  /// Additional skill root directories (e.g. BaoCode's managed
+  /// `bundled-skills` root), passed as deduplicated `--add-dir` flags
+  /// alongside [skillsDirectory] without affecting [folderInstructions].
+  final List<String> extraSkillsDirectories;
+
+  List<String> get _skillAddDirs {
+    final seen = <String>{};
+    final out = <String>[];
+    for (final dir in [?skillsDirectory, ...extraSkillsDirectories]) {
+      if (dir.isNotEmpty && seen.add(p.normalize(dir))) out.add(dir);
+    }
+    return out;
+  }
+
   /// Whether the `CLAUDE.md` of [directories] is read; not for those it
   /// only reaches into (a bot's, the user's projects).
   final bool folderInstructions;
@@ -166,6 +184,10 @@ class ClaudeLaunch {
 
   /// The session id to continue.
   final String? resume;
+
+  /// Pre-allocated session UUID for a brand-new conversation (`--session-id`),
+  /// ignored when [resume] is set.
+  final String? sessionId;
 
   /// A host-reserved UUID for a new, persistent external CLI session only.
   final String? newSessionId;
@@ -272,14 +294,17 @@ class ClaudeLaunch {
   /// [promptPath], or with [instructions].
   ClaudeLaunch copyWith({
     String? cwd,
+    String? sessionId,
     Map<String, String>? env,
     String? skillsDirectory,
+    List<String>? extraSkillsDirectories,
     String? settingsPath,
     String? promptPath,
     String? instructions,
   }) => ClaudeLaunch(
     cwd: cwd ?? this.cwd,
     resume: resume,
+    sessionId: sessionId ?? this.sessionId,
     newSessionId: newSessionId,
     model: model,
     permissionMode: permissionMode,
@@ -298,6 +323,8 @@ class ClaudeLaunch {
     promptPath: promptPath ?? this.promptPath,
     directories: directories,
     skillsDirectory: skillsDirectory ?? this.skillsDirectory,
+    extraSkillsDirectories:
+        extraSkillsDirectories ?? this.extraSkillsDirectories,
     folderInstructions: folderInstructions,
     readable: readable,
     instructions: instructions ?? this.instructions,
@@ -438,10 +465,15 @@ class ClaudeLaunch {
       '--autocompact',
       '${tokens > maxAutocompact ? maxAutocompact : tokens}',
     ],
-    if (resume case final id?) ...['--resume', id],
-    if (newSessionId case final id?) ...['--session-id', id],
+    if (resume case final id?) ...[
+      '--resume',
+      id,
+    ] else if ((sessionId ?? newSessionId) case final id? when id.isNotEmpty) ...[
+      '--session-id',
+      id,
+    ],
     for (final directory in directories) ...['--add-dir', directory],
-    if (skillsDirectory case final dir?) ...['--add-dir', dir],
+    for (final dir in _skillAddDirs) ...['--add-dir', dir],
     if (!withSettings)
       ...const <String>[]
     else if (settingsPath case final path?) ...[

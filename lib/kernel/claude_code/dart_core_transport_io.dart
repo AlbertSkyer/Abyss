@@ -2,12 +2,15 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
+import 'package:path/path.dart' as p;
 
 import '../../bash_exe/bao_bash.dart';
 import '../../models/launch_environment.dart';
 import '../../network/network_proxy_io.dart';
 import '../../network/tls.dart';
 import '../../platform/app_edition.dart';
+import '../../platform/data_dir.dart';
+import '../../scheduler/builtin_scheduler.dart';
 import 'claude_code_transport.dart';
 import 'claude_core_setting.dart';
 import 'claude_environment.dart';
@@ -68,6 +71,16 @@ class DartCoreTransport implements ClaudeCodeTransport {
     // Its commands run in the shell Settings → General → Command Line
     // picks (Windows): BaoCode Bash where installed, unless another.
     environment.addAll(BaoBash.coreEnvironment());
+    final effectiveSessionId =
+        (launch.resume != null && launch.resume!.isNotEmpty)
+        ? launch.resume!
+        : newUuid();
+    environment.addAll(
+      BuiltinScheduler.environmentOverlay(
+        baseEnvironment: environment,
+        sessionId: effectiveSessionId,
+      ),
+    );
     final instructions = launch.instructions;
     final customPrompt = launch.ownPrompt ? null : CoreSystemPrompt.current();
     final appendedParts = [
@@ -78,6 +91,7 @@ class DartCoreTransport implements ClaudeCodeTransport {
     return EngineOptions(
       cwd: launch.cwd,
       resume: launch.resume,
+      sessionId: launch.resume == null ? effectiveSessionId : null,
       model: launch.model,
       permissionMode: launch.permissionMode,
       effort: launch.effort,
@@ -85,6 +99,24 @@ class DartCoreTransport implements ClaudeCodeTransport {
       autocompact: launch.autocompact,
       persist: launch.persist,
       directories: launch.directories,
+      extraSkillDirs: () {
+        final seen = <String>{};
+        final out = <String>[];
+        void add(String path) {
+          if (seen.add(p.normalize(path))) out.add(path);
+        }
+
+        if (launch.skillsDirectory case final dir?) {
+          add(p.join(dir, '.claude', 'skills'));
+        }
+        for (final dir in launch.extraSkillsDirectories) {
+          add(p.join(dir, '.claude', 'skills'));
+        }
+        if (DataDirectory.current.existingBundledSkillsPath case final dir?) {
+          add(dir);
+        }
+        return out;
+      }(),
       flagSettings: launch.settings,
       sdkServers: launch.sdkServers,
       // The app's servers' tools offered as well; user servers are discovered

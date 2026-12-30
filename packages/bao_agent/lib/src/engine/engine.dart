@@ -250,6 +250,7 @@ class AgentEngine {
   Future<void> _start() async {
     _promptSuggestions = options.promptSuggestions;
     await session.context.load();
+    if (_closed) return;
     final branch = session.context.git?.branch;
     final resume = options.resume;
     if (resume != null) {
@@ -277,6 +278,7 @@ class AgentEngine {
         gitBranch: branch,
       );
     }
+    if (_closed) return;
     _mcpReady = session.mcp.start().catchError((Object _) {});
     session.scheduler.load();
     for (final file in session.memory) {
@@ -308,6 +310,10 @@ class AgentEngine {
   Future<void> get done => _done.future;
 
   /// Ends the session: the turn stopped, the tasks and servers too.
+  ///
+  /// Starts tearing down MCP transports and child shell tasks immediately in
+  /// parallel with any bounded `sessionEnd` hook so slow startup/hooks can
+  /// never delay cleanup past [AgentIsolate.close]'s isolate-kill watchdog.
   Future<void> close() async {
     if (_closed) return _done.future;
     _closed = true;
@@ -318,19 +324,25 @@ class AgentEngine {
       }
     }
     _pending.clear();
-    try {
-      await _ready.timeout(const Duration(seconds: 5));
-      if (session.hooks.has(HookEvent.sessionEnd)) {
-        await session.hooks
-            .run(HookEvent.sessionEnd, {'reason': 'other'})
-            .timeout(const Duration(seconds: 10));
-      }
-    } on Object {
-      // Ending all the same.
-    }
     session.scheduler.dispose();
-    await session.tasks.stopAll().catchError((Object _) {});
-    await session.mcp.close().catchError((Object _) {});
+    final mcpClose = session.mcp.close().catchError((Object _) {});
+    final tasksClose = session.tasks.stopAll().catchError((Object _) {});
+    final hooksClose = () async {
+      try {
+        await _ready.timeout(const Duration(seconds: 2));
+        if (session.hooks.has(HookEvent.sessionEnd)) {
+          await session.hooks
+              .run(HookEvent.sessionEnd, {'reason': 'other'})
+              .timeout(const Duration(seconds: 5));
+        }
+      } on Object {
+        // Ending all the same.
+      }
+    }();
+    await Future.wait([mcpClose, tasksClose, hooksClose]);
+    // Fast non-blocking re-sweep in case `_start()` raced just before `_closed`
+    // was observed, without risking a second 3s in-flight wait.
+    await session.mcp.close(waitInFlight: false).catchError((Object _) {});
     _done.complete();
   }
 

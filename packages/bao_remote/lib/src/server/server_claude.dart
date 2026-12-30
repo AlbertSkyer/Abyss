@@ -8,6 +8,7 @@ import '../claude/claude_settings_file.dart';
 import '../claude/claude_unavailable.dart';
 import '../claude/cli_locator.dart';
 import '../edition.dart';
+import '../platform/process_tree.dart';
 import '../protocol.dart';
 import '../rpc/rpc_peer.dart';
 import 'remote_server.dart' show paramsOf;
@@ -110,6 +111,7 @@ class ServerClaude {
         environment: env,
         includeParentEnvironment: false,
       );
+      trackManagedChildProcess(process.pid);
     } on Object {
       if (file != null) await ClaudeSettingsFile.delete(file);
       rethrow;
@@ -181,28 +183,32 @@ class ServerClaude {
     }
   }
 
-  // Reading the settings must not trigger a download or change a user's CLI.
+  Future<String> _activeVersion() async {
+    final cli = await _runtime.locate(checkUpdates: false);
+    final version = await _runtime.versionOf(cli);
+    if (version == null) {
+      throw const ClaudeUnavailable(
+        'Could not read the Claude Code CLI version',
+      );
+    }
+    return version;
+  }
+
+  // A settings read only probes the current CLI. An explicit check may update it.
   Future<Map<String, Object?>> _update(Map<String, Object?> args) async {
     if (_namedFor(await ClaudeEnvironment.of(), claudePathVariable) != null) {
       return {};
     }
     try {
-      final cli = await _runtime.locate(checkUpdates: false);
-      final active = await _runtime.versionOf(cli);
-      if (active == null) return {};
+      var active = await _activeVersion();
       if (args['check'] == true) {
         await _runtime.checkUpdate(
           latest: args['latest'] as bool?,
           activeVersion: active,
         );
+        active = await _activeVersion();
       }
-      final selected = args['check'] == true
-          ? await _runtime.locate(checkUpdates: false)
-          : cli;
-      return {
-        'latest': _runtime.useLatest,
-        'version': await _runtime.versionOf(selected),
-      };
+      return {'latest': _runtime.useLatest, 'version': active};
     } on ClaudeNotInstalled {
       return {};
     }

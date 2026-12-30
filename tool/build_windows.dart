@@ -100,6 +100,8 @@ List<String> _required(String product) => [
   // The Dispatch queue's database (the sqlite3 package's hook downloads it
   // into build/native_assets/windows and windows/CMakeLists.txt copies it).
   'sqlite3.dll',
+  // On-device speech recognition: tinyasr (bao_asr's hook/build.dart builds it).
+  'bao_asr.dll',
   r'data\app.so',
   r'data\icudtl.dat',
   r'data\flutter_assets',

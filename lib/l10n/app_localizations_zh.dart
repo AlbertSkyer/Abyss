@@ -1909,6 +1909,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get sidebarRunning => '运行中';
 
   @override
+  String get sidebarBackgroundCommand => '后台命令运行中';
+
+  @override
   String get sidebarUnread => '未读';
 
   @override
@@ -3290,6 +3293,29 @@ class AppLocalizationsZh extends AppLocalizations {
   }
 
   @override
+  String stripHandedCount(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个子对话',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String stripHandedWaiting(int count) {
+    return '$count 等你回答';
+  }
+
+  @override
+  String stripHandedRunning(int count) {
+    return '$count 进行中';
+  }
+
+  @override
+  String get stripArchiveFinished => '归档已结束项';
+
+  @override
   String get stripUndoAll => '全部撤销';
 
   @override
@@ -3806,6 +3832,22 @@ class AppLocalizationsZh extends AppLocalizations {
   @override
   String explorerCannotReadFolder(String error) {
     return '无法读取文件夹: $error';
+  }
+
+  @override
+  String get explorerSymbolicLink => '符号链接';
+
+  @override
+  String explorerSymbolicLinkTarget(String target) {
+    return '符号链接 → $target';
+  }
+
+  @override
+  String get explorerBrokenSymbolicLink => '失效的符号链接';
+
+  @override
+  String explorerBrokenSymbolicLinkTarget(String target) {
+    return '失效的符号链接 → $target';
   }
 
   @override
@@ -6272,6 +6314,13 @@ class AppLocalizationsZh extends AppLocalizations {
       '以紧凑形式显示文件夹，将仅包含单个子文件夹的层级合并为一行（例如 java/com/example）。（explorer.compactFolders）';
 
   @override
+  String get editorPreviewSetting => '预览标签';
+
+  @override
+  String get editorPreviewSettingDescription =>
+      '在资源管理器中单击文件时以预览标签打开，再次打开其他文件会替换它；双击标签或编辑后固定。（workbench.editor.enablePreview）';
+
+  @override
   String get gitAutoFetchSetting => 'Git 自动获取';
 
   @override
@@ -7520,6 +7569,20 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get modelsContextInvalid => '请输入 token 数，如 200K。';
+
+  @override
+  String get modelsMaxOutputTokens => '最大输出 Token';
+
+  @override
+  String get modelsMaxOutputTokensHint => 'token 数，如 64K；留空使用默认';
+
+  @override
+  String get modelsMaxOutputInvalid => '请输入 token 数，如 64K。';
+
+  @override
+  String modelsMaxOutputBadge(String tokens) {
+    return '输出 $tokens';
+  }
 
   @override
   String get modelsEffortOptions => '推理强度档位';
@@ -10921,7 +10984,7 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get settingsSshKeywords =>
-      'ssh 远程 服务器 主机 跳板机 私钥 密码 内核 技能 skills remote server host';
+      'ssh 远程 服务器 主机 跳板机 私钥 密码 内核 技能 模型 claude skills model models remote server host';
 
   @override
   String get sshSettingsDescription => '远程项目连接的服务器：地址、登录方式、跳板机，以及每台用的内核。';
@@ -14067,6 +14130,16 @@ class AppLocalizationsZh extends AppLocalizations {
       '将本机的用户级 skills（~/.claude/skills）映射到远端临时目录供 SSH 内核使用，不改动远端原有配置。若远端已有同名 skill，优先保留远端版本。';
 
   @override
+  String get remoteBuiltinModels => '显示远端 Claude Code 模型';
+
+  @override
+  String get remoteBuiltinModelsDetail =>
+      '服务器使用 Claude Code CLI 内核时，在模型选择器中显示服务器自带的 Claude Code 模型分组。关闭后仅保留“设置 → 模型”中的上游与插件模型，但仍继续通过服务器上的 Claude Code CLI 运行。';
+
+  @override
+  String get remoteBuiltinModelsBuiltinCoreHint => '当前使用内置内核，本就不展示服务端模型。';
+
+  @override
   String get sidePanelPorts => '端口';
 
   @override
@@ -14155,6 +14228,24 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get rewindFilesRemember => '记住我的选择';
+
+  @override
+  String get chatRewindToMessage => '回退到此处';
+
+  @override
+  String get rewindHereConfirmTitle => '回退到此处？';
+
+  @override
+  String get rewindHereConfirmDetail => '这条消息及之后的对话会被丢弃，消息会回到输入框，不会自动发送。';
+
+  @override
+  String get rewindHereRevertFiles => '这条消息之后的文件改动会一并撤回。';
+
+  @override
+  String get rewindHereKeepFiles => '这条消息之后的文件改动会保留。';
+
+  @override
+  String get rewindHereFailed => '无法回退到这条消息。';
 
   @override
   String get generalSettingsRewindFiles => '修改历史消息';
@@ -15443,6 +15534,31 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pluginsPromptHideSecret => '隐藏';
 
   @override
+  String pluginsPromptFormRequired(String field) {
+    return '$field 为必填项。';
+  }
+
+  @override
+  String pluginsPromptFormInvalidInteger(String field) {
+    return '$field 必须是整数。';
+  }
+
+  @override
+  String pluginsPromptFormNumberMin(String field, String min) {
+    return '$field 不能小于 $min。';
+  }
+
+  @override
+  String pluginsPromptFormNumberMax(String field, String max) {
+    return '$field 不能大于 $max。';
+  }
+
+  @override
+  String pluginsPromptFormNumberRange(String field, String min, String max) {
+    return '$field 必须在 $min 到 $max 之间。';
+  }
+
+  @override
   String get pluginsStatusHeading => '状态';
 
   @override
@@ -15837,6 +15953,23 @@ class AppLocalizationsZh extends AppLocalizations {
   String get swarmStallDismiss => '忽略';
 
   @override
+  String get orchestratorCoordinatorBlockedQuota => '指挥官已停止：额度受限';
+
+  @override
+  String orchestratorCoordinatorBlockedQuotaWithReset(String time) {
+    return '指挥官已停止：额度受限（预计 $time恢复）';
+  }
+
+  @override
+  String get orchestratorCoordinatorBlockedAuth => '指挥官已停止：登录失效或认证失败';
+
+  @override
+  String get orchestratorCoordinatorSwitchModel => '切换模型';
+
+  @override
+  String get orchestratorCoordinatorRetry => '重试';
+
+  @override
   String get modelsDisplayNames => '模型显示名';
 
   @override
@@ -15890,4 +16023,543 @@ class AppLocalizationsZh extends AppLocalizations {
   String turnUsageUnclassified(String tokens) {
     return '未分类 $tokens';
   }
+
+  @override
+  String pluginsModelProxyTitle(String plugin) {
+    return '允许「$plugin」使用应用模型？';
+  }
+
+  @override
+  String get pluginsModelProxyDescription =>
+      '请求经本地网关转发，上游 API Key 留在 BaoCode，不会交给插件。\n用量独立计入该插件，可随时在插件详情页撤销。';
+
+  @override
+  String get pluginsModelProxyDeny => '拒绝';
+
+  @override
+  String pluginsModelProxyAllow(int count) {
+    return '允许所选 ($count)';
+  }
+
+  @override
+  String get pluginsModelProxyHeading => '应用模型访问';
+
+  @override
+  String get pluginsModelProxyRevokeAll => '撤销全部';
+
+  @override
+  String get pluginsModelProxyFootnote =>
+      '仅开启的服务商对插件可见，新增服务商默认不授权；用量在「设置 → 用量」按插件独立记录。';
+
+  @override
+  String get pluginsModelProxyEmpty => '暂无已启用的模型服务商';
+
+  @override
+  String pluginsModelProxyModelCount(int count) {
+    return '$count 个模型';
+  }
+
+  @override
+  String pluginsModelProxyAccountPool(String protocol, int count) {
+    return '$protocol 账号池 · $count 个账号';
+  }
+
+  @override
+  String get sidebarTags => '标签';
+
+  @override
+  String get sidebarAddTag => '添加标签…';
+
+  @override
+  String get sidebarNewTag => '新建标签…';
+
+  @override
+  String get sidebarEditTags => '编辑标签…';
+
+  @override
+  String get tagPickerTitle => '标签';
+
+  @override
+  String get tagPickerEditTitle => '编辑标签';
+
+  @override
+  String get tagPickerNameHint => '标签名（留空为纯色点）';
+
+  @override
+  String get tagPickerAdd => '添加';
+
+  @override
+  String get tagPickerClear => '清除';
+
+  @override
+  String get tagPickerEdit => '编辑';
+
+  @override
+  String get tagPickerExisting => '已有标签';
+
+  @override
+  String get tagPickerColorDot => '纯色点';
+
+  @override
+  String get tagPickerColorRed => '红色';
+
+  @override
+  String get tagPickerColorOrange => '橙色';
+
+  @override
+  String get tagPickerColorYellow => '黄色';
+
+  @override
+  String get tagPickerColorGreen => '绿色';
+
+  @override
+  String get tagPickerColorCyan => '青色';
+
+  @override
+  String get tagPickerColorBlue => '蓝色';
+
+  @override
+  String get tagPickerColorPurple => '紫色';
+
+  @override
+  String get tagPickerColorMagenta => '品红';
+
+  @override
+  String get tagPickerColorNeutral => '中性灰';
+
+  @override
+  String get cmdShowTodoTree => '显示待办树';
+
+  @override
+  String get todoTreeTitle => '待办树';
+
+  @override
+  String get todoTreeGroupByFile => '按文件分组';
+
+  @override
+  String get todoTreeGroupByTag => '按标签分组';
+
+  @override
+  String get todoTreeConfigureTags => '配置标签';
+
+  @override
+  String get todoTreeTagsLabel => '标签（逗号分隔）';
+
+  @override
+  String get todoTreeApplyTags => '应用标签';
+
+  @override
+  String get todoTreeResetTags => '恢复默认标签';
+
+  @override
+  String get todoTreeFilterPlaceholder => '筛选待办...';
+
+  @override
+  String get todoTreeClearFilter => '清除筛选';
+
+  @override
+  String get todoTreeEmpty => '未找到 TODO 注释。';
+
+  @override
+  String get todoTreeNoMatches => '没有匹配的 TODO 注释。';
+
+  @override
+  String get todoTreeLimitHit => '已达到结果上限';
+
+  @override
+  String todoTreeSummaryFiles(int items, int files) {
+    return '$files 个文件中共 $items 项';
+  }
+
+  @override
+  String todoTreeSummaryTags(int items, int tags) {
+    return '$tags 个标签中共 $items 项';
+  }
+
+  @override
+  String voiceModelDownloading(String model) {
+    return '正在下载 $model…';
+  }
+
+  @override
+  String voiceModelUnpacking(String model) {
+    return '正在解压 $model…';
+  }
+
+  @override
+  String voiceAutoDetectLanguage(String language) {
+    return '自动检测 · $language';
+  }
+
+  @override
+  String get voiceListening => '正在聆听…';
+
+  @override
+  String get voiceFinalizing => '正在整理…';
+
+  @override
+  String get voiceReleaseSpaceHint => '松开空格完成 · Esc 取消';
+
+  @override
+  String get voiceMicPermissionDenied => '麦克风权限被拒绝，请在系统隐私设置中允许 BaoCode 使用麦克风。';
+
+  @override
+  String get voiceNoMicDevice => '未检测到可用的麦克风设备。';
+
+  @override
+  String get voiceNoLinuxAudioBackend =>
+      '未找到 Linux 录音工具，请安装 PipeWire (pw-record)、PulseAudio (parec) 或 ALSA (arecord)。';
+
+  @override
+  String voiceInputFailed(String error) {
+    return '语音输入失败：$error';
+  }
+
+  @override
+  String get sidebarTagFilterEmpty => '没有匹配所选标签的对话';
+
+  @override
+  String get sidebarTagFilterClear => '清除筛选';
+
+  @override
+  String get sidebarSchedules => '定时任务';
+
+  @override
+  String get schedulesClose => '关闭定时任务';
+
+  @override
+  String get schedulesFilterAll => '全部';
+
+  @override
+  String get schedulesFilterEnabled => '启用中';
+
+  @override
+  String get schedulesFilterPaused => '已暂停';
+
+  @override
+  String get schedulesSearchPlaceholder => '筛选定时任务…';
+
+  @override
+  String get schedulesNewButton => '新建任务';
+
+  @override
+  String get schedulesEmptyTitle => '暂无定时任务';
+
+  @override
+  String get schedulesEmptyBody =>
+      '按循环 Cron 或一次性计划自动向会话发送提示词。可在此直接新建，或让 Agent 通过 baocode-schedule 创建。';
+
+  @override
+  String get schedulesNoMatches => '没有匹配的定时任务';
+
+  @override
+  String get schedulesClearFilters => '清除筛选';
+
+  @override
+  String get schedulesRunNow => '立即运行';
+
+  @override
+  String get schedulesEdit => '编辑';
+
+  @override
+  String get schedulesDelete => '删除';
+
+  @override
+  String schedulesToggleSemantic(String name) {
+    return '切换定时任务 $name';
+  }
+
+  @override
+  String get schedulesDeleteTitle => '删除定时任务';
+
+  @override
+  String schedulesDeleteConfirm(String name) {
+    return '确定删除“$name”？此操作无法撤销。';
+  }
+
+  @override
+  String get schedulesOpenSession => '打开绑定会话';
+
+  @override
+  String schedulesSessionMissing(String id) {
+    return '会话不可用 ($id)';
+  }
+
+  @override
+  String get schedulesTargetNewChat => '新建会话';
+
+  @override
+  String get schedulesTargetSession => '指定会话';
+
+  @override
+  String schedulesNextRun(String time) {
+    return '下次 $time';
+  }
+
+  @override
+  String schedulesLastRun(String time) {
+    return '上次 $time';
+  }
+
+  @override
+  String get schedulesDueSoon => '等待空闲执行';
+
+  @override
+  String get schedulesCompleted => '已完成';
+
+  @override
+  String schedulesRunCount(int count) {
+    return '已运行 $count 次';
+  }
+
+  @override
+  String schedulesRunCountCapped(int count, int max) {
+    return '$count/$max 次';
+  }
+
+  @override
+  String schedulesRunDelivered(String name) {
+    return '已触发“$name”';
+  }
+
+  @override
+  String get schedulesRunDeferred => '目标会话正忙，空闲后将自动执行';
+
+  @override
+  String schedulesRunFailed(String error) {
+    return '触发失败：$error';
+  }
+
+  @override
+  String get schedulesCannotResumeTooltip => '已完成或已过期，请编辑时间后重新启用';
+
+  @override
+  String get schedulesDetailPrompt => '提示词';
+
+  @override
+  String get schedulesDetailDirectory => '工作目录';
+
+  @override
+  String get schedulesDetailId => '任务 ID';
+
+  @override
+  String get schedulesDetailLastError => '最近错误';
+
+  @override
+  String get schedulesEditorCreateTitle => '新建定时任务';
+
+  @override
+  String get schedulesEditorEditTitle => '编辑定时任务';
+
+  @override
+  String get schedulesEditorSave => '保存';
+
+  @override
+  String get schedulesEditorCreate => '创建';
+
+  @override
+  String get schedulesFieldName => '名称';
+
+  @override
+  String get schedulesFieldNamePlaceholder => '可选，留空则从提示词自动生成';
+
+  @override
+  String get schedulesFieldPrompt => '提示词';
+
+  @override
+  String get schedulesFieldPromptPlaceholder => '触发时发送到会话的指令内容…';
+
+  @override
+  String get schedulesFieldKind => '调度方式';
+
+  @override
+  String get schedulesKindCron => '循环 (Cron)';
+
+  @override
+  String get schedulesKindOnce => '一次性';
+
+  @override
+  String get schedulesFieldCron => 'Cron 表达式';
+
+  @override
+  String get schedulesFieldCronPlaceholder => '分 时 日 月 周（如 */15 * * * *）';
+
+  @override
+  String get schedulesNextRunsLabel => '未来触发';
+
+  @override
+  String get schedulesFieldMaxRuns => '最大次数';
+
+  @override
+  String get schedulesFieldMaxRunsPlaceholder => '不限制';
+
+  @override
+  String get schedulesFieldRunAt => '执行时间';
+
+  @override
+  String get schedulesFieldRunAtPlaceholder => 'YYYY-MM-DD HH:mm';
+
+  @override
+  String get schedulesFieldRunAtInvalid => '请输入未来的日期时间（YYYY-MM-DD HH:mm）';
+
+  @override
+  String get schedulesFieldRunAtPast => '执行时间需至少晚于当前 5 秒';
+
+  @override
+  String get schedulesFieldTarget => '投递目标';
+
+  @override
+  String get schedulesFieldSession => '目标会话';
+
+  @override
+  String get schedulesFieldDirectory => '工作目录';
+
+  @override
+  String get schedulesFieldDirectoryPlaceholder => '本地项目路径（可选）';
+
+  @override
+  String get schedulesPickDirectory => '选择文件夹';
+
+  @override
+  String get schedulesNoSessions => '暂无可用的本地会话';
+
+  @override
+  String get schedulesNoProjects => '使用当前工作区';
+
+  @override
+  String get schedulesRemoteDirUnsupported => '定时任务暂不支持远程 SSH 目录';
+
+  @override
+  String get schedulesPresetEvery15m => '每 15 分钟';
+
+  @override
+  String get schedulesPresetHourly => '每小时';
+
+  @override
+  String get schedulesPresetDaily9 => '每天 09:00';
+
+  @override
+  String get schedulesPresetWeekdays9 => '工作日 09:00';
+
+  @override
+  String get schedulesPresetMonday9 => '每周一 09:00';
+
+  @override
+  String get schedulesOnceIn5m => '5 分钟后';
+
+  @override
+  String get schedulesOnceIn15m => '15 分钟后';
+
+  @override
+  String get schedulesOnceIn30m => '30 分钟后';
+
+  @override
+  String get schedulesOnceIn1h => '1 小时后';
+
+  @override
+  String get schedulesOnceTomorrow9 => '明天 09:00';
+
+  @override
+  String get schedulesHumanEveryMinute => '每分钟';
+
+  @override
+  String schedulesHumanEveryNMinutes(int count) {
+    return '每 $count 分钟';
+  }
+
+  @override
+  String get schedulesHumanHourly => '每小时';
+
+  @override
+  String schedulesHumanHourlyAt(String minute) {
+    return '每小时 :$minute';
+  }
+
+  @override
+  String schedulesHumanEveryNHours(int count) {
+    return '每 $count 小时';
+  }
+
+  @override
+  String schedulesHumanDaily(String time) {
+    return '每天 $time';
+  }
+
+  @override
+  String schedulesHumanWeekdays(String time) {
+    return '工作日 $time';
+  }
+
+  @override
+  String schedulesHumanWeekends(String time) {
+    return '周末 $time';
+  }
+
+  @override
+  String schedulesHumanWeekly(String weekday, String time) {
+    return '每$weekday $time';
+  }
+
+  @override
+  String schedulesHumanMonthly(int day, String time) {
+    return '每月 $day 日 $time';
+  }
+
+  @override
+  String schedulesHumanOnce(String time) {
+    return '一次性 · $time';
+  }
+
+  @override
+  String schedulesTimeToday(String time) {
+    return '今天 $time';
+  }
+
+  @override
+  String schedulesTimeTomorrow(String time) {
+    return '明天 $time';
+  }
+
+  @override
+  String schedulesTimeInMinutes(int count) {
+    return '$count 分钟后';
+  }
+
+  @override
+  String get schedulesTimeInLessThanMinute => '1 分钟内';
+
+  @override
+  String schedulesTimeMinutesAgo(int count) {
+    return '$count 分钟前';
+  }
+
+  @override
+  String get schedulesTimeJustNow => '刚刚';
+
+  @override
+  String get schedulesWeekdaySun => '周日';
+
+  @override
+  String get schedulesWeekdayMon => '周一';
+
+  @override
+  String get schedulesWeekdayTue => '周二';
+
+  @override
+  String get schedulesWeekdayWed => '周三';
+
+  @override
+  String get schedulesWeekdayThu => '周四';
+
+  @override
+  String get schedulesWeekdayFri => '周五';
+
+  @override
+  String get schedulesWeekdaySat => '周六';
+
+  @override
+  String get schedulesCronNoMatch => '该表达式在未来没有匹配日期';
+
+  @override
+  String get schedulesMaxRunsInvalid => '请输入大于 0 的整数';
 }

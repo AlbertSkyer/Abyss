@@ -10,6 +10,13 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart' show Icons;
 import 'package:path/path.dart' as p;
 
+import '../../models/model_provider.dart' show ModelProvider, builtinProviderId;
+import '../../models/model_providers.dart' show ModelProviders;
+import '../../models/model_runtime.dart'
+    show
+        issuePluginModelProxyToken,
+        revokePluginModelProxyToken,
+        updatePluginModelProxyProviders;
 import '../../models/secret_store.dart';
 import '../../network/network_proxy_io.dart';
 import '../../platform/data_dir.dart'
@@ -28,6 +35,7 @@ import 'plugin_event_codec.dart';
 import 'plugin_icon.dart';
 import 'plugin_installer.dart';
 import 'plugin_kernel.dart';
+import 'plugin_model_proxy_grants.dart';
 import 'plugin_process.dart';
 import 'plugin_registry.dart';
 import 'plugin_runtime_assets.dart';
@@ -91,8 +99,10 @@ class IoKernelPluginManager extends KernelPluginManager {
        _logsDirOverride = logsDir,
        _dataDirOverride = dataDir,
        _environment = environment ?? ClaudeEnvironment.of,
-       _proxyEnvironment = proxyEnvironment ?? NetworkProxy.instance.environment,
-       _proxyRouteChanges = proxyRouteChanges ?? NetworkProxy.instance.routeChanges,
+       _proxyEnvironment =
+           proxyEnvironment ?? NetworkProxy.instance.environment,
+       _proxyRouteChanges =
+           proxyRouteChanges ?? NetworkProxy.instance.routeChanges,
        _onOpenUrl = onOpenUrl ?? ((uri) => openExternal(uri.toString())),
        _appVersion = appVersion ?? currentAppVersion,
        _verifyStagedOverride = verifyStaged {
@@ -128,6 +138,8 @@ class IoKernelPluginManager extends KernelPluginManager {
           hostApi: _hostApi,
         );
     _proxyRouteChanges.addListener(_onProxyRouteChanged);
+    _modelProvidersListener = _syncModelProxyGrantsWithProviders;
+    ModelProviders.current.addListener(_modelProvidersListener!);
   }
 
   final UserSettings? _settings;
@@ -157,6 +169,11 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   late final PluginRuntimeAssets _assets;
   late final PluginInstaller _installer;
+  late final PluginModelProxyGrantsStore _modelProxyGrants =
+      PluginModelProxyGrantsStore(kernelsDirPath);
+  final Map<String, Future<Map<String, Object?>?>> _pendingModelProxyConsent =
+      {};
+  void Function()? _modelProvidersListener;
 
   final List<InstalledPluginRecord> _installed = [];
   List<InstalledPluginRecord>? _enabledPluginsCache;
@@ -223,15 +240,18 @@ class IoKernelPluginManager extends KernelPluginManager {
   @override
   List<InstalledPluginRecord> get installed => List.unmodifiable(_installed);
 
+  List<InstalledPluginRecord> _computeEnabledPlugins() => List.unmodifiable([
+    for (final record in _installed)
+      if (record.enabled &&
+          record.manifest.supportsPlatform(Platform.operatingSystem) &&
+          record.manifest.isCompatibleWithApp(_appVersion))
+        record,
+  ]);
+
   @override
-  List<InstalledPluginRecord> get enabledPlugins =>
-      _enabledPluginsCache ??= List.unmodifiable([
-        for (final record in _installed)
-          if (record.enabled &&
-              record.manifest.supportsPlatform(Platform.operatingSystem) &&
-              record.manifest.isCompatibleWithApp(_appVersion))
-            record,
-      ]);
+  List<InstalledPluginRecord> get enabledPlugins => _initialized
+      ? (_enabledPluginsCache ??= _computeEnabledPlugins())
+      : _computeEnabledPlugins();
 
   @override
   List<CatalogEntry> get catalog => _catalog;
@@ -369,6 +389,10 @@ class IoKernelPluginManager extends KernelPluginManager {
   void dispose() {
     _disposed = true;
     _proxyRouteChanges.removeListener(_onProxyRouteChanged);
+    if (_modelProvidersListener case final listener?) {
+      ModelProviders.current.removeListener(listener);
+      _modelProvidersListener = null;
+    }
     _registryCheckTimer?.cancel();
     _registryCheckTimer = null;
     _quotaChanges.dispose();
@@ -456,6 +480,7 @@ class IoKernelPluginManager extends KernelPluginManager {
 
   Future<void> _initialize() async {
     await _loadInstalled();
+    await _modelProxyGrants.load();
     await _loadModelsCache();
     await _loadQuotaCache();
     _catalog = await _assets.loadCatalog();
@@ -468,8 +493,12 @@ class IoKernelPluginManager extends KernelPluginManager {
       invalidatePluginIconCache(dir);
     }
     await _syncBundledPluginsOnStartup();
+    _enabledPluginsCache = null;
     _initialized = true;
     _notify();
+    if (!_disposed) {
+      unawaited(probeClis().catchError((Object _) {}));
+    }
     if (_autoCheckRegistry && !_disposed) {
       unawaited(checkRegistryUpdates());
       _registryCheckTimer?.cancel();
@@ -755,6 +784,9 @@ class IoKernelPluginManager extends KernelPluginManager {
       readLocale: _readLocale,
       readEnvironment: _environment,
       readProxyEnvironment: _proxyEnvironment,
+      onModelProxy: manifest.usesAppModels
+          ? ({required bool prompt}) async => null
+          : null,
     );
     try {
       await probe.ensureStarted();
@@ -1231,6 +1263,8 @@ class IoKernelPluginManager extends KernelPluginManager {
       reason: 'Plugin "$canonicalId" was uninstalled.',
     );
     _liveCapabilities.remove(canonicalId);
+    revokePluginModelProxyToken(canonicalId);
+    await _modelProxyGrants.remove(canonicalId);
     final removedCache = _clearModelState(canonicalId, includeCache: true);
     final removedQuota = _quotas.remove(canonicalId) != null;
     _clearScopedState(canonicalId);
@@ -1273,6 +1307,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     final current = _installed[index];
     if (current.enabled == enabled) return;
     if (!enabled) {
+      revokePluginModelProxyToken(id);
       await _stopAndDropProcess(id, reason: 'Plugin "$id" was disabled.');
     }
     _installed[index] = current.copyWith(enabled: enabled);
@@ -1291,6 +1326,10 @@ class IoKernelPluginManager extends KernelPluginManager {
     _clearModelState(id);
     final dir = _installer.installDirFor(current);
     final refreshed = _installer.readAndValidateManifest(dir);
+    if (!refreshed.usesAppModels) {
+      revokePluginModelProxyToken(id);
+      await _modelProxyGrants.remove(id);
+    }
     _installed[index] = current.copyWith(
       name: refreshed.name,
       version: refreshed.version,
@@ -1300,6 +1339,233 @@ class IoKernelPluginManager extends KernelPluginManager {
     invalidatePluginIconCache(dir);
     await _saveInstalled();
     _notify();
+  }
+
+  // --- Plugin model proxy authorization ------------------------------------
+
+  List<ModelProvider> _eligibleModelProxyProviders() => [
+    for (final provider in ModelProviders.current.providers)
+      if (provider.enabled &&
+          provider.id != builtinProviderId &&
+          provider.connected)
+        provider,
+  ];
+
+  void _syncModelProxyGrantsWithProviders() {
+    if (_disposed) return;
+    final existingIds = {
+      for (final provider in ModelProviders.current.providers) provider.id,
+    };
+    final enabledIds = {
+      for (final provider in _eligibleModelProxyProviders()) provider.id,
+    };
+    var changed = false;
+    for (final MapEntry(key: pluginId, value: record)
+        in _modelProxyGrants.entries.entries.toList()) {
+      if (record.state != PluginModelProxyGrantState.granted) continue;
+      final liveIds = record.providers.intersection(existingIds);
+      if (liveIds.length != record.providers.length) changed = true;
+      final remaining = liveIds.intersection(enabledIds);
+      if (remaining.isEmpty) {
+        revokePluginModelProxyToken(pluginId);
+      } else {
+        updatePluginModelProxyProviders(pluginId, remaining);
+      }
+    }
+    if (changed) {
+      unawaited(_modelProxyGrants.pruneDeletedProviders(existingIds));
+      _notify();
+    }
+  }
+
+  @override
+  Set<String> modelProxyAllowedProvidersOf(String pluginId) =>
+      _modelProxyGrants.allowedProvidersOf(pluginId);
+
+  @override
+  Future<void> setModelProxyProviders(
+    String pluginId,
+    Set<String> providers,
+  ) async {
+    final record = _find(pluginId);
+    if (record == null || !record.manifest.usesAppModels) return;
+    final enabledIds = {for (final p in _eligibleModelProxyProviders()) p.id};
+    final allowed = providers.intersection(enabledIds);
+    if (allowed.isEmpty) {
+      revokePluginModelProxyToken(pluginId);
+      await _modelProxyGrants.setRefused(pluginId);
+    } else {
+      await _modelProxyGrants.setGranted(pluginId, allowed);
+      if (record.enabled) {
+        updatePluginModelProxyProviders(pluginId, allowed);
+      }
+    }
+    _notify();
+  }
+
+  @override
+  Future<void> revokeModelProxyAccess(String pluginId) async {
+    revokePluginModelProxyToken(pluginId);
+    await _modelProxyGrants.setRefused(pluginId);
+    _notify();
+  }
+
+  /// Resolves a `host/modelProxy` request for [pluginId], enforcing manifest
+  /// declaration (`-32001`), single-flight consent prompting, provider
+  /// allowlist filtering, and scoped token issuance.
+  Future<Map<String, Object?>?> resolveModelProxy(
+    String pluginId, {
+    required bool prompt,
+    required bool isRemote,
+  }) async {
+    final record = _find(pluginId);
+    if (record == null || !record.manifest.usesAppModels) {
+      throw const RemoteException(
+        'PERMISSION_NOT_DECLARED: Plugin must declare baocode.usesAppModels: true.',
+        code: -32001,
+      );
+    }
+    if (isRemote || !record.enabled) return null;
+
+    final eligible = _eligibleModelProxyProviders();
+    if (eligible.isEmpty) return null;
+    final eligibleById = {for (final p in eligible) p.id: p};
+
+    final existing = _modelProxyGrants[pluginId];
+    if (existing != null) {
+      if (existing.state == PluginModelProxyGrantState.refused) return null;
+      final allowed = existing.providers.intersection(
+        eligibleById.keys.toSet(),
+      );
+      if (allowed.isEmpty) {
+        revokePluginModelProxyToken(pluginId);
+        return null;
+      }
+      return _buildModelProxyPayload(record, eligible, allowed);
+    }
+
+    if (!prompt) return null;
+
+    final inflight = _pendingModelProxyConsent[pluginId];
+    if (inflight != null) return inflight;
+
+    final future = _requestModelProxyConsent(record, eligible).whenComplete(() {
+      _pendingModelProxyConsent.remove(pluginId);
+    });
+    _pendingModelProxyConsent[pluginId] = future;
+    return future;
+  }
+
+  Future<Map<String, Object?>?> _requestModelProxyConsent(
+    InstalledPluginRecord record,
+    List<ModelProvider> eligible,
+  ) async {
+    final handler = modelProxyConsentHandler;
+    if (handler == null) return null;
+    final locale = _readLocale?.call() ?? 'en';
+    final request = PluginModelProxyConsentRequest(
+      pluginId: record.id,
+      pluginLabel: record.manifest.labelFor(locale),
+      providers: [
+        for (final provider in eligible)
+          (
+            id: provider.id,
+            name: provider.name,
+            protocol: provider.protocol.name,
+            count: provider.protocol.usesAccounts
+                ? provider.accounts.where((a) => a.enabled).length
+                : provider.models.where((m) => m.enabled).length,
+            isPool: provider.protocol.usesAccounts,
+          ),
+      ],
+    );
+    final picked = await handler(request);
+    if (_disposed) return null;
+    final current = _find(record.id);
+    if (current == null ||
+        !current.enabled ||
+        !current.manifest.usesAppModels) {
+      return null;
+    }
+    if (picked == null || picked.isEmpty) {
+      await _modelProxyGrants.setRefused(current.id);
+      _notify();
+      return null;
+    }
+    final currentEligible = _eligibleModelProxyProviders();
+    final eligibleIds = {for (final p in currentEligible) p.id};
+    final allowed = picked.intersection(eligibleIds);
+    if (allowed.isEmpty) return null;
+    await _modelProxyGrants.setGranted(current.id, allowed);
+    _notify();
+    return _buildModelProxyPayload(current, currentEligible, allowed);
+  }
+
+  Future<Map<String, Object?>?> _buildModelProxyPayload(
+    InstalledPluginRecord record,
+    List<ModelProvider> eligible,
+    Set<String> allowed,
+  ) async {
+    final locale = _readLocale?.call() ?? 'en';
+    final issued = await issuePluginModelProxyToken(
+      record.id,
+      pluginLabel: record.manifest.labelFor(locale),
+      allowedProviders: allowed,
+    );
+    if (issued == null) return null;
+    final filtered = [
+      for (final provider in eligible)
+        if (allowed.contains(provider.id)) provider,
+    ];
+    if (filtered.isEmpty) {
+      revokePluginModelProxyToken(record.id);
+      return null;
+    }
+    final defaultProvider = filtered.firstWhere(
+      (p) => p.models.any((m) => m.enabled),
+      orElse: () => filtered.first,
+    );
+    final defaultModel =
+        defaultProvider.roles.main ??
+        defaultProvider.models.where((m) => m.enabled).firstOrNull?.id;
+    return {
+      'baseUrl': issued.baseUrl,
+      'token': issued.token,
+      if (defaultModel != null)
+        'default': {
+          'providerId': defaultProvider.id,
+          'model': defaultModel,
+          'baseUrl': '${issued.baseUrl}/p/${defaultProvider.id}',
+        },
+      'providers': [
+        for (final provider in filtered)
+          {
+            'id': provider.id,
+            'name': provider.name,
+            'protocol': provider.protocol.name,
+            'baseUrl': '${issued.baseUrl}/p/${provider.id}',
+            'models': [
+              for (final m in provider.models)
+                if (m.enabled) m.id,
+            ],
+            'modelDetails': [
+              for (final m in provider.models)
+                if (m.enabled)
+                  {
+                    'id': m.id,
+                    if (m.label != null && m.label!.trim().isNotEmpty)
+                      'label': m.label!.trim(),
+                    if (m.contextWindow != null)
+                      'contextWindow': m.contextWindow,
+                    'efforts': m.effortLevels,
+                    'images': m.images,
+                  },
+            ],
+            'mainModel': provider.roles.main,
+            'connected': provider.connected,
+          },
+      ],
+    };
   }
 
   @override
@@ -1463,6 +1729,7 @@ class IoKernelPluginManager extends KernelPluginManager {
     if (specs.isEmpty) return;
 
     final env = await _safeEnvironment();
+    if (_disposed) return;
     final home = AppPaths.home(env);
     final searchDirs = _binarySearchDirs(env, home);
     final next = <String, PluginCliProbe>{};
@@ -2297,35 +2564,40 @@ class IoKernelPluginManager extends KernelPluginManager {
   }
 
   Future<void> _loadInstalled() async {
-    _installed.clear();
-    _enabledPluginsCache = null;
-    _lastRegistryGeneration = 0;
+    final loaded = <InstalledPluginRecord>[];
+    var loadedGeneration = 0;
     try {
-      if (!await _installedFile.exists()) return;
-      final decoded = jsonDecode(await _installedFile.readAsString());
-      if (decoded is Map && decoded['registryGeneration'] is int) {
-        final storedApi = decoded['registryHostApi'];
-        final gen = decoded['registryGeneration'] as int;
-        if (gen > 0 && (storedApi == null || storedApi == _hostApi)) {
-          _lastRegistryGeneration = gen;
+      if (await _installedFile.exists()) {
+        final decoded = jsonDecode(await _installedFile.readAsString());
+        if (decoded is Map && decoded['registryGeneration'] is int) {
+          final storedApi = decoded['registryHostApi'];
+          final gen = decoded['registryGeneration'] as int;
+          if (gen > 0 && (storedApi == null || storedApi == _hostApi)) {
+            loadedGeneration = gen;
+          }
         }
-      }
-      final list = switch (decoded) {
-        final List items => items,
-        {'plugins': final List items} => items,
-        _ => const <Object?>[],
-      };
-      for (final item in list) {
-        if (item is! Map) continue;
-        try {
-          _installed.add(InstalledPluginRecord.fromJson(item));
-        } on FormatException {
-          // Skip malformed entries rather than breaking startup.
+        final list = switch (decoded) {
+          final List items => items,
+          {'plugins': final List items} => items,
+          _ => const <Object?>[],
+        };
+        for (final item in list) {
+          if (item is! Map) continue;
+          try {
+            loaded.add(InstalledPluginRecord.fromJson(item));
+          } on FormatException {
+            // Skip malformed entries rather than breaking startup.
+          }
         }
       }
     } on Object {
       // Missing or unreadable installed.json starts empty.
     }
+    _installed
+      ..clear()
+      ..addAll(loaded);
+    _lastRegistryGeneration = loadedGeneration;
+    _enabledPluginsCache = null;
   }
 
   Future<void> _saveInstalled() async {
@@ -2597,6 +2869,10 @@ class IoKernelPluginManager extends KernelPluginManager {
             _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
         onPromptInput: (request) =>
             promptInputHandler?.call(request) ?? Future.value(null),
+        onPromptForm: (request) =>
+            promptFormHandler?.call(request) ?? Future.value(null),
+        onModelProxy: ({required bool prompt}) =>
+            resolveModelProxy(record.id, prompt: prompt, isRemote: false),
         onActionProgress: (progress) =>
             _recordActionProgress(record.id, null, progress),
         onQuotaUpdated: (snapshot) =>
@@ -2646,6 +2922,10 @@ class IoKernelPluginManager extends KernelPluginManager {
             _secrets.delete(KernelPluginManager.kvSecretKeyOf(record.id, key)),
         onPromptInput: (request) =>
             promptInputHandler?.call(request) ?? Future.value(null),
+        onPromptForm: (request) =>
+            promptFormHandler?.call(request) ?? Future.value(null),
+        onModelProxy: ({required bool prompt}) =>
+            resolveModelProxy(record.id, prompt: prompt, isRemote: true),
         onDownloadAsset: (request) => bridge.downloadAsset(host, request),
         onForwardLoopback: (port) => bridge.forwardLoopback(host, port),
         onCloseLoopback: bridge.closeLoopback,

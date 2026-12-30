@@ -358,9 +358,30 @@ bool _poolNamesAnother(ModelProvider provider) {
 }
 
 Future<void> stopModelProxy() async {
-  // What was kept of the calls but not yet written.
-  UsageLedger.current.flush();
   _codex.close();
   _antigravity.close();
-  await _proxy.close();
+  try {
+    await _proxy.close();
+  } finally {
+    // What was kept of the calls but not yet written.
+    await UsageLedger.current.flushAsync();
+  }
 }
+
+Future<({String baseUrl, String token})?> issuePluginModelProxyToken(
+  String pluginId, {
+  required String pluginLabel,
+  required Set<String> allowedProviders,
+}) => _proxy.issuePluginToken(
+  pluginId,
+  pluginLabel: pluginLabel,
+  allowedProviders: allowedProviders,
+);
+
+void updatePluginModelProxyProviders(
+  String pluginId,
+  Set<String> allowedProviders,
+) => _proxy.updatePluginProviders(pluginId, allowedProviders);
+
+void revokePluginModelProxyToken(String pluginId) =>
+    _proxy.revokePluginToken(pluginId);

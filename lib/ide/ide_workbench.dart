@@ -62,6 +62,7 @@ import 'services/references.dart';
 import 'services/scm_service.dart';
 import 'services/search_view.dart';
 import 'services/terminal_view.dart';
+import 'services/todo_tree.dart';
 import 'terminal/terminal_hosts.dart';
 import 'terminal/terminal_instance.dart';
 import 'terminal/terminal_service.dart';
@@ -426,6 +427,17 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       ),
     );
     _storage.register(_searchView);
+    final todoTree = _services.add(
+      TodoTreeService(
+        host: _host,
+        layout: _layoutService,
+        config: _config,
+        workspace: () => widget.workspace,
+        textSearch: () => widget.textSearch,
+        storage: _storage,
+      ),
+    );
+    _storage.register(todoTree);
     _markdown = _services.add(
       MarkdownPreviewService(
         host: _host,
@@ -614,8 +626,12 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
     _contributions.addAll(createWorkbenchContributions(_services));
     _registerCommandKeybindings();
     widget.agentEdits?.open = _openAgentChange;
+    widget.agentEdits?.onReveal = showMarkdownSource;
     widget.settings?.addListener(_settingsChanged);
     _restoreView();
+    for (final path in widget.agentEdits?.takePendingReveals() ?? const []) {
+      showMarkdownSource(path);
+    }
     _binding.attach(widget.workspace);
     _syncLanguageLifecycle(visible: widget.visible);
     _lifecycle = AppLifecycleListener(
@@ -659,7 +675,14 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
       if (oldWidget.agentEdits?.open == _openAgentChange) {
         oldWidget.agentEdits?.open = null;
       }
+      if (oldWidget.agentEdits?.onReveal == showMarkdownSource) {
+        oldWidget.agentEdits?.onReveal = null;
+      }
       widget.agentEdits?.open = _openAgentChange;
+      widget.agentEdits?.onReveal = showMarkdownSource;
+      for (final path in widget.agentEdits?.takePendingReveals() ?? const []) {
+        showMarkdownSource(path);
+      }
     }
     if (!identical(oldWidget.commands, widget.commands)) {
       _registerCommandKeybindings();
@@ -711,6 +734,9 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
     if (widget.agentEdits?.open == _openAgentChange) {
       widget.agentEdits?.open = null;
     }
+    if (widget.agentEdits?.onReveal == showMarkdownSource) {
+      widget.agentEdits?.onReveal = null;
+    }
     widget.settings?.removeListener(_settingsChanged);
     _storage.keep();
     _lifecycle?.dispose();
@@ -758,8 +784,14 @@ class IdeWorkbenchState extends State<IdeWorkbench> {
 
   // --- Editors ---------------------------------------------------------------
 
+  /// Switches [path] from markdown preview to source so diffs are visible.
+  void showMarkdownSource(String path) => _markdown.showSource(path);
+
   /// The next file with an agent's change pending, once one is done.
-  void _openAgentChange(String path) => unawaited(_editors.open(path));
+  void _openAgentChange(String path) {
+    _markdown.showSource(path);
+    unawaited(_editors.open(path));
+  }
 
   // --- Language features ---------------------------------------------------
 

@@ -58,6 +58,7 @@ import '../update/update_service.dart';
 import '../workspace/chat_drag.dart';
 import '../workspace/editor_launcher.dart';
 import '../workspace/islands.dart';
+import '../workspace/thread_tag.dart';
 import '../workspace/title_bar_double_click.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
@@ -65,6 +66,8 @@ import '../workspace/workspace_dialog.dart';
 import 'sidebar_attention.dart';
 import 'sidebar_menu.dart';
 import 'sidebar_times.dart';
+import 'thread_tag_picker.dart';
+import 'thread_tag_view.dart';
 import '../theme/svg_icons.dart';
 
 enum SidebarGrouping {
@@ -336,6 +339,8 @@ class Sidebar extends StatefulWidget {
     this.onOpenSettings,
     this.onPlugins,
     this.pluginsOpen = false,
+    this.onSchedules,
+    this.schedulesOpen = false,
     this.onSearch,
     this.onCustomize,
     this.customizing = false,
@@ -427,6 +432,13 @@ class Sidebar extends StatefulWidget {
   /// It shows: the Plugins row is selected.
   final bool pluginsOpen;
 
+  /// Shows the built-in task scheduler in place of the chat; no Schedules row
+  /// without it.
+  final VoidCallback? onSchedules;
+
+  /// It shows: the Schedules row is selected.
+  final bool schedulesOpen;
+
   /// Opens the search palette (agents, what was said in them, files,
   /// actions); no Search row without it.
   final VoidCallback? onSearch;
@@ -495,6 +507,7 @@ class _SidebarState extends State<Sidebar>
   static const _recent = 5;
 
   AgentThread? _renaming;
+  final Set<AgentThread> _summarizing = {};
 
   /// Renaming the SSH host switched to, in the heading.
   bool _renamingHost = false;
@@ -663,19 +676,23 @@ class _SidebarState extends State<Sidebar>
       _detachDrag(oldWidget.drag);
       _attachDrag(widget.drag);
     }
-    // Plugins, Customize or the Stash shown: its row is the one picked, not
-    // the conversation picked before it.
+    // Plugins, Schedules, Customize or the Stash shown: its row is the one
+    // picked, not the conversation picked before it.
     if (_onPage &&
         !(oldWidget.pluginsOpen ||
+            oldWidget.schedulesOpen ||
             oldWidget.customizing ||
             oldWidget.stashing)) {
       _listSelection.select(null);
     }
   }
 
-  /// Plugins, Customize or the Stash is shown in place of the chat.
+  /// Plugins, Schedules, Customize or the Stash is shown in place of the chat.
   bool get _onPage =>
-      widget.pluginsOpen || widget.customizing || widget.stashing;
+      widget.pluginsOpen ||
+      widget.schedulesOpen ||
+      widget.customizing ||
+      widget.stashing;
 
   @override
   void dispose() {
@@ -824,29 +841,45 @@ class _SidebarState extends State<Sidebar>
   bool _collapsed(_Group group) =>
       _collapsible(group) && _workspace.isCollapsed(group.id);
 
-  /// What [thread] needs, its asides' too where they are folded under it:
-  /// the most pressing (see [ThreadStatus]'s order).
-  ThreadStatus _statusOf(AgentThread thread) {
-    var status = thread.shownStatus;
+  /// Folded asides share their parent's slot, with the most urgent mark first.
+  ThreadIndicator _indicatorOf(AgentThread thread) {
+    var indicator = thread.indicator;
     if (_workspace.asidesFolded(thread)) {
       for (final aside in _asides[thread] ?? const <AgentThread>[]) {
-        if (aside.shownStatus.index < status.index) status = aside.shownStatus;
+        final next = aside.indicator;
+        if (next.index < indicator.index) indicator = next;
       }
     }
-    final tasks = _taskStatus(thread);
-    if (tasks.index < status.index) status = tasks;
-    return status;
+    final tasks = switch (_taskStatus(thread)) {
+      ThreadStatus.needsInput => ThreadIndicator.needsInput,
+      ThreadStatus.running => ThreadIndicator.running,
+      ThreadStatus.unread => ThreadIndicator.unread,
+      ThreadStatus.idle => ThreadIndicator.idle,
+    };
+    if (tasks.index < indicator.index) indicator = tasks;
+    return indicator;
+  }
+
+  /// Keep all active threads visible, even when an unread dot takes the
+  /// place of a background command's icon.
+  bool _activeRow(AgentThread thread) {
+    bool active(AgentThread one) =>
+        one.shownStatus.index <= ThreadStatus.running.index;
+    return active(thread) ||
+        _taskStatus(thread).index <= ThreadStatus.running.index ||
+        (_workspace.asidesFolded(thread) &&
+            (_asides[thread]?.any(active) ?? false));
   }
 
   /// How many of [group]'s agents (and their asides) are at work, waiting
   /// on the user, or finished unseen: told on its header while it is
   /// folded, where its rows are not.
-  Map<ThreadStatus, int> _groupStatuses(_Group group) {
-    final counts = <ThreadStatus, int>{};
+  Map<ThreadIndicator, int> _groupStatuses(_Group group) {
+    final counts = <ThreadIndicator, int>{};
     for (final thread in group.summaryThreads) {
       for (final one in [thread, ...?_asides[thread]]) {
-        final status = one.shownStatus;
-        if (status != ThreadStatus.idle) {
+        final status = one.indicator;
+        if (status != ThreadIndicator.idle) {
           counts[status] = (counts[status] ?? 0) + 1;
         }
       }
@@ -869,9 +902,7 @@ class _SidebarState extends State<Sidebar>
     final current = _current;
     final shown = [
       for (final (i, thread) in all.indexed)
-        if (i < _recent ||
-            identical(thread, current) ||
-            _statusOf(thread).index <= ThreadStatus.running.index)
+        if (i < _recent || identical(thread, current) || _activeRow(thread))
           thread,
     ];
     return (threads: shown, more: all.length - shown.length, less: false);
@@ -1393,6 +1424,7 @@ class _SidebarState extends State<Sidebar>
 
   List<_Group> _groups() {
     final l10n = context.l10n;
+    final tagFiltering = _workspace.hasSidebarTagFilter;
     final threads = [
       for (final thread in _workspace.threads)
         // Archived ones are listed whatever their project: the footer
@@ -1402,7 +1434,8 @@ class _SidebarState extends State<Sidebar>
                 ? _workspace.listsHost(thread.project.host)
                 : _listed(thread)) &&
             _workspace.listsInSidebar(thread) &&
-            !_workspace.isScratch(thread))
+            !_workspace.isScratch(thread) &&
+            (!tagFiltering || _workspace.matchesSidebarTagFilter(thread)))
           thread,
     ]..sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
     // Sub-conversations (/btw asides and delegated child conversations)
@@ -1416,7 +1449,8 @@ class _SidebarState extends State<Sidebar>
           parent: [
             for (final aside in asides)
               if (_workspace.listsInSidebar(aside) &&
-                  aside.archived == parent.archived)
+                  aside.archived == parent.archived &&
+                  (!tagFiltering || _workspace.matchesSidebarTagFilter(aside)))
                 aside,
           ],
     }..removeWhere((_, asides) => asides.isEmpty);
@@ -1451,20 +1485,21 @@ class _SidebarState extends State<Sidebar>
           }
           final projects = [
             for (final project in _workspace.sidebarProjectsHere)
-              _Group(
-                Workspace.projectGroup(project.path),
-                // Every host's together: a remote one's says where it is.
-                switch (project.host) {
-                  final host? when _workspace.sidebarAllHosts =>
-                    '${project.name} · ${_workspace.hostLabel(host)}',
-                  _ => project.name,
-                },
-                _workspace.inProjectOrder(
-                  project,
-                  byProject[project] ?? const [],
+              if (!tagFiltering || (byProject[project]?.isNotEmpty ?? false))
+                _Group(
+                  Workspace.projectGroup(project.path),
+                  // Every host's together: a remote one's says where it is.
+                  switch (project.host) {
+                    final host? when _workspace.sidebarAllHosts =>
+                      '${project.name} · ${_workspace.hostLabel(host)}',
+                    _ => project.name,
+                  },
+                  _workspace.inProjectOrder(
+                    project,
+                    byProject[project] ?? const [],
+                  ),
+                  project: project,
                 ),
-                project: project,
-              ),
           ];
           return _grouping == SidebarGrouping.folders && projects.length > 1
               ? _folderTree(projects, _workspace)
@@ -1498,7 +1533,7 @@ class _SidebarState extends State<Sidebar>
           final unread = <AgentThread>[];
           final idle = <AgentThread>[];
           for (final thread in rest) {
-            switch (thread.shownStatus) {
+            switch (thread.indicator.status) {
               case ThreadStatus.needsInput:
                 needsInput.add(thread);
               case ThreadStatus.running:
@@ -1686,6 +1721,13 @@ class _SidebarState extends State<Sidebar>
                 selected: widget.pluginsOpen,
                 onTap: plugins,
               ),
+            if (widget.onSchedules case final schedules?)
+              _NavRow(
+                icon: Codicons.clock,
+                label: context.l10n.sidebarSchedules,
+                selected: widget.schedulesOpen,
+                onTap: schedules,
+              ),
             if (widget.onSearch case final search?)
               _NavRow(
                 icon: Codicons.search,
@@ -1725,6 +1767,7 @@ class _SidebarState extends State<Sidebar>
                 ),
               },
             if (widget.onPlugins != null ||
+                widget.onSchedules != null ||
                 widget.onSearch != null ||
                 widget.onCustomize != null ||
                 widget.onStash != null)
@@ -1854,10 +1897,22 @@ class _SidebarState extends State<Sidebar>
 
   Widget _buildGroupingMenu({required bool compact}) {
     final label = _grouping.localizedBy(context.l10n);
+    final tags = _workspace.threadTags;
+    final filterCount = _workspace.sidebarTagFilter.length;
+    final filterActive = filterCount > 0;
     return SidebarMenu(
       // `Recent activity` and its check whole.
       width: 168,
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
+      sidePanelWidth: 176,
+      sidePanelBuilder: tags.isEmpty
+          ? null
+          : (context, close) => ThreadTagFilterPanel(
+              tags: _workspace.threadTags,
+              selectedTagIds: _workspace.sidebarTagFilter,
+              onClear: _workspace.clearSidebarTagFilter,
+              onToggle: (tag) => _workspace.toggleSidebarTagFilter(tag.id),
+            ),
       items: () => [
         for (final grouping in SidebarGrouping.values)
           SidebarMenuItem(
@@ -1891,65 +1946,95 @@ class _SidebarState extends State<Sidebar>
       ],
       builder: (context, menu) {
         final style = ThemeSurfaceStyle.current;
+        final dark = themeColors.dark;
+        final activeAccent = style != null
+            ? style.selectedTimeColor
+            : AppColors.accent;
+        final fgColor = filterActive
+            ? (style != null ? AppColors.textPrimary : activeAccent)
+            : style != null && (menu.isOpen)
+            ? AppColors.textPrimary
+            : AppColors.textMuted;
         final trigger = Semantics(
           button: true,
           label: label,
-          excludeSemantics: !compact,
+          excludeSemantics: true,
           child: HoverBuilder(
             cursor: SystemMouseCursors.click,
-            builder: (context, hovered) => GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onTap: menu.open,
-              child: OpticalControlSurface(
-                tier: OpticalControlTier.menuTrigger,
-                hovered: hovered,
-                selected: menu.isOpen,
-                height: 20,
-                padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
-                borderRadius: BorderRadius.circular(5),
-                fallbackDecoration: BoxDecoration(
-                  color: hovered || menu.isOpen
-                      ? AppColors.hover
-                      : Colors.transparent,
-                  borderRadius: BorderRadius.circular(4),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (compact)
-                      Icon(
-                        _grouping.icon,
-                        size: 13,
-                        color: style != null && (hovered || menu.isOpen)
-                            ? AppColors.textPrimary
-                            : AppColors.textMuted,
-                      )
-                    else
-                      Text(
-                        label,
-                        style: TextStyle(
-                          color: style != null && (hovered || menu.isOpen)
-                              ? AppColors.textPrimary
-                              : AppColors.textMuted,
-                          fontSize: 11.5,
+            builder: (context, hovered) {
+              final textColor = filterActive
+                  ? fgColor
+                  : style != null && (hovered || menu.isOpen)
+                  ? AppColors.textPrimary
+                  : AppColors.textMuted;
+              final chevronColor = filterActive
+                  ? activeAccent
+                  : style != null && menu.isOpen
+                  ? AppColors.accent
+                  : AppColors.textFaint;
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: menu.open,
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.menuTrigger,
+                  hovered: hovered,
+                  selected: menu.isOpen || filterActive,
+                  height: 20,
+                  padding: EdgeInsets.only(left: compact ? 4 : 6, right: 2),
+                  borderRadius: BorderRadius.circular(5),
+                  fallbackDecoration: BoxDecoration(
+                    color: filterActive
+                        ? AppColors.accent.withValues(
+                            alpha: hovered || menu.isOpen
+                                ? (dark ? 0.24 : 0.16)
+                                : (dark ? 0.16 : 0.10),
+                          )
+                        : hovered || menu.isOpen
+                        ? AppColors.hover
+                        : Colors.transparent,
+                    borderRadius: BorderRadius.circular(4),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (compact)
+                        Icon(_grouping.icon, size: 13, color: textColor)
+                      else
+                        Text(
+                          label,
+                          style: TextStyle(
+                            color: textColor,
+                            fontSize: 11.5,
+                            fontWeight: filterActive ? FontWeight.w500 : null,
+                          ),
                         ),
+                      if (filterActive) ...[
+                        const SizedBox(width: 3),
+                        Text(
+                          '$filterCount',
+                          style: TextStyle(
+                            color: activeAccent,
+                            fontSize: 10.5,
+                            fontWeight: FontWeight.w600,
+                            fontFeatures: const [FontFeature.tabularFigures()],
+                          ),
+                        ),
+                      ],
+                      Icon(
+                        Icons.keyboard_arrow_down_rounded,
+                        size: 14,
+                        color: chevronColor,
                       ),
-                    Icon(
-                      Icons.keyboard_arrow_down_rounded,
-                      size: 14,
-                      color: style != null && menu.isOpen
-                          ? AppColors.accent
-                          : AppColors.textFaint,
-                    ),
-                  ],
+                    ],
+                  ),
                 ),
-              ),
-            ),
+              );
+            },
           ),
         );
         return compact
             ? IdeHover(
-                message: label,
+                message: filterActive ? '$label · $filterCount' : label,
                 excludeFromSemantics: true,
                 child: trigger,
               )
@@ -2125,11 +2210,10 @@ class _SidebarState extends State<Sidebar>
   List<AgentThread> _needingYou({required bool Function(String?) where}) => [
     for (final thread in _workspace.threads)
       if (!thread.archived &&
-          !_workspace.isHidden(thread.project) &&
-          _workspace.listsInSidebar(thread) &&
-          where(thread.project.host) &&
           (thread.status == ThreadStatus.needsInput ||
-              thread.status == ThreadStatus.unread))
+              thread.status == ThreadStatus.unread) &&
+          where(thread.project.host) &&
+          _workspace.isVisibleInSidebar(thread))
         thread,
   ];
 
@@ -2268,6 +2352,55 @@ class _SidebarState extends State<Sidebar>
   }
 
   /// A host switched to with no project there: a folder there to open.
+  Widget _buildNoTagMatches() {
+    final l10n = context.l10n;
+    return Padding(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text(
+            l10n.sidebarTagFilterEmpty,
+            textAlign: TextAlign.center,
+            style: TextStyle(color: AppColors.textFaint, fontSize: 12),
+          ),
+          const SizedBox(height: 10),
+          Semantics(
+            button: true,
+            label: l10n.sidebarTagFilterClear,
+            child: HoverBuilder(
+              cursor: SystemMouseCursors.click,
+              builder: (context, hovered) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: _workspace.clearSidebarTagFilter,
+                child: OpticalControlSurface(
+                  tier: OpticalControlTier.glass,
+                  hovered: hovered,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 5,
+                  ),
+                  fallbackDecoration: BoxDecoration(
+                    color: hovered ? AppColors.hover : Colors.transparent,
+                    border: Border.all(color: AppColors.border),
+                    borderRadius: BorderRadius.circular(6),
+                  ),
+                  child: Text(
+                    l10n.sidebarTagFilterClear,
+                    style: TextStyle(
+                      color: hovered ? AppColors.text : AppColors.textMuted,
+                      fontSize: 12,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget _buildNoProjectsOn(String host) {
     final open = widget.onOpenFolderOn;
     return Padding(
@@ -2876,6 +3009,9 @@ class _SidebarState extends State<Sidebar>
       final projects = _listProjects;
       _syncSelectionSlide(MediaQuery.disableAnimationsOf(context));
       if (rows.isEmpty && _speedQuery.isEmpty) {
+        if (_workspace.hasSidebarTagFilter) {
+          return _buildNoTagMatches();
+        }
         if (_workspace.sidebarHost case final host?) {
           return _buildNoProjectsOn(host);
         }
@@ -3191,9 +3327,22 @@ class _SidebarState extends State<Sidebar>
       listenable: isSlideTarget ? _selectionSlideDone : _neverNotify,
       builder: (context, _) => _ThreadRow(
         thread: thread,
-        status: _statusOf(thread),
+        indicator: _indicatorOf(thread),
         model: () => _modelOf(thread),
         height: _rowHeight,
+        tags: _workspace.tagsOf(thread),
+        allTags: _workspace.threadTags,
+        hasTag: _workspace.hasThreadTag,
+        onToggleTagAll: (threads, tagId, applied) =>
+            _workspace.setThreadTagAll(threads, tagId, applied),
+        onOpenTagPicker: (targets, anchor, {required bool closeOnCreate}) =>
+            ThreadTagPicker.open(
+              context,
+              workspace: _workspace,
+              targets: targets,
+              anchor: anchor,
+              closeOnCreate: closeOnCreate,
+            ),
         stashes: switch ((widget.stashes, thread.id)) {
           (final stashes?, final session?) => stashes.of(session),
           _ => const [],
@@ -3236,6 +3385,10 @@ class _SidebarState extends State<Sidebar>
           if (title != null) _workspace.rename(thread, title);
           setState(() => _renaming = null);
         },
+        canSummarizeTitle: () => _workspace.canSummarizeTitle(thread),
+        onSummarizeTitle: () => _workspace.summarizeTitle(thread),
+        onRegenerateTitle: () => unawaited(_summarizeTitle(thread)),
+        summarizingTitle: _summarizing.contains(thread),
         onPin: () => _workspace.setPinned(thread, !thread.pinned),
         onArchive: () => _workspace.setArchived(thread, !thread.archived),
         onFork: () => unawaited(
@@ -3268,6 +3421,30 @@ class _SidebarState extends State<Sidebar>
         onDelete: () => _delete([thread]),
       ),
     );
+  }
+
+  Future<void> _summarizeTitle(AgentThread thread) async {
+    if (!_summarizing.add(thread)) return;
+    final renameVersion = thread.manualRenameVersion;
+    setState(() {});
+    String? title;
+    try {
+      title = await _workspace.summarizeTitle(thread);
+    } on Object {
+      title = null;
+    }
+    if (!mounted) return;
+    setState(() => _summarizing.remove(thread));
+    if (_renaming == thread ||
+        thread.manualRenameVersion != renameVersion ||
+        !_workspace.threads.contains(thread)) {
+      return;
+    }
+    if (title != null) {
+      _workspace.rename(thread, title);
+    } else {
+      showNoticeToast(context, context.l10n.chatTitleSummarizeFailed);
+    }
   }
 
   // --- A project's menu ------------------------------------------------------
@@ -4212,7 +4389,7 @@ class _GroupHeader extends StatelessWidget {
 
   /// Folded, how many of its agents are at work, waiting on the user, or
   /// finished unseen (see [_SidebarState._groupStatuses]).
-  final Map<ThreadStatus, int> statuses;
+  final Map<ThreadIndicator, int> statuses;
 
   /// The characters of its name the speed search matches.
   final List<int>? speedMatch;
@@ -4409,26 +4586,29 @@ class _GroupHeader extends StatelessWidget {
     return header;
   }
 
-  /// Folded, what its agents are doing, as their rows would say: a spinner
-  /// while any is at work, and the dot of the one that most needs
-  /// attention (waiting on a question, else finished unseen). How many of
-  /// each over them.
+  /// One activity mark and the most urgent attention dot. The hover
+  /// includes separate counts for agents and background commands.
   Widget? _hiddenStatus(BuildContext context) {
     if (!collapsed || statuses.isEmpty) return null;
     final l10n = context.l10n;
     final told = [
-      for (final (status, label) in [
-        (ThreadStatus.running, l10n.sidebarRunning),
-        (ThreadStatus.needsInput, l10n.sidebarNeedsInput),
-        (ThreadStatus.unread, l10n.sidebarUnread),
+      for (final indicator in [
+        ThreadIndicator.running,
+        ThreadIndicator.command,
+        ThreadIndicator.needsInput,
+        ThreadIndicator.unread,
       ])
-        if (statuses[status] case final count?) '$label $count',
+        if (statuses[indicator] case final count?)
+          '${indicator.label(l10n)} $count',
     ].join(' · ');
-    final dot = statuses.containsKey(ThreadStatus.needsInput)
-        ? ThreadStatus.needsInput
-        : statuses.containsKey(ThreadStatus.unread)
-        ? ThreadStatus.unread
-        : null;
+    final activity = const [
+      ThreadIndicator.running,
+      ThreadIndicator.command,
+    ].where(statuses.containsKey).firstOrNull;
+    final dot = const [
+      ThreadIndicator.needsInput,
+      ThreadIndicator.unread,
+    ].where(statuses.containsKey).firstOrNull;
     return _RowHover(
       content: (context) => Text(told),
       child: Semantics(
@@ -4436,13 +4616,9 @@ class _GroupHeader extends StatelessWidget {
         child: Row(
           mainAxisSize: MainAxisSize.min,
           children: [
-            if (statuses.containsKey(ThreadStatus.running))
-              const StatusIndicator(ThreadStatus.running),
-            if (dot != null) ...[
-              if (statuses.containsKey(ThreadStatus.running))
-                const SizedBox(width: 5),
-              StatusIndicator(dot),
-            ],
+            if (activity != null) StatusIndicator.from(activity),
+            if (activity != null && dot != null) const SizedBox(width: 5),
+            if (dot != null) StatusIndicator.from(dot),
           ],
         ),
       ),
@@ -4948,9 +5124,14 @@ class _MoreRow extends StatelessWidget {
 class _ThreadRow extends StatelessWidget {
   const _ThreadRow({
     required this.thread,
-    required this.status,
+    required this.indicator,
     required this.model,
     required this.height,
+    this.tags = const [],
+    this.allTags = const [],
+    required this.hasTag,
+    required this.onToggleTagAll,
+    required this.onOpenTagPicker,
     this.stashes = const [],
     this.onOpenStash,
     this.pulls = const [],
@@ -4971,6 +5152,10 @@ class _ThreadRow extends StatelessWidget {
     this.onOpenRight,
     this.onKeepTab,
     required this.onRenamed,
+    required this.canSummarizeTitle,
+    this.onSummarizeTitle,
+    this.onRegenerateTitle,
+    this.summarizingTitle = false,
     required this.onPin,
     required this.onArchive,
     required this.onFork,
@@ -4992,12 +5177,29 @@ class _ThreadRow extends StatelessWidget {
 
   final AgentThread thread;
 
-  /// What it needs, its folded asides' too (see [_SidebarState._statusOf]).
-  final ThreadStatus status;
+  /// The most urgent mark among this thread and its folded asides.
+  final ThreadIndicator indicator;
 
   /// The model it runs on, as its hover shows it; none when unknown.
   final String? Function() model;
   final double height;
+
+  /// Tags attached to this conversation, rendered after the loading/status
+  /// slot and before the title.
+  final List<ThreadTag> tags;
+
+  /// All tag definitions available in the workspace (offered in the context
+  /// menu).
+  final List<ThreadTag> allTags;
+  final bool Function(AgentThread thread, String tagId) hasTag;
+  final void Function(List<AgentThread> threads, String tagId, bool applied)
+  onToggleTagAll;
+  final void Function(
+    List<AgentThread> targets,
+    Rect anchor, {
+    required bool closeOnCreate,
+  })
+  onOpenTagPicker;
 
   /// The stashes it carries out: a tag on it, opened by [onOpenStash].
   final List<SidebarStash> stashes;
@@ -5032,6 +5234,19 @@ class _ThreadRow extends StatelessWidget {
 
   /// The new title, or null when renaming was cancelled.
   final ValueChanged<String?> onRenamed;
+
+  /// Whether a new title can be summarized for [thread] right now, without
+  /// opening a closed session.
+  final bool Function() canSummarizeTitle;
+
+  /// A new title summing the conversation up, for the rename field's button.
+  final Future<String?> Function()? onSummarizeTitle;
+
+  /// Regenerates the title in place from the menu.
+  final VoidCallback? onRegenerateTitle;
+
+  /// Whether a title is being regenerated from the menu.
+  final bool summarizingTitle;
   final VoidCallback onPin;
   final VoidCallback onArchive;
 
@@ -5057,7 +5272,61 @@ class _ThreadRow extends StatelessWidget {
   final ValueChanged<List<AgentThread>> onDeleteAll;
   final List<AgentThread> Function() dragThreads;
 
-  List<SidebarMenuItem> _items(AppLocalizations l10n) {
+  Rect _anchorOf(BuildContext context) {
+    final box = context.findRenderObject();
+    if (box is RenderBox && box.attached && box.hasSize) {
+      return box.localToGlobal(Offset.zero) & box.size;
+    }
+    return Rect.zero;
+  }
+
+  List<SidebarMenuItem> _tagMenuItems(
+    BuildContext context,
+    AppLocalizations l10n,
+    List<AgentThread> targets,
+  ) {
+    if (allTags.isEmpty) {
+      return [
+        SidebarMenuItem(
+          l10n.sidebarAddTag,
+          icon: Icons.label_outline_rounded,
+          onSelected: () =>
+              onOpenTagPicker(targets, _anchorOf(context), closeOnCreate: true),
+        ),
+      ];
+    }
+    return [
+      const SidebarMenuItem.divider(),
+      SidebarMenuItem.custom(
+        builder: (menuContext, close) => ThreadTagMenuSection(
+          tags: allTags,
+          isSelected: (tag) => targets.every((t) => hasTag(t, tag.id)),
+          isPartial: (tag) =>
+              targets.length > 1 &&
+              targets.any((t) => hasTag(t, tag.id)) &&
+              !targets.every((t) => hasTag(t, tag.id)),
+          onToggle: (tag) {
+            final allHave = targets.every((t) => hasTag(t, tag.id));
+            close();
+            onToggleTagAll(targets, tag.id, !allHave);
+          },
+          onCreate: () {
+            final anchor = _anchorOf(context);
+            close();
+            onOpenTagPicker(targets, anchor, closeOnCreate: true);
+          },
+          onEdit: () {
+            final anchor = _anchorOf(context);
+            close();
+            onOpenTagPicker(targets, anchor, closeOnCreate: false);
+          },
+        ),
+      ),
+      const SidebarMenuItem.divider(),
+    ];
+  }
+
+  List<SidebarMenuItem> _items(BuildContext context, AppLocalizations l10n) {
     final targets = menuTargets();
     final pinned = targets.every((thread) => thread.pinned);
     final archived = targets.every((thread) => thread.archived);
@@ -5080,6 +5349,7 @@ class _ThreadRow extends StatelessWidget {
           icon: Icons.inventory_2_outlined,
           onSelected: () => onArchiveAll(targets, !archived),
         ),
+        ..._tagMenuItems(context, l10n, targets),
         SidebarMenuItem(
           l10n.sidebarDeleteCount(count),
           icon: Icons.delete_outline_rounded,
@@ -5126,6 +5396,19 @@ class _ThreadRow extends StatelessWidget {
         icon: Icons.edit_outlined,
         onSelected: onRename,
       ),
+      if (onRegenerateTitle case final regenerate? when canSummarizeTitle())
+        SidebarMenuItem(
+          summarizingTitle
+              ? l10n.chatTitleSummarizing
+              : l10n.chatTitleSummarize,
+          icon: summarizingTitle ? null : Codicons.sparkle,
+          leading: summarizingTitle
+              ? IdeSpinning(
+                  Icon(Codicons.loading, size: 14, color: AppColors.textMuted),
+                )
+              : null,
+          onSelected: summarizingTitle ? () {} : regenerate,
+        ),
       if (!thread.archived && onDetach == null)
         SidebarMenuItem(
           pinned ? l10n.sidebarUnpin : l10n.sidebarPin,
@@ -5137,6 +5420,7 @@ class _ThreadRow extends StatelessWidget {
         icon: Icons.inventory_2_outlined,
         onSelected: onArchive,
       ),
+      ..._tagMenuItems(context, l10n, [thread]),
       if (onDetach case final detach?)
         SidebarMenuItem(
           l10n.sidebarDetachAside,
@@ -5172,7 +5456,8 @@ class _ThreadRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final isAside = asideLine != null;
     final row = SidebarMenu(
-      items: () => _items(context.l10n),
+      width: allTags.isEmpty ? 184 : 216,
+      items: () => _items(context, context.l10n),
       placement: (side: FloatingSide.bottom, align: FloatingAlign.end),
       builder: (context, menu) {
         Widget built = IdeListRow(
@@ -5193,7 +5478,11 @@ class _ThreadRow extends StatelessWidget {
                 : active
                 ? IdeListColors.hoverForeground
                 : IdeListColors.foreground;
-            final showLeading = !isAside || status != ThreadStatus.idle;
+            final onSolidSelection =
+                selected &&
+                !themeColors.dark &&
+                foreground.computeLuminance() > 0.5;
+            final showLeading = !isAside || indicator != ThreadIndicator.idle;
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -5229,18 +5518,34 @@ class _ThreadRow extends StatelessWidget {
                                             : context.l10n.sidebarFoldAsides,
                                         onTap: asides.onToggle,
                                       ),
-                                      _ => StatusIndicator(status),
+                                      _ => StatusIndicator.from(indicator),
                                     },
                                   ),
                                 ),
                               )
                             : const SizedBox.shrink(),
                       ),
+                      if (!renaming && tags.isNotEmpty)
+                        GiveWay(
+                          priority: 5,
+                          compact: ThreadTagStrip(
+                            tags: tags,
+                            compact: true,
+                            onSolidSelection: onSolidSelection,
+                          ),
+                          ThreadTagStrip(
+                            tags: tags,
+                            onSolidSelection: onSolidSelection,
+                          ),
+                        ),
                       GiveWay.fill(
                         minWidth: renaming ? 0 : _titleMinWidth,
                         renaming
                             ? InlineRenameField(
                                 initial: thread.localizedTitle(context.l10n),
+                                onSummarize: canSummarizeTitle()
+                                    ? onSummarizeTitle
+                                    : null,
                                 onDone: onRenamed,
                               )
                             // What the row has no room for, over the title
@@ -5297,12 +5602,7 @@ class _ThreadRow extends StatelessWidget {
   /// what it is doing and when it last did.
   Widget _buildHover(AppLocalizations l10n) {
     final diff = thread.diff;
-    final status = switch (thread.shownStatus) {
-      ThreadStatus.needsInput => l10n.sidebarNeedsInput,
-      ThreadStatus.running => l10n.sidebarRunning,
-      ThreadStatus.unread => l10n.sidebarUnread,
-      ThreadStatus.idle => null,
-    };
+    final status = indicator.label(l10n);
     final faint = TextStyle(color: AppColors.textMuted, fontSize: 12);
     return ConstrainedBox(
       constraints: const BoxConstraints(maxWidth: 360),
@@ -5314,7 +5614,20 @@ class _ThreadRow extends StatelessWidget {
             thread.localizedTitle(l10n),
             style: const TextStyle(fontWeight: FontWeight.w600),
           ),
-          const SizedBox(height: 2),
+          if (tags.isNotEmpty) ...[
+            const SizedBox(height: 5),
+            Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                for (final tag in tags)
+                  ThreadTagChip(tag: tag, maxLabelWidth: 160),
+              ],
+            ),
+            const SizedBox(height: 4),
+          ] else
+            const SizedBox(height: 2),
           Text(thread.project.path, style: faint),
           if (model() case final model?)
             Text(
@@ -5431,6 +5744,21 @@ class _ThreadRow extends StatelessWidget {
     Widget gap(Widget child) =>
         Padding(padding: const EdgeInsets.only(left: 6), child: child);
     return [
+      if (summarizingTitle)
+        GiveWay(
+          gap(
+            IdeHover(
+              message: l10n.chatTitleSummarizing,
+              child: IdeSpinning(
+                Icon(
+                  Codicons.loading,
+                  size: 12,
+                  color: selected ? foreground : AppColors.textMuted,
+                ),
+              ),
+            ),
+          ),
+        ),
       // The last to give way: what is not listed under it.
       if (asides case (:final count, folded: true, :final onToggle))
         GiveWay(
@@ -5907,10 +6235,16 @@ class _TagPill extends StatelessWidget {
   );
 }
 
-/// What an agent needs: a spinner while it runs, an amber dot when it
-/// waits on a question, a blue dot when it finished unseen.
+/// The leading mark in a conversation row or a folded project header.
 class StatusIndicator extends StatelessWidget {
   const StatusIndicator(this.status, {super.key});
+
+  static Widget from(ThreadIndicator indicator) {
+    if (indicator == ThreadIndicator.command) {
+      return Icon(Codicons.terminal, size: 12, color: AppColors.textMuted);
+    }
+    return StatusIndicator(indicator.status);
+  }
 
   /// As the agent sessions list shows an agent waiting on the user.
   static Color get needsInputColor => themeColors['list.warningForeground'];

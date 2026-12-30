@@ -34,6 +34,7 @@ import 'chat/composer/composer_files.dart' show CodeReference, ComposerFile;
 import 'chat/composer/composer_mock_data.dart' show Suggestion;
 import 'chat/composer/file_drop.dart';
 import 'chat/composer/file_mentions.dart';
+import 'chat/composer/session_drop.dart';
 import 'chat/open_editor.dart';
 import 'chat/panels/interaction_panel.dart';
 import 'chat/side_panel/file_link.dart' show FileLineRange;
@@ -49,8 +50,11 @@ import 'customize/customization_store.dart';
 import 'customize/customizations.dart';
 import 'customize/customize_opener.dart';
 import 'customize/customize_view.dart';
+import 'customize/plugin_model_proxy_ui.dart'
+    show PluginModelProxyConsentModal, PluginModelProxyProviderOption;
+import 'customize/plugin_prompt_dialog.dart'
+    show showPluginPromptDialog, showPluginPromptFormDialog;
 import 'dispatch/dispatch_workbench_panel.dart';
-import 'customize/plugin_prompt_dialog.dart' show showPluginPromptDialog;
 import 'customize/plugins_view.dart';
 import 'extensions/theme_extensions.dart';
 import 'ide/editor_minimap_setting.dart';
@@ -76,7 +80,8 @@ import 'ide/file_service.dart'
         readFileBytes;
 import 'kernel/claude_code/claude_settings_guard.dart';
 import 'kernel/plugins/kernel_plugin_manager.dart'
-    show KernelPluginManager, PluginPromptRequest;
+    show KernelPluginManager, PluginPromptFormRequest, PluginPromptRequest;
+import 'kernel/plugins/plugin_channel.dart' show PluginModelProxyConsentRequest;
 import 'ide/ide_agent_edits.dart';
 import 'ide/ide_chat_history.dart';
 import 'ide/ide_chat_title.dart';
@@ -125,6 +130,9 @@ import 'platform/local_paths.dart'
     if (dart.library.io) 'platform/local_paths_io.dart';
 import 'platform/open_requests.dart';
 import 'platform/shell_command.dart';
+import 'scheduler/builtin_scheduler.dart';
+import 'scheduler/schedules_view.dart';
+import 'scheduler/task_scheduler_service.dart';
 import 'search/conversation_search.dart';
 import 'search/search_palette.dart';
 import 'settings/app_settings.dart';
@@ -237,6 +245,7 @@ class Workbench extends StatefulWidget {
     this.settings,
     this.conversations = const NoConversationSearch(),
     this.customizations,
+    this.scheduler,
     this.windows,
     this.window,
   });
@@ -282,6 +291,10 @@ class Workbench extends StatefulWidget {
   /// Claude Code's customizations, shown by the sidebar's Customize; no
   /// Customize without them.
   final CustomizationStore? customizations;
+
+  /// Optional built-in scheduler override (defaults to
+  /// [BuiltinScheduler.current]'s service when running on desktop).
+  final TaskSchedulerService? scheduler;
 
   /// What the settings dialog shows; without it, only what needs nothing
   /// more (e.g. under test).
@@ -436,6 +449,7 @@ class _WorkbenchState extends State<Workbench>
   late final _sessionLinks = WorkspaceSessionLinks(
     _workspace,
     onOpen: _openLinkedAgent,
+    onDelete: _deleteThread,
   );
 
   /// A conversation named in another's steps or cards, opened in place like
@@ -566,6 +580,8 @@ class _WorkbenchState extends State<Workbench>
     final backend? when backend.supported && !_ideWindow => ChatTerminals(
       backend,
       rootOf: () => (_agentThread ?? _workspace.current)?.project.path,
+      sessionOf: () => (_agentThread ?? _workspace.current)?.session,
+      sharedSessionsOf: _sharedTerminalSessions,
       // A remote project's on its host.
       backendFor: (location) => ProjectHost.of(location).terminals(backend),
       // A workspace's in its first folder (its own is only its settings).
@@ -579,6 +595,26 @@ class _WorkbenchState extends State<Workbench>
     )..onLastClosed = _focusCurrentChat,
     _ => null,
   }?..addListener(_terminalsChanged);
+
+  /// The visible conversations sharing [root]'s terminal panel: the active
+  /// session alone when single-pane, or every split pane of [root].
+  Iterable<Object> _sharedTerminalSessions(String root) sync* {
+    if (_agentThread case final thread?) {
+      if (thread.project.path == root) yield thread.session;
+      return;
+    }
+    final panes = _workspace.grid.panes;
+    if (panes.isEmpty) {
+      if (_workspace.current case final current?
+          when current.project.path == root) {
+        yield current.session;
+      }
+      return;
+    }
+    for (final pane in panes) {
+      if (pane.project.path == root) yield pane.session;
+    }
+  }
 
   /// The title bars' toggles and the window's commands follow them.
   void _terminalsChanged() {
@@ -655,7 +691,8 @@ class _WorkbenchState extends State<Workbench>
               : () => _workspace.keepSidePanelView(_sidePanel.toJson()),
           settings: widget.settings?.files?.settings,
         )
-        ..pane = (() => _panesSidePanels ? _workspace.current?.session : null)
+        ..pane = (() => (_agentThread ?? _workspace.current)?.session)
+        ..singlePane = (() => !_panesSidePanels)
         ..addListener(_sidePanelChanged);
 
   /// Whether agents side by side each have a side panel of their own,
@@ -676,7 +713,7 @@ class _WorkbenchState extends State<Workbench>
       Workbench.resolveBackdropArrangement(
         layout: _layout,
         sharedSidePanelVisible:
-            _sidePanelShown &&
+            _sidePanel.isShown &&
             !_sidePanelHidden &&
             !_sidePanelGaveWay &&
             !_replacingChat &&
@@ -684,6 +721,27 @@ class _WorkbenchState extends State<Workbench>
             !_panesSidePanels,
         showsIde: _showsIde,
       );
+
+  void _holdSidebarGivingWay() {
+    _sidebarGivingWay = true;
+    _givingWayTimer?.cancel();
+    _givingWayTimer = Timer(_duration, () {
+      if (mounted) setState(() => _sidebarGivingWay = false);
+    });
+  }
+
+  /// Keeps the cached transition state aligned when the active session
+  /// changes without firing [_sidePanelChanged].
+  void _syncSidePanelState() {
+    final wasShown = _sidePanelShown;
+    final sidebarDocked =
+        _docked &&
+        !(!_narrow && _docked && wasShown && !_roomForSides && _sidePanelLast);
+    _sidePanelShown = _sidePanel.isShown;
+    _sidePanelAsks = _sidePanel.asks;
+    _sidePanelGaveWay = _sidePanel.gaveWay();
+    if (sidebarDocked && !_sidebarDocked) _holdSidebarGivingWay();
+  }
 
   /// The title bars' toggles follow it (not its width, as it is dragged).
   /// Asked for where it had given way, or with no room for it and the
@@ -721,13 +779,7 @@ class _WorkbenchState extends State<Workbench>
       if (!AppEdition.isAbyss && !shown && _sidesClash) _docked = false;
     }
     _sidePanelShown = _sidePanel.isShown;
-    if (sidebarDocked && !_sidebarDocked) {
-      _sidebarGivingWay = true;
-      _givingWayTimer?.cancel();
-      _givingWayTimer = Timer(_duration, () {
-        if (mounted) setState(() => _sidebarGivingWay = false);
-      });
-    }
+    if (sidebarDocked && !_sidebarDocked) _holdSidebarGivingWay();
     if (mounted) setState(() {});
   }
 
@@ -745,7 +797,7 @@ class _WorkbenchState extends State<Workbench>
       ? _sidePanel.shownIn(thread.session) &&
             !_sidePanelHidden &&
             !_sidePanel.gaveWay(thread.session)
-      : _sidePanelShown &&
+      : _sidePanel.shownIn(thread.session) &&
             !_sidePanelHidden &&
             !_sidePanel.gaveWay() &&
             (_agentThread != null || identical(thread, _workspace.current));
@@ -762,9 +814,27 @@ class _WorkbenchState extends State<Workbench>
     _sidePanelShownFor(thread) ? _sidePanel.hide() : _sidePanel.show();
   }
 
-  /// An agent dragged from the sidebar onto the conversations.
+  /// Content layer beneath [ChatDragLayer], hit-tested for composer drops.
+  final GlobalKey _dragContentKey = GlobalKey();
+
+  /// An agent dragged from the sidebar onto the conversations or a composer.
   late final ChatDrag _drag = ChatDrag(onDrop: _drop, onStart: _closeDrawer)
-    ..resolve = AppEdition.isAbyss ? _resolveDockDrag : null;
+    ..resolve = AppEdition.isAbyss ? _resolveDockDrag : null
+    ..composer = _WorkbenchComposerDrop(
+      contentKey: _dragContentKey,
+      workspace: _workspace,
+      l10n: () => mounted ? context.l10n : null,
+      onDropTarget: _focusComposerPane,
+    );
+
+  void _focusComposerPane(ChatSession session) {
+    for (final pane in _workspace.grid.panes) {
+      if (pane.isOpen && identical(pane.session, session)) {
+        if (!identical(pane, _workspace.current)) _workspace.select(pane);
+        return;
+      }
+    }
+  }
 
   ChatDrop? _resolveDockDrag(AgentThread thread, Offset position) {
     if (_replacingChat || _showsIde) return null;
@@ -1004,12 +1074,12 @@ class _WorkbenchState extends State<Workbench>
     ChannelGate.current?.addListener(_channelGateChanged);
     widget.settings?.files?.changes.addListener(_settingsFilesChanged);
     _settingsFilesChanged();
-    _sidePanelShown = _sidePanel.isShown;
-    _sidePanelAsks = _sidePanel.asks;
     _workspace.addListener(_restoreSidePanel);
     _restoreSidePanel();
     _workspace.addListener(_restoreWorkbench);
     _restoreWorkbench();
+    _syncSidePanelState();
+    _workspace.addListener(_syncSidePanelState);
     _workspace.addListener(_syncWorkspaceFolders);
     _workspace.addListener(_reloadedElsewhere);
     if (_main && AppEdition.isAbyss) {
@@ -1159,6 +1229,7 @@ class _WorkbenchState extends State<Workbench>
       if (identical(was, thread.session)) continue;
       _chatSessions[thread] = thread.session;
       _sidePanel.carryOver(was, thread.session);
+      _terminals?.carryOver(was, thread.session);
       // A chat of the conversation before is not shown again: built anew.
       _chatKeys[thread] = GlobalKey();
       _ideChatKeys[thread] = GlobalKey();
@@ -1272,12 +1343,20 @@ class _WorkbenchState extends State<Workbench>
         null => null,
       };
 
+  bool _sidePanelRestored = false;
+
   /// The side panel as the last run left it, once the workspace has read
   /// that (after this is built).
   void _restoreSidePanel() {
     if (_workspace.sidePanelView case final view?) {
-      _workspace.removeListener(_restoreSidePanel);
-      _sidePanel.restore(view);
+      if (!_sidePanelRestored) {
+        _sidePanelRestored = true;
+        _sidePanel.restore(view);
+      }
+      if ((_agentThread ?? _workspace.current) case final thread?) {
+        _sidePanel.applyRestoredShown(thread.session);
+        _workspace.removeListener(_restoreSidePanel);
+      }
     }
   }
 
@@ -1482,23 +1561,72 @@ class _WorkbenchState extends State<Workbench>
   void _syncPluginPromptHandler() {
     final next = KernelPluginManager.current;
     if (identical(_pluginPromptManager, next)) return;
-    if (_pluginPromptManager case final previous?
-        when previous.promptInputHandler == _askPluginPrompt) {
-      previous.promptInputHandler = null;
+    if (_pluginPromptManager case final previous?) {
+      if (previous.promptInputHandler == _askPluginPrompt) {
+        previous.promptInputHandler = null;
+      }
+      if (previous.promptFormHandler == _askPluginPromptForm) {
+        previous.promptFormHandler = null;
+      }
+      if (previous.modelProxyConsentHandler == _askPluginModelProxyConsent) {
+        previous.modelProxyConsentHandler = null;
+      }
     }
     _pluginPromptManager = next;
-    if (mounted) next?.promptInputHandler = _askPluginPrompt;
+    if (mounted) {
+      next?.promptInputHandler = _askPluginPrompt;
+      next?.promptFormHandler = _askPluginPromptForm;
+      next?.modelProxyConsentHandler = _askPluginModelProxyConsent;
+    }
   }
 
   Future<String?> _askPluginPrompt(PluginPromptRequest request) async =>
       mounted ? showPluginPromptDialog(context, request) : null;
 
+  Future<Map<String, Object?>?> _askPluginPromptForm(
+    PluginPromptFormRequest request,
+  ) async => mounted ? showPluginPromptFormDialog(context, request) : null;
+
+  Future<Set<String>?> _askPluginModelProxyConsent(
+    PluginModelProxyConsentRequest request,
+  ) async {
+    if (!mounted) return null;
+    final l10n = context.l10n;
+    final options = [
+      for (final p in request.providers)
+        PluginModelProxyProviderOption(
+          id: p.id,
+          name: p.name,
+          detail: p.isPool
+              ? l10n.pluginsModelProxyAccountPool(
+                  PluginModelProxyProviderOption.protocolLabelOf(p.protocol),
+                  p.count,
+                )
+              : '${PluginModelProxyProviderOption.protocolLabelOf(p.protocol)} · ${l10n.pluginsModelProxyModelCount(p.count)}',
+          icon: p.isPool ? Codicons.account : Codicons.server,
+          isAccountPool: p.isPool,
+        ),
+    ];
+    return PluginModelProxyConsentModal.show(
+      context,
+      pluginLabel: request.pluginLabel,
+      providers: options,
+    );
+  }
+
   @override
   void dispose() {
     KernelPluginManager.currentChanges.removeListener(_syncPluginPromptHandler);
-    if (_pluginPromptManager case final manager?
-        when manager.promptInputHandler == _askPluginPrompt) {
-      manager.promptInputHandler = null;
+    if (_pluginPromptManager case final manager?) {
+      if (manager.promptInputHandler == _askPluginPrompt) {
+        manager.promptInputHandler = null;
+      }
+      if (manager.promptFormHandler == _askPluginPromptForm) {
+        manager.promptFormHandler = null;
+      }
+      if (manager.modelProxyConsentHandler == _askPluginModelProxyConsent) {
+        manager.modelProxyConsentHandler = null;
+      }
     }
     _pluginPromptManager = null;
     _sessionLinks.dispose();
@@ -1557,6 +1685,7 @@ class _WorkbenchState extends State<Workbench>
     _chatCode?.dispose();
     _workspace.removeListener(_restoreSidePanel);
     _workspace.removeListener(_restoreWorkbench);
+    _workspace.removeListener(_syncSidePanelState);
     _workspace.removeListener(_syncWorkspaceFolders);
     _workspace.removeListener(_reloadedElsewhere);
     _workspace.removeListener(_refreshFilesOwnerIds);
@@ -1573,7 +1702,9 @@ class _WorkbenchState extends State<Workbench>
     for (final git in _sidePanelGits.values) {
       git.dispose();
     }
-    _drag.dispose();
+    _drag
+      ..dispose()
+      ..composer = null;
     _width.dispose();
     _looseChatFolder.dispose();
     _ideHistory.dispose();
@@ -1750,6 +1881,7 @@ class _WorkbenchState extends State<Workbench>
       ChatCommandIds.searchAgents: _searchAgents,
       ChatCommandIds.search: () => unawaited(_openPalette()),
       if (widget.customizations != null) _pluginsCommand: _showPlugins,
+      if (_effectiveScheduler != null) _schedulesCommand: _showSchedules,
       if (widget.customizations != null) _customizeCommand: _showCustomize,
       if (StashController.current != null) _stashCommand: _showStash,
       if (current != null) ...{
@@ -1819,7 +1951,9 @@ class _WorkbenchState extends State<Workbench>
     final terminals = _terminals;
     if (terminals == null) return;
     final root = thread.project.path;
-    if (!terminals.shownFor(root)) return terminals.show(root: root);
+    if (!terminals.shownFor(root)) {
+      return terminals.show(root: root, session: thread.session);
+    }
     if (terminals.hide(root: root)) _focusCurrentChat();
   }
 
@@ -1838,7 +1972,12 @@ class _WorkbenchState extends State<Workbench>
     if (link.type == TerminalLinkType.localFile) {
       final line = link.line;
       final range = line == null ? null : FileLineRange(line, line);
-      if (_openInSidePanel(FileOpenRequest(link.path!, range: range))) return;
+      if (_openInSidePanel(
+        FileOpenRequest(link.path!, range: range),
+        listAway: true,
+      )) {
+        return;
+      }
     }
     switch (link.type) {
       case TerminalLinkType.url:
@@ -2044,6 +2183,9 @@ class _WorkbenchState extends State<Workbench>
   /// Plugins' command, for the palette.
   static const _pluginsCommand = 'baocode.chat.plugins';
 
+  /// Schedules' command, for the palette.
+  static const _schedulesCommand = 'baocode.chat.schedules';
+
   /// Customize's command, for the palette.
   static const _customizeCommand = 'baocode.chat.customize';
 
@@ -2056,6 +2198,12 @@ class _WorkbenchState extends State<Workbench>
   bool _pluginsOpen = false;
   String? _selectedPluginId;
   final GlobalKey<PluginsViewState> _pluginsKey = GlobalKey();
+
+  /// The built-in task scheduler shows in place of the chat.
+  bool _schedulesOpen = false;
+
+  TaskSchedulerService? get _effectiveScheduler =>
+      widget.scheduler ?? BuiltinScheduler.current?.service;
 
   /// The customizations of each remote host the sidebar has been on.
   final Map<String, CustomizationStore> _hostCustomizations = {};
@@ -2074,6 +2222,7 @@ class _WorkbenchState extends State<Workbench>
       _customizing = true;
       _stashing = false;
       _pluginsOpen = false;
+      _schedulesOpen = false;
       if (kind != null) _customizeKind = kind;
     });
   }
@@ -2087,7 +2236,20 @@ class _WorkbenchState extends State<Workbench>
       _pluginsOpen = true;
       _customizing = false;
       _stashing = false;
+      _schedulesOpen = false;
       _selectedPluginId = pluginId;
+    });
+  }
+
+  /// Shows the built-in task scheduler in place of the chat.
+  void _showSchedules() {
+    if (_effectiveScheduler == null) return;
+    _closeDrawer();
+    setState(() {
+      _schedulesOpen = true;
+      _pluginsOpen = false;
+      _customizing = false;
+      _stashing = false;
     });
   }
 
@@ -2120,10 +2282,13 @@ class _WorkbenchState extends State<Workbench>
     _focusChat(thread);
   }
 
-  /// The conversations show again, in place of Plugins, Customize or the stashes.
+  /// The conversations show again, in place of Plugins, Schedules, Customize or
+  /// the stashes.
   void _closeCustomize() {
-    if (_customizing || _stashing || _pluginsOpen) {
-      setState(() => _customizing = _stashing = _pluginsOpen = false);
+    if (_customizing || _stashing || _pluginsOpen || _schedulesOpen) {
+      setState(
+        () => _customizing = _stashing = _pluginsOpen = _schedulesOpen = false,
+      );
     }
   }
 
@@ -2138,7 +2303,8 @@ class _WorkbenchState extends State<Workbench>
   final GlobalKey<StashViewState> _stashKey = GlobalKey();
 
   /// Something shows in place of the conversations.
-  bool get _replacingChat => _customizing || _stashing || _pluginsOpen;
+  bool get _replacingChat =>
+      _customizing || _stashing || _pluginsOpen || _schedulesOpen;
 
   /// Shows the stashes, [id]'s if given.
   void _showStash([int? id]) {
@@ -2149,6 +2315,7 @@ class _WorkbenchState extends State<Workbench>
       _stashing = true;
       _customizing = false;
       _pluginsOpen = false;
+      _schedulesOpen = false;
       _stashShown = id;
     });
   }
@@ -2262,6 +2429,7 @@ class _WorkbenchState extends State<Workbench>
         id: id,
         label: switch (id) {
           _pluginsCommand => l10n.sidebarPlugins,
+          _schedulesCommand => l10n.sidebarSchedules,
           _customizeCommand => l10n.sidebarCustomize,
           _ => localizedCommandLabel(l10n, id, commandCatalog[id]?.title ?? id),
         },
@@ -2274,6 +2442,7 @@ class _WorkbenchState extends State<Workbench>
     return [
       ?action(ChatCommandIds.newChat, Codicons.add),
       ?action(_pluginsCommand, Codicons.extensions),
+      ?action(_schedulesCommand, Codicons.clock),
       ?action(_customizeCommand, Codicons.plug),
       ?action(openSettingsCommandId, Codicons.settingsGear),
       ?action(openKeybindingsCommandId, Codicons.keyboard),
@@ -2717,8 +2886,11 @@ class _WorkbenchState extends State<Workbench>
             ),
             null => const <ChatKeyTarget>[],
           };
-    final window = _chatCommands();
-    final chatCommands = ChatKeys.commandsOf(chat);
+    Map<String, VoidCallback>? window;
+    Map<String, VoidCallback> resolveWindow() => window ??= _chatCommands();
+    Map<String, VoidCallback>? chatCommands;
+    Map<String, VoidCallback> resolveChatCommands() =>
+        chatCommands ??= ChatKeys.commandsOf(chat);
     final pending = _pendingChords;
     KeybindingResolution resolve(bool Function(String command) canRun) =>
         KeybindingService.instance.resolveEvent(
@@ -2736,22 +2908,22 @@ class _WorkbenchState extends State<Workbench>
         ? resolve(
             (command) =>
                 command.startsWith('workbench.action.terminal.') &&
-                window.containsKey(command) &&
-                skipsShell(command),
+                skipsShell(command) &&
+                resolveWindow().containsKey(command),
           )
         : const NoKeybinding();
     if (result is NoKeybinding) {
       result = resolve(
         (command) =>
-            (window.containsKey(command) &&
-                (!inTerminal || skipsShell(command))) ||
-            chatCommands.containsKey(command),
+            ((!inTerminal || skipsShell(command)) &&
+                resolveWindow().containsKey(command)) ||
+            (chat.isNotEmpty && resolveChatCommands().containsKey(command)),
       );
     }
     _leaveChord();
     switch (result) {
       case KeybindingFound(:final command):
-        if (window[command] case final run?) {
+        if (resolveWindow()[command] case final run?) {
           ChatKeys.markHandled(event);
           run();
           return true;
@@ -2759,7 +2931,7 @@ class _WorkbenchState extends State<Workbench>
         // The focused chat's own, after its open menu (see ChatKeys).
         if (focused.isNotEmpty && pending == null) return false;
         ChatKeys.markHandled(event);
-        chatCommands[command]!();
+        resolveChatCommands()[command]!();
         return true;
       case MoreChordsNeeded(:final chords):
         ChatKeys.markHandled(event);
@@ -3661,29 +3833,32 @@ class _WorkbenchState extends State<Workbench>
             fit: StackFit.expand,
             children: [
               // The header too: it opens the current session's project.
-              ListenableBuilder(
-                listenable: _workspace,
-                builder: (context, _) {
-                  final column = Column(
-                    crossAxisAlignment: CrossAxisAlignment.stretch,
-                    children: [
-                      // Windows draws its own header over both columns (see
-                      // window_header/); elsewhere the system's is above them.
-                      if (WindowControls.drawsHeader) _buildHeader(),
-                      Expanded(child: _buildContent(narrow)),
-                    ],
-                  );
-                  if (!WindowControls.drawsHeader) return column;
-                  return ColoredBox(
-                    color: _showsIde
-                        ? IdeModernUI.shell
-                        : AppColors.sidebarSurface,
-                    child: OpticalAmbientBackdrop(
-                      arrangement: _backdropArrangement,
-                      child: column,
-                    ),
-                  );
-                },
+              KeyedSubtree(
+                key: _dragContentKey,
+                child: ListenableBuilder(
+                  listenable: _workspace,
+                  builder: (context, _) {
+                    final column = Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        // Windows draws its own header over both columns (see
+                        // window_header/); elsewhere the system's is above them.
+                        if (WindowControls.drawsHeader) _buildHeader(),
+                        Expanded(child: _buildContent(narrow)),
+                      ],
+                    );
+                    if (!WindowControls.drawsHeader) return column;
+                    return ColoredBox(
+                      color: _showsIde
+                          ? IdeModernUI.shell
+                          : AppColors.sidebarSurface,
+                      child: OpticalAmbientBackdrop(
+                        arrangement: _backdropArrangement,
+                        child: column,
+                      ),
+                    );
+                  },
+                ),
               ),
               ChatDragLayer(drag: _drag),
               if (widget.settings?.link?.screenHost case final screenHost?)
@@ -4205,6 +4380,10 @@ class _WorkbenchState extends State<Workbench>
           ? null
           : () => _pluginsOpen ? _closeCustomize() : _showPlugins(),
       pluginsOpen: _pluginsOpen,
+      onSchedules: agent != null || _effectiveScheduler == null
+          ? null
+          : () => _schedulesOpen ? _closeCustomize() : _showSchedules(),
+      schedulesOpen: _schedulesOpen,
       onCustomize: agent != null || widget.customizations == null
           ? null
           : () => _customizing ? _closeCustomize() : _showCustomize(),
@@ -5808,11 +5987,11 @@ class _WorkbenchState extends State<Workbench>
             if (thread == null) return title;
             return ThreadStatusBuilder(
               thread,
-              (context, status) => Row(
+              (context, indicator) => Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  if (status != ThreadStatus.idle) ...[
-                    ThreadStatusMark(status),
+                  if (indicator != ThreadIndicator.idle) ...[
+                    ThreadStatusMark(indicator.status),
                     const SizedBox(width: 5),
                   ],
                   Flexible(child: title),
@@ -7028,7 +7207,11 @@ class _WorkbenchState extends State<Workbench>
       unawaited(main._openFloatingFiles(thread, file: request));
       return;
     }
-    main._sidePanel.open(thread.session, request, listAway: true);
+    main._sidePanel.open(
+      thread.session,
+      request,
+      listAway: !main._sidePanelShownFor(thread),
+    );
     if (AppEdition.isAbyss && floating == null && main._main) {
       if (kind != 'files') main._returnedToolOwners[kind] = thread;
       main._showDockTool(kind);
@@ -7041,7 +7224,9 @@ class _WorkbenchState extends State<Workbench>
     return FileLinkTarget(
       open: embedded
           ? (request) => _openRequestInIde(thread, request)
-          // From the conversation: the file alone, its list out of the way.
+          // From the conversation: the file alone, its list out of the
+          // way while the panel is not shown for this conversation; once
+          // shown, the list stays as the user has it.
           : (request) => _openLinkedPanelFile(
               thread,
               _agentChangeIn(thread.session, request),
@@ -7114,11 +7299,11 @@ class _WorkbenchState extends State<Workbench>
   /// Opens [request] in the side panel of the agent shown, as a file its
   /// conversation names does (Customize or the stashes give way to it);
   /// false where the IDE shows or no agent does.
-  bool _openInSidePanel(FileOpenRequest request) {
+  bool _openInSidePanel(FileOpenRequest request, {bool listAway = false}) {
     final thread = _agentThread ?? _workspace.current;
     if (_showsIde || thread == null) return false;
     _closeCustomize();
-    _sidePanel.open(thread.session, request, listAway: true);
+    _sidePanel.open(thread.session, request, listAway: listAway);
     return true;
   }
 
@@ -7193,6 +7378,12 @@ class _WorkbenchState extends State<Workbench>
         .reveal();
   }
 
+  void _requestMarkdownSource(AgentThread thread, String path) {
+    _ideAgentEdits
+        .putIfAbsent(thread.project.path, IdeAgentEdits.new)
+        .requestMarkdownSource(path);
+  }
+
   /// Opens [request] in the IDE of [thread]'s project: a file's changes,
   /// the lines asked for, or the file.
   void _openRequestInIde(AgentThread thread, FileOpenRequest request) {
@@ -7227,7 +7418,10 @@ class _WorkbenchState extends State<Workbench>
     if (request.range case final range?) {
       return _openCode(thread, request.path, range.start, range.end);
     }
-    if (request.diff) _revealAgentChange(thread, request.path);
+    if (request.diff) {
+      _revealAgentChange(thread, request.path);
+      _requestMarkdownSource(thread, request.path);
+    }
     _inIdeOf(thread, (ide) => ide.open(request.path));
   }
 
@@ -7271,6 +7465,11 @@ class _WorkbenchState extends State<Workbench>
     if (_pluginsOpen) {
       if (widget.customizations case final store?) {
         return _footless(_buildPlugins(store, showToggle: showToggle));
+      }
+    }
+    if (_schedulesOpen) {
+      if (_effectiveScheduler case final scheduler?) {
+        return _footless(_buildSchedules(scheduler, showToggle: showToggle));
       }
     }
     if (_stashing) {
@@ -7380,6 +7579,21 @@ class _WorkbenchState extends State<Workbench>
       island: AppColors.conversationSurface,
     );
   }
+
+  /// Schedules, in place of the conversations, under the window's title bar.
+  Widget _buildSchedules(
+    TaskSchedulerService scheduler, {
+    required bool showToggle,
+  }) => SchedulesView(
+    scheduler: scheduler,
+    workspace: _workspace,
+    onClose: _closeCustomize,
+    onOpenAgent: _openAgent,
+    showTitleBar: false,
+    leading: null,
+    titleBarInset: 12.0,
+    island: AppColors.conversationSurface,
+  );
 
   /// An agent from the sidebar, or a pane's title bar, released over the
   /// conversations.
@@ -7705,7 +7919,9 @@ class _WorkbenchState extends State<Workbench>
         title: thread.localizedTitle(context.l10n),
         autofocus: thread.session.itemCount == 0,
         onRename: (title) => _workspace.rename(thread, title),
-        onSummarizeTitle: () => _workspace.summarizeTitle(thread),
+        onSummarizeTitle: _workspace.canSummarizeTitle(thread)
+            ? () => _workspace.summarizeTitle(thread)
+            : null,
         // Those under it as tabs in place of its title, where they show so.
         titleTabs:
             !docked &&
@@ -7761,7 +7977,7 @@ class _WorkbenchState extends State<Workbench>
                 ),
               ),
         cardButtonsAtStart: atStart,
-        windowTitleBar: false,
+        windowTitleBar: place.alone,
         titleBar: !(place.alone && _titleInHeader),
         focused:
             _panelWindow ||
@@ -8097,6 +8313,7 @@ class _WorkbenchState extends State<Workbench>
       return _openCode(thread, change.path, lines.start, lines.end);
     }
     _revealAgentChange(thread, change.path);
+    _requestMarkdownSource(thread, change.path);
     _inIdeOf(thread, (ide) => ide.open(change.path));
   }
 
@@ -8365,11 +8582,8 @@ class _WorkbenchState extends State<Workbench>
   // A method's, the same each build (see [CodeCitationScope.syntax]).
   TextMateSyntax _codeSyntax() => _chatSyntax;
 
-  Future<List<List<TextSpan>>?> _colorizeCode(String path, String code) async {
-    final syntax = _chatSyntax;
-    final language = await syntax.languageIdForPath(path);
-    return language == null ? null : syntax.colorize(language, code);
-  }
+  Future<List<List<TextSpan>>?> _colorizeCode(String path, String code) =>
+      _chatSyntax.colorizeForPath(path, code);
 
   Future<List<List<TextSpan>>?> _colorizeCodeBlock(
     String language,
@@ -8803,4 +9017,105 @@ AgentThread? resolveOrchestratorParentThread(
     }
   }
   return null;
+}
+
+/// Routes sidebar conversation drags onto whichever [SessionDropRegion]
+/// (visible composer) sits under the pointer in [Workbench], rejecting
+/// untouched/unpersisted threads and self-drops into the same conversation.
+class _WorkbenchComposerDrop implements ChatDragComposer {
+  _WorkbenchComposerDrop({
+    required this.contentKey,
+    required this.workspace,
+    required this.l10n,
+    required this.onDropTarget,
+  });
+
+  final GlobalKey contentKey;
+  final Workspace workspace;
+  final AppLocalizations? Function() l10n;
+  final void Function(ChatSession session) onDropTarget;
+
+  RenderSessionDropRegion? _over;
+
+  List<ComposerSession> _sessionsFor(
+    List<AgentThread> threads,
+    ChatSession targetSession,
+  ) {
+    final strings = l10n();
+    if (strings == null) return const [];
+    final targetId =
+        targetSession.sessionId ?? targetSession.kernelContext.resume?.id;
+    final seen = <String>{};
+    final result = <ComposerSession>[];
+    for (final thread in threads) {
+      if (thread.untouched) continue;
+      if (workspace.isAppFolder(thread.project.path)) continue;
+      final id = thread.id?.trim();
+      if (id == null || id.isEmpty) continue;
+      if (thread.record == null &&
+          (!thread.isOpen || thread.session.itemCount == 0)) {
+        continue;
+      }
+      if (thread.isOpen && identical(thread.session, targetSession)) continue;
+      if (targetId != null && targetId == id) continue;
+      if (!seen.add(id)) continue;
+      result.add(
+        ComposerSession(id: id, title: thread.localizedTitle(strings)),
+      );
+    }
+    return result;
+  }
+
+  RenderSessionDropRegion? _regionAt(Offset position) {
+    final box = contentKey.currentContext?.findRenderObject();
+    if (box is! RenderBox) return null;
+    return SessionDropRegion.at(box, position);
+  }
+
+  void _moveTo(RenderSessionDropRegion? next) {
+    final prev = _over;
+    if (identical(prev, next)) return;
+    _over = next;
+    if (prev != null && prev.attached) prev.delegate.sessionDragLeave();
+  }
+
+  @override
+  bool hover(List<AgentThread> threads, Offset position) {
+    final region = _regionAt(position);
+    if (region == null) {
+      _moveTo(null);
+      return false;
+    }
+    final sessions = _sessionsFor(threads, region.delegate.dropTargetSession);
+    if (sessions.isEmpty) {
+      _moveTo(null);
+      return false;
+    }
+    _moveTo(region);
+    final accepted = region.delegate.sessionDragOver(position, sessions);
+    if (!accepted) {
+      _moveTo(null);
+      return false;
+    }
+    return true;
+  }
+
+  @override
+  void leave() => _moveTo(null);
+
+  @override
+  void drop(List<AgentThread> threads, Offset position) {
+    final region = _regionAt(position) ?? _over;
+    _moveTo(region);
+    _over = null;
+    if (region == null || !region.attached) return;
+    final targetSession = region.delegate.dropTargetSession;
+    final sessions = _sessionsFor(threads, targetSession);
+    if (sessions.isEmpty) {
+      region.delegate.sessionDragLeave();
+      return;
+    }
+    region.delegate.sessionDrop(position, sessions);
+    onDropTarget(targetSession);
+  }
 }

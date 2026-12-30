@@ -3,7 +3,12 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:bao_remote/local.dart'
-    show WatchChange, stopProcessTree, watchRecursively;
+    show
+        WatchChange,
+        WindowsChildJob,
+        stopProcessTree,
+        trackManagedChildProcess,
+        watchRecursively;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:path/path.dart' as p;
 
@@ -17,20 +22,29 @@ import 'lsp_workspace_resolver.dart';
 class _IoLspProcess implements LspProcess {
   _IoLspProcess(this._process) {
     LspProcesses._live.add(this);
+    _childJob = WindowsChildJob.attach(_process.pid);
+    if (_childJob == null) {
+      trackManagedChildProcess(_process.pid);
+    }
     // Writes to a server that died fail here, not as uncaught errors.
     _process.stdin.done.then<void>((_) {}, onError: (Object _) {});
     unawaited(LspProcesses.registry.add(_process.pid));
     unawaited(
       _process.exitCode.then((_) {
         LspProcesses._live.remove(this);
+        final job = _childJob;
+        _childJob = null;
+        job?.close();
         unawaited(LspProcesses.registry.remove(_process.pid));
       }),
     );
   }
 
   final Process _process;
+  WindowsChildJob? _childJob;
   bool _stopRequested = false;
   bool _stdinClosed = false;
+  Future<void>? _closeStdinFuture;
 
   @override
   int get pid => _process.pid;
@@ -54,9 +68,12 @@ class _IoLspProcess implements LspProcess {
   }
 
   @override
-  Future<void> closeStdin() async {
-    if (_stdinClosed) return;
+  Future<void> closeStdin() {
     _stdinClosed = true;
+    return _closeStdinFuture ??= _doCloseStdin();
+  }
+
+  Future<void> _doCloseStdin() async {
     try {
       await _process.stdin.close();
     } on Object {
@@ -67,25 +84,38 @@ class _IoLspProcess implements LspProcess {
   @override
   void kill({bool force = false}) {
     _stopRequested = true;
-    unawaited(closeStdin());
+    final childJob = _childJob;
+    _childJob = null;
+    // Signal the process tree before closing stdin so EOF-triggered self-exit
+    // cannot race ahead of descendant discovery or SIGTERM delivery.
     unawaited(
       stopProcessTree(
         _process.pid,
         exited: _process.exitCode.then<void>((_) {}),
         timeout: const Duration(milliseconds: 1500),
         force: force,
-      ),
+        childJob: childJob,
+        onSignaled: () => unawaited(closeStdin()),
+      ).whenComplete(() {
+        childJob?.close();
+        unawaited(closeStdin());
+      }),
     );
   }
 
   Future<void> _stop(Duration timeout) async {
     _stopRequested = true;
-    await closeStdin();
+    final childJob = _childJob;
+    _childJob = null;
     await stopProcessTree(
       _process.pid,
       exited: _process.exitCode.then<void>((_) {}),
       timeout: timeout,
+      childJob: childJob,
+      onSignaled: () => unawaited(closeStdin()),
     );
+    childJob?.close();
+    await closeStdin();
   }
 }
 
@@ -154,11 +184,8 @@ abstract final class LspProcesses {
       // artifacts, caches and dependency trees before attaching watches.
       return watchRecursively(
         root,
-        skip: (dir) => shouldSkipWatchDirectory(
-          dir,
-          paths: p.context,
-          existsSync: exists,
-        ),
+        skip: (dir) =>
+            shouldSkipWatchDirectory(dir, paths: p.context, existsSync: exists),
       ).map(
         (event) => LspFileEvent(event.path, switch (event.change) {
           WatchChange.created => LspFileChangeType.created,

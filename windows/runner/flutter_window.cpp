@@ -12,6 +12,7 @@
 #include "log_folder.h"
 
 static_assert(AppWindows::kCloseMessage != hang_watchdog::kPingMessage);
+static_assert(VoiceAudioChannel::kDrainMessage != StashChannel::kRunMessage);
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project,
                              std::vector<std::string> open_paths)
@@ -82,6 +83,9 @@ bool FlutterWindow::OnCreate() {
   // The channel build's login window (see lib/channel/account/).
   login_window_ = std::make_unique<LoginWindow>(messenger, GetHandle());
 
+  // On-device voice input microphone capture (see lib/voice/).
+  voice_audio_ = std::make_unique<VoiceAudioChannel>(messenger, GetHandle());
+
   HostView(messenger, flutter_controller_->view()->GetNativeWindow(),
            "baocode/window", "baocode/drop");
   SetObserver(app_windows_.get(), 0);
@@ -131,6 +135,7 @@ void FlutterWindow::OnDestroy() {
     attention_->DetachWindows();
   }
   stash_ = nullptr;
+  voice_audio_ = nullptr;
   login_window_ = nullptr;
   app_windows_ = nullptr;
   ReleaseView();
@@ -188,6 +193,13 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   // Work the stash did in the background, to finish here.
   if (message == StashChannel::kRunMessage) {
     StashChannel::Run(lparam, stash_ != nullptr);
+    return 0;
+  }
+
+  if (message == VoiceAudioChannel::kDrainMessage) {
+    if (voice_audio_ != nullptr) {
+      voice_audio_->Drain();
+    }
     return 0;
   }
 

@@ -612,6 +612,12 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
       null => '',
     },
   );
+  late final TextEditingController _maxOutput = TextEditingController(
+    text: switch (_start?.maxOutputTokens) {
+      final tokens? => formatTokens(tokens),
+      null => '',
+    },
+  );
   late final TextEditingController _endpointUrl = TextEditingController(
     text: _start?.endpointUrl,
   );
@@ -640,7 +646,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
   @override
   void initState() {
     super.initState();
-    for (final controller in [_id, _context]) {
+    for (final controller in [_id, _context, _maxOutput]) {
       controller.addListener(() {
         if (_tried) setState(() {});
       });
@@ -662,6 +668,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
     _id.dispose();
     _label.dispose();
     _context.dispose();
+    _maxOutput.dispose();
     _endpointUrl.dispose();
     super.dispose();
   }
@@ -741,7 +748,8 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
   void _save() {
     final l10n = context.l10n;
     final tokens = parseTokens(_context.text);
-    if (_idError(l10n) != null || tokens == -1) {
+    final maxOutput = parseTokens(_maxOutput.text);
+    if (_idError(l10n) != null || tokens == -1 || maxOutput == -1) {
       setState(() => _tried = true);
       return;
     }
@@ -755,6 +763,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
               id: _id.text.trim(),
               label: label.isEmpty ? null : label,
               contextWindow: tokens,
+              maxOutputTokens: maxOutput,
               efforts: _efforts,
               contexts: contexts,
               images: _images,
@@ -766,6 +775,7 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
           : model.copyWith(
               label: () => label.isEmpty ? null : label,
               contextWindow: () => tokens,
+              maxOutputTokens: () => maxOutput,
               efforts: () => _efforts,
               contexts: () => contexts,
               images: _images,
@@ -817,6 +827,9 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
     final idError = _tried ? _idError(l10n) : null;
     final contextError = _tried && parseTokens(_context.text) == -1
         ? l10n.modelsContextInvalid
+        : null;
+    final maxOutputError = _tried && parseTokens(_maxOutput.text) == -1
+        ? l10n.modelsMaxOutputInvalid
         : null;
     return ModelDialogFrame(
       title: _adding ? l10n.modelsAddTitle : l10n.modelsEditTitle,
@@ -965,6 +978,18 @@ class _ModelEditDialogState extends State<ModelEditDialog> {
                   validation: contextError == null
                       ? null
                       : IdeInputValidation(contextError),
+                ),
+              ),
+              _field(
+                l10n.modelsMaxOutputTokens,
+                IdeInputBox(
+                  controller: _maxOutput,
+                  placeholder: l10n.modelsMaxOutputTokensHint,
+                  semanticsLabel: l10n.modelsMaxOutputTokens,
+                  onSubmitted: (_) => _save(),
+                  validation: maxOutputError == null
+                      ? null
+                      : IdeInputValidation(maxOutputError),
                 ),
               ),
               _field(

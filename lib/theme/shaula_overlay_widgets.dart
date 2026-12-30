@@ -769,8 +769,8 @@ class ShaulaCompanionOverlay extends StatelessWidget {
         }
         return ThreadStatusBuilder(
           thread,
-          (context, status) => _ShaulaSentinelCard(
-            status: status,
+          (context, indicator) => _ShaulaSentinelCard(
+            status: indicator.status,
             speechExpanded: ctrl.companionSpeechExpanded,
             onToggleSpeech: ctrl.toggleCompanionSpeech,
             onOpenDock: () => showShaulaSkinDock(context),

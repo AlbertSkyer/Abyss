@@ -161,9 +161,11 @@ class ProviderModel {
     required this.id,
     this.label,
     this.contextWindow,
+    this.maxOutputTokens,
     this.efforts,
     this.contexts,
     this.images = true,
+    this.fast = false,
     this.enabled = true,
     this.custom = false,
     this.missing = false,
@@ -211,6 +213,11 @@ class ProviderModel {
   /// picked; [defaultContext] when null.
   final int? contextWindow;
 
+  /// The most tokens a request of it answers with, unless the model's own
+  /// default says otherwise: null to leave the default to the model (its
+  /// upstream, or the API).
+  final int? maxOutputTokens;
+
   /// The efforts offered in the picker; [defaultEfforts] when null.
   final List<String>? efforts;
 
@@ -219,6 +226,9 @@ class ProviderModel {
 
   /// Whether it takes images.
   final bool images;
+
+  /// Whether the upstream advertises the `priority` service tier (Fast).
+  final bool fast;
 
   /// Offered in the picker.
   final bool enabled;
@@ -292,9 +302,11 @@ class ProviderModel {
     String? id,
     String? Function()? label,
     int? Function()? contextWindow,
+    int? Function()? maxOutputTokens,
     List<String>? Function()? efforts,
     List<int>? Function()? contexts,
     bool? images,
+    bool? fast,
     bool? enabled,
     bool? custom,
     bool? missing,
@@ -305,9 +317,13 @@ class ProviderModel {
     id: id ?? this.id,
     label: label == null ? this.label : label(),
     contextWindow: contextWindow == null ? this.contextWindow : contextWindow(),
+    maxOutputTokens: maxOutputTokens == null
+        ? this.maxOutputTokens
+        : maxOutputTokens(),
     efforts: efforts == null ? this.efforts : efforts(),
     contexts: contexts == null ? this.contexts : contexts(),
     images: images ?? this.images,
+    fast: fast ?? this.fast,
     enabled: enabled ?? this.enabled,
     custom: custom ?? this.custom,
     missing: missing ?? this.missing,
@@ -322,9 +338,11 @@ class ProviderModel {
     'id': id,
     if (label case final label? when label.trim().isNotEmpty) 'label': label,
     'contextWindow': ?contextWindow,
+    'maxOutputTokens': ?maxOutputTokens,
     'efforts': ?efforts,
     'contexts': ?contexts,
     if (!images) 'images': false,
+    if (fast) 'fast': true,
     if (!enabled) 'enabled': false,
     if (custom) 'custom': true,
     if (missing) 'missing': true,
@@ -344,6 +362,10 @@ class ProviderModel {
         final int tokens when tokens > 0 => tokens,
         _ => null,
       },
+      maxOutputTokens: switch (json['maxOutputTokens']) {
+        final int tokens when tokens > 0 => tokens,
+        _ => null,
+      },
       efforts: switch (json['efforts']) {
         final List list => [
           for (final level in list)
@@ -359,6 +381,7 @@ class ProviderModel {
         _ => null,
       },
       images: json['images'] != false,
+      fast: json['fast'] == true,
       enabled: json['enabled'] != false,
       custom: json['custom'] == true,
       missing: json['missing'] == true,
@@ -376,9 +399,11 @@ class ProviderModel {
       other.id == id &&
       other.label == label &&
       other.contextWindow == contextWindow &&
+      other.maxOutputTokens == maxOutputTokens &&
       _sameList(other.efforts, efforts) &&
       _sameList(other.contexts, contexts) &&
       other.images == images &&
+      other.fast == fast &&
       other.enabled == enabled &&
       other.custom == custom &&
       other.missing == missing &&
@@ -391,9 +416,11 @@ class ProviderModel {
     id,
     label,
     contextWindow,
+    maxOutputTokens,
     efforts == null ? null : Object.hashAll(efforts!),
     contexts == null ? null : Object.hashAll(contexts!),
     images,
+    fast,
     enabled,
     custom,
     missing,
@@ -874,6 +901,15 @@ class ModelProvider {
   ProviderProtocol protocolOf(ProviderModel model) =>
       protocol.usesAccounts ? protocol : model.protocol ?? protocol;
 
+  /// Whether [model] supports the session-level Fast switch: Responses and
+  /// Codex always do; a Magpie Messages model does when Magpie advertises the
+  /// `priority` service tier for it (#1541).
+  bool supportsFast(ProviderModel model) => switch (protocolOf(model)) {
+    ProviderProtocol.openaiResponses || ProviderProtocol.codex => true,
+    ProviderProtocol.anthropic => followsMagpie && model.fast,
+    _ => false,
+  };
+
   /// Where [model] is spoken to in full, when not where [baseUrl] says:
   /// its own address, else the upstream's [endpointUrl] if it speaks the
   /// upstream's protocol. A ChatGPT (Codex) upstream's all go as it does.
@@ -922,7 +958,7 @@ class ModelProvider {
       models.any(
         (model) =>
             protocolOf(model) == ProviderProtocol.anthropic &&
-            endpointOf(model) != null,
+            (endpointOf(model) != null || (followsMagpie && model.fast)),
       );
 
   ModelProvider copyWith({
@@ -1093,6 +1129,10 @@ class ModelProvider {
       for (final model in models) ...[
         if (model.protocol case final protocol?) '${model.id}=${protocol.id}',
         if (model.endpointUrl case final url?) '${model.id}@$url',
+        if (followsMagpie &&
+            protocolOf(model) == ProviderProtocol.anthropic &&
+            model.fast)
+          '${model.id};fast',
       ],
     ]..sort()).join(','),
     disableNonessentialTraffic,
@@ -1195,13 +1235,15 @@ bool isSettableHeader(String name, [ProviderProtocol? protocol]) {
 }
 
 /// [headers] with the names that may not be set (to an upstream of
-/// [protocol]) left out: how they go to an upstream ([upstreamHeaders]).
+/// [protocol]) left out and CR/LF stripped from values: how they go to an
+/// upstream ([upstreamHeaders]).
 Map<String, String> sanitizeHeaders(
   Map<String, String> headers, [
   ProviderProtocol? protocol,
 ]) => {
   for (final MapEntry(:key, :value) in headers.entries)
-    if (isSettableHeader(key, protocol)) key: value,
+    if (isSettableHeader(key, protocol))
+      key: value.replaceAll(RegExp(r'[\r\n]+'), ''),
 };
 
 /// What a `{{…}}` in a custom header's value may stand for: a whitelisted

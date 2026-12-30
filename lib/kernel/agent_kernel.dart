@@ -41,8 +41,9 @@ abstract interface class AgentKernel {
   void prepare();
 
   /// Frees what it holds while idle and out of view; it starts again when
-  /// next used.
-  void release();
+  /// next used. When [force] is true, tears down the runtime immediately even
+  /// while busy (e.g. a killed or paused background worker).
+  void release({bool force = false});
 
   void dispose();
 
@@ -387,6 +388,11 @@ abstract interface class RunsBackgroundTasks {
 
 /// Takes messages while busy, and runs them in turn.
 abstract interface class QueuesMessages {
+  /// Whether this kernel itself transitions queued prompts into composer hold
+  /// (via [ItemRemoved.hold]) when a turn ends abnormally, so [ChatSession]
+  /// does not race it with a duplicate cancellation pass.
+  bool get holdsQueuedOnError;
+
   /// Takes back a queued message not yet started; completes with whether
   /// it was (it may have started meanwhile).
   Future<bool> cancelQueued(String turnId);
@@ -530,6 +536,11 @@ abstract interface class ReportsAgentTasks {
   String? get agentTasksError;
 }
 
+/// Exposes BaoCode's in-process SDK MCP tools (such as `session_read`).
+abstract interface class ExposesSdkTools {
+  bool get exposesSdkTools;
+}
+
 // --- Sessions ------------------------------------------------------------------
 
 /// A conversation a kernel kept, to list and continue.
@@ -664,19 +675,37 @@ mixin KernelEventSource {
     sync: true,
   );
   int _seq = 0;
+  bool _emitting = false;
+  final List<KernelEvent> _queuedEvents = [];
 
   Stream<KernelEvent> get events => _events.stream;
 
   int get nextSeq => ++_seq;
 
   void emit(KernelEvent event) {
-    if (!_events.isClosed) _events.add(event);
+    if (_events.isClosed) return;
+    if (_emitting) {
+      _queuedEvents.add(event);
+      return;
+    }
+    _emitting = true;
+    try {
+      _events.add(event);
+      while (_queuedEvents.isNotEmpty && !_events.isClosed) {
+        _events.add(_queuedEvents.removeAt(0));
+      }
+    } finally {
+      _emitting = false;
+    }
   }
 
   /// Tells listeners the kernel's own state changed.
   void emitInfoChanged() => emit(KernelInfoChanged(nextSeq));
 
-  void closeEvents() => _events.close();
+  void closeEvents() {
+    _queuedEvents.clear();
+    _events.close();
+  }
 }
 
 /// A [KernelChoiceSource] over a list the kernel keeps, for kernels that

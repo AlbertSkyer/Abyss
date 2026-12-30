@@ -2,7 +2,8 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart' show listEquals, mapEquals;
-import 'package:flutter/gestures.dart' show PointerDeviceKind, PointerScrollEvent;
+import 'package:flutter/gestures.dart'
+    show PointerDeviceKind, PointerScrollEvent;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
@@ -106,6 +107,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
   static const double _nodeWidth = 168.0;
   static const double _nodeHeight = 52.0;
   static const double _scenePad = 64.0;
+  static const double _panMargin = 240.0;
   static const double _minUserScale = 0.6;
   static const double _maxUserScale = 2.4;
 
@@ -328,9 +330,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       return;
     }
     if (details.delta == Offset.zero) return;
-    final scale = (_camera.value * _lastFitMatrix)
-        .getMaxScaleOnAxis()
-        .clamp(0.25, 4.0);
+    final scale = (_camera.value * _lastFitMatrix).getMaxScaleOnAxis().clamp(
+      0.25,
+      4.0,
+    );
     setState(() {
       final prev = _dragOffsets[canonicalId] ?? Offset.zero;
       _dragOffsets[canonicalId] = prev + details.delta / scale;
@@ -392,8 +395,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         snapshot.members.isNotEmpty ||
         messages.any(
           (m) =>
-              _isCoordinatorName(m.from) ||
-              m.mentions.any(_isCoordinatorName),
+              _isCoordinatorName(m.from) || m.mentions.any(_isCoordinatorName),
         ) ||
         snapshot.edges.any(
           (e) => _isCoordinatorName(e.from) || _isCoordinatorName(e.to),
@@ -416,13 +418,17 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
     for (final m in messages) {
-      addNode(m.from);
+      if (!isOrchestratorSystemName(m.from)) {
+        addNode(m.from);
+      }
       for (final target in m.mentions) {
         addNode(target);
       }
     }
     for (final e in snapshot.edges) {
-      addNode(e.from);
+      if (!isOrchestratorSystemName(e.from)) {
+        addNode(e.from);
+      }
       addNode(e.to);
     }
 
@@ -458,10 +464,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
               !idByCanonical.containsKey(toC)) {
             continue;
           }
-          final entry = map.putIfAbsent(
-            (fromC, toC),
-            () => _MutableEdge(fromC, toC),
-          );
+          final entry = map.putIfAbsent((
+            fromC,
+            toC,
+          ), () => _MutableEdge(fromC, toC));
           entry.directCount += e.directCount;
           entry.viaAllCount += e.viaAllCount;
         }
@@ -474,19 +480,19 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
             final toC = canonicalOf(t);
             if (toC == fromC || !idByCanonical.containsKey(toC)) continue;
             directTargets.add(toC);
-            final entry = map.putIfAbsent(
-              (fromC, toC),
-              () => _MutableEdge(fromC, toC),
-            );
+            final entry = map.putIfAbsent((
+              fromC,
+              toC,
+            ), () => _MutableEdge(fromC, toC));
             entry.directCount += 1;
           }
           if (m.isAll) {
             for (final otherC in idByCanonical.keys) {
               if (otherC == fromC || directTargets.contains(otherC)) continue;
-              final entry = map.putIfAbsent(
-                (fromC, otherC),
-                () => _MutableEdge(fromC, otherC),
-              );
+              final entry = map.putIfAbsent((
+                fromC,
+                otherC,
+              ), () => _MutableEdge(fromC, otherC));
               entry.viaAllCount += 1;
             }
           }
@@ -508,10 +514,14 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
     final edgeMap = _isLive
         ? fullEdgeMap
-        : collectEdges(useSnapshotEdges: false, sourceMessages: visibleMessages);
+        : collectEdges(
+            useSnapshotEdges: false,
+            sourceMessages: visibleMessages,
+          );
 
-    final OrchestratorBoardMessage? activeMessage =
-        (!_isLive && step > 0) ? messages[step - 1] : null;
+    final OrchestratorBoardMessage? activeMessage = (!_isLive && step > 0)
+        ? messages[step - 1]
+        : null;
     final activeEdges = <(String, String)>{};
     final activeTargets = <String>{};
     String? activeSenderCanonical;
@@ -596,6 +606,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         sceneSize: viewport,
         fitMatrix: Matrix4.identity(),
         fitScale: 1.0,
+        boundaryMargin: const EdgeInsets.all(_panMargin),
       );
     }
 
@@ -684,15 +695,31 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       }
     }
 
-    final sceneW = math.max(viewport.width, contentW + _scenePad * 2);
-    final sceneH = math.max(viewport.height, contentH + _scenePad * 2);
-
-    // Apply user drag offsets on top of base layout.
+    // Apply user drag offsets on top of base layout, tracking dragged bounds
+    // so sceneSize and pan boundaries follow moved nodes without jittering
+    // fitMatrix underneath the cursor.
     final rects = <String, Rect>{};
+    var rectMinX = double.infinity;
+    var rectMinY = double.infinity;
+    var rectMaxX = double.negativeInfinity;
+    var rectMaxY = double.negativeInfinity;
     for (final entry in baseRects.entries) {
       final drag = _dragOffsets[entry.key] ?? Offset.zero;
-      rects[entry.key] = entry.value.shift(drag);
+      final rect = entry.value.shift(drag);
+      rects[entry.key] = rect;
+      rectMinX = math.min(rectMinX, rect.left);
+      rectMinY = math.min(rectMinY, rect.top);
+      rectMaxX = math.max(rectMaxX, rect.right);
+      rectMaxY = math.max(rectMaxY, rect.bottom);
     }
+    final sceneW = math.max(
+      math.max(viewport.width, contentW + _scenePad * 2),
+      rectMaxX + _scenePad,
+    );
+    final sceneH = math.max(
+      math.max(viewport.height, contentH + _scenePad * 2),
+      rectMaxY + _scenePad,
+    );
 
     // Fit matrix uses the clean base bounds so dragging a single node never
     // causes the entire camera to jitter underneath the cursor.
@@ -723,6 +750,23 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         Matrix4.translationValues(tx, ty, 0) *
         Matrix4.diagonal3Values(fitScale, fitScale, fitScale);
 
+    // InteractiveViewer computes its pan boundary by inflating `0..sceneSize`
+    // with `boundaryMargin` in post-fitMatrix space. Derive asymmetric margins
+    // so the boundary covers viewport union fitted nodes (including drags)
+    // plus [_panMargin] breathing room on every side.
+    final boundLeft = math.min(0.0, tx + rectMinX * fitScale) - _panMargin;
+    final boundTop = math.min(0.0, ty + rectMinY * fitScale) - _panMargin;
+    final boundRight =
+        math.max(viewport.width, tx + rectMaxX * fitScale) + _panMargin;
+    final boundBottom =
+        math.max(viewport.height, ty + rectMaxY * fitScale) + _panMargin;
+    final boundaryMargin = EdgeInsets.fromLTRB(
+      -boundLeft,
+      -boundTop,
+      boundRight - sceneW,
+      boundBottom - sceneH,
+    );
+
     // Precompute active port sides for each node so port dots match edges.
     final portsByNode = <String, Set<_PortSide>>{};
     for (final edge in model.edges) {
@@ -746,6 +790,7 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
       sceneSize: Size(sceneW, sceneH),
       fitMatrix: fitMatrix,
       fitScale: fitScale,
+      boundaryMargin: boundaryMargin,
     );
   }
 
@@ -790,7 +835,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
         final double canvasHeight = outerConstraints.maxHeight.isFinite
             ? math.min(
                 _preferredCanvasHeight,
-                math.max(96.0, outerConstraints.maxHeight - _bottomChromeReserve),
+                math.max(
+                  96.0,
+                  outerConstraints.maxHeight - _bottomChromeReserve,
+                ),
               )
             : _preferredCanvasHeight;
 
@@ -891,171 +939,159 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
                                 child: InteractiveViewer(
                                   key: _viewportKey,
                                   transformationController: _camera,
-                                  boundaryMargin: const EdgeInsets.all(240),
+                                  constrained: false,
+                                  boundaryMargin: layout.boundaryMargin,
                                   minScale: _minUserScale,
                                   maxScale: _maxUserScale,
                                   panEnabled: true,
                                   scaleEnabled: true,
-                                  child: SizedBox(
-                                    width: viewport.width,
-                                    height: viewport.height,
-                                    child: OverflowBox(
-                                      alignment: Alignment.topLeft,
-                                      minWidth: layout.sceneSize.width,
-                                      maxWidth: layout.sceneSize.width,
-                                      minHeight: layout.sceneSize.height,
-                                      maxHeight: layout.sceneSize.height,
-                                      child: Transform(
-                                        alignment: Alignment.topLeft,
-                                        transform: layout.fitMatrix,
-                                        child: SizedBox(
-                                          width: layout.sceneSize.width,
-                                          height: layout.sceneSize.height,
-                                          child: Stack(
-                                            clipBehavior: Clip.none,
-                                            children: [
-                                              Positioned.fill(
-                                                child: IgnorePointer(
-                                                  child: CustomPaint(
-                                                    key: const ValueKey(
-                                                      'orchestrator-graph-painter',
+                                  child: Transform(
+                                    alignment: Alignment.topLeft,
+                                    transform: layout.fitMatrix,
+                                    child: SizedBox(
+                                      width: layout.sceneSize.width,
+                                      height: layout.sceneSize.height,
+                                      child: Stack(
+                                        clipBehavior: Clip.none,
+                                        children: [
+                                          Positioned.fill(
+                                            child: IgnorePointer(
+                                              child: CustomPaint(
+                                                key: const ValueKey(
+                                                  'orchestrator-graph-painter',
+                                                ),
+                                                painter: _GraphEdgesPainter(
+                                                  rects: layout.rects,
+                                                  edges: model.edges,
+                                                  isReplayFocus:
+                                                      model.isReplayFocus,
+                                                  activeMsgIsDone:
+                                                      model
+                                                          .activeMessage
+                                                          ?.isDone ??
+                                                      false,
+                                                  hoveredNodeCanonical:
+                                                      _hoveredNodeCanonical,
+                                                  isDark: isDark,
+                                                  accentColor: accent,
+                                                  passColor: pass,
+                                                  edgeColor: edgeBase,
+                                                  labelBgColor:
+                                                      AppColors.surfaceRaised,
+                                                  labelBorderColor:
+                                                      AppColors.partBorder,
+                                                  labelTextColor:
+                                                      AppColors.textPrimary,
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          for (final node in model.nodes)
+                                            if (layout.rects[node.canonicalId]
+                                                case final rect?)
+                                              Positioned(
+                                                left: rect.left,
+                                                top: rect.top,
+                                                width: rect.width,
+                                                height: rect.height,
+                                                child: GestureDetector(
+                                                  behavior:
+                                                      HitTestBehavior.opaque,
+                                                  supportedDevices:
+                                                      _nodeDragDevices,
+                                                  onPanStart: (d) =>
+                                                      _onNodePanStart(
+                                                        node.canonicalId,
+                                                        d,
+                                                      ),
+                                                  onPanUpdate: (d) =>
+                                                      _onNodePanUpdate(
+                                                        node.canonicalId,
+                                                        d,
+                                                      ),
+                                                  onPanEnd: (_) =>
+                                                      _onNodePanEnd(
+                                                        node.canonicalId,
+                                                      ),
+                                                  onPanCancel: () =>
+                                                      _onNodePanEnd(
+                                                        node.canonicalId,
+                                                      ),
+                                                  onTap:
+                                                      node.isCoordinator ||
+                                                          widget.onTapNode ==
+                                                              null
+                                                      ? null
+                                                      : () => widget.onTapNode!(
+                                                          node.id,
+                                                        ),
+                                                  child: _GraphNodeCard(
+                                                    key: ValueKey(
+                                                      'graph-node-${node.id}',
                                                     ),
-                                                    painter: _GraphEdgesPainter(
-                                                      rects: layout.rects,
-                                                      edges: model.edges,
-                                                      isReplayFocus:
-                                                          model.isReplayFocus,
-                                                      activeMsgIsDone:
-                                                          model
-                                                              .activeMessage
-                                                              ?.isDone ??
-                                                          false,
-                                                      hoveredNodeCanonical:
-                                                          _hoveredNodeCanonical,
-                                                      isDark: isDark,
-                                                      accentColor: accent,
-                                                      passColor: pass,
-                                                      edgeColor: edgeBase,
-                                                      labelBgColor:
-                                                          AppColors.surfaceRaised,
-                                                      labelBorderColor:
-                                                          AppColors.partBorder,
-                                                      labelTextColor:
-                                                          AppColors.textPrimary,
-                                                    ),
+                                                    node: node,
+                                                    isReplay: !_isLive,
+                                                    coordinatorAgent:
+                                                        widget.coordinatorAgent,
+                                                    coordinatorModel:
+                                                        widget.coordinatorModel,
+                                                    coordinatorEffort: widget
+                                                        .coordinatorEffort,
+                                                    coordinatorStreaming: widget
+                                                        .coordinatorStreaming,
+                                                    coordinatorPaused: widget
+                                                        .snapshot
+                                                        .coordinatorPaused,
+                                                    teamRunning:
+                                                        !widget
+                                                            .snapshot
+                                                            .closed &&
+                                                        widget
+                                                                .snapshot
+                                                                .runningCount >
+                                                            0,
+                                                    dragging:
+                                                        _draggingNodeCanonical ==
+                                                        node.canonicalId,
+                                                    isActiveSender:
+                                                        model
+                                                            .activeSenderCanonical ==
+                                                        node.canonicalId,
+                                                    isActiveTarget: model
+                                                        .activeTargetCanonicals
+                                                        .contains(
+                                                          node.canonicalId,
+                                                        ),
+                                                    clickable:
+                                                        !node.isCoordinator &&
+                                                        widget.onTapNode !=
+                                                            null,
+                                                    ports:
+                                                        layout.portsByNode[node
+                                                            .canonicalId] ??
+                                                        const {},
+                                                    onHoverChanged: (hovered) {
+                                                      if (hovered) {
+                                                        if (_hoveredNodeCanonical !=
+                                                            node.canonicalId) {
+                                                          setState(
+                                                            () => _hoveredNodeCanonical =
+                                                                node.canonicalId,
+                                                          );
+                                                        }
+                                                      } else if (_hoveredNodeCanonical ==
+                                                          node.canonicalId) {
+                                                        setState(
+                                                          () =>
+                                                              _hoveredNodeCanonical =
+                                                                  null,
+                                                        );
+                                                      }
+                                                    },
                                                   ),
                                                 ),
                                               ),
-                                              for (final node in model.nodes)
-                                                if (layout.rects[node
-                                                        .canonicalId]
-                                                    case final rect?)
-                                                  Positioned(
-                                                    left: rect.left,
-                                                    top: rect.top,
-                                                    width: rect.width,
-                                                    height: rect.height,
-                                                    child: GestureDetector(
-                                                      behavior: HitTestBehavior
-                                                          .opaque,
-                                                      supportedDevices:
-                                                          _nodeDragDevices,
-                                                      onPanStart: (d) =>
-                                                          _onNodePanStart(
-                                                            node.canonicalId,
-                                                            d,
-                                                          ),
-                                                      onPanUpdate: (d) =>
-                                                          _onNodePanUpdate(
-                                                            node.canonicalId,
-                                                            d,
-                                                          ),
-                                                      onPanEnd: (_) =>
-                                                          _onNodePanEnd(
-                                                            node.canonicalId,
-                                                          ),
-                                                      onPanCancel: () =>
-                                                          _onNodePanEnd(
-                                                            node.canonicalId,
-                                                          ),
-                                                      onTap:
-                                                          node.isCoordinator ||
-                                                              widget.onTapNode ==
-                                                                  null
-                                                          ? null
-                                                          : () =>
-                                                                widget.onTapNode!(
-                                                                  node.id,
-                                                                ),
-                                                      child: _GraphNodeCard(
-                                                        key: ValueKey(
-                                                          'graph-node-${node.id}',
-                                                        ),
-                                                        node: node,
-                                                        isReplay: !_isLive,
-                                                        coordinatorAgent: widget
-                                                            .coordinatorAgent,
-                                                        coordinatorModel: widget
-                                                            .coordinatorModel,
-                                                        coordinatorEffort: widget
-                                                            .coordinatorEffort,
-                                                        coordinatorStreaming: widget
-                                                            .coordinatorStreaming,
-                                                        coordinatorPaused: widget
-                                                            .snapshot
-                                                            .coordinatorPaused,
-                                                        teamRunning:
-                                                            !widget
-                                                                .snapshot
-                                                                .closed &&
-                                                            widget
-                                                                    .snapshot
-                                                                    .runningCount >
-                                                                0,
-                                                        dragging:
-                                                            _draggingNodeCanonical ==
-                                                            node.canonicalId,
-                                                        isActiveSender:
-                                                            model.activeSenderCanonical ==
-                                                            node.canonicalId,
-                                                        isActiveTarget: model
-                                                            .activeTargetCanonicals
-                                                            .contains(
-                                                              node.canonicalId,
-                                                            ),
-                                                        clickable:
-                                                            !node.isCoordinator &&
-                                                            widget.onTapNode !=
-                                                                null,
-                                                        ports:
-                                                            layout.portsByNode[node
-                                                                .canonicalId] ??
-                                                            const {},
-                                                        onHoverChanged: (hovered) {
-                                                          if (hovered) {
-                                                            if (_hoveredNodeCanonical !=
-                                                                node.canonicalId) {
-                                                              setState(
-                                                                () =>
-                                                                    _hoveredNodeCanonical =
-                                                                        node.canonicalId,
-                                                              );
-                                                            }
-                                                          } else if (_hoveredNodeCanonical ==
-                                                              node.canonicalId) {
-                                                            setState(
-                                                              () =>
-                                                                  _hoveredNodeCanonical =
-                                                                      null,
-                                                            );
-                                                          }
-                                                        },
-                                                      ),
-                                                    ),
-                                                  ),
-                                            ],
-                                          ),
-                                        ),
+                                        ],
                                       ),
                                     ),
                                   ),
@@ -1097,7 +1133,10 @@ class _OrchestratorGraphViewState extends State<OrchestratorGraphView> {
 
             // 1-line active message caption
             Container(
-              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 3.5),
+              padding: const EdgeInsets.symmetric(
+                horizontal: 12,
+                vertical: 3.5,
+              ),
               decoration: BoxDecoration(
                 border: Border(
                   top: BorderSide(
@@ -1298,6 +1337,7 @@ class _GraphLayout {
     required this.sceneSize,
     required this.fitMatrix,
     required this.fitScale,
+    required this.boundaryMargin,
   });
 
   final Map<String, Rect> rects;
@@ -1305,6 +1345,7 @@ class _GraphLayout {
   final Size sceneSize;
   final Matrix4 fitMatrix;
   final double fitScale;
+  final EdgeInsets boundaryMargin;
 }
 
 class _GraphNodeData {
@@ -1418,23 +1459,26 @@ class _GraphNodeCard extends StatelessWidget {
     final hc = colors.highContrast;
 
     final member = node.member;
-    final killed = !node.isCoordinator &&
-        member?.status == OrchestratorLiveStatus.killed;
+    final killed =
+        !node.isCoordinator && member?.status == OrchestratorLiveStatus.killed;
     final paused = node.isCoordinator
         ? coordinatorPaused
         : (member?.paused == true && !killed);
-    final hasFailure = !node.isCoordinator &&
+    final hasFailure =
+        !node.isCoordinator &&
         !killed &&
         member?.failure != null &&
         member!.failure!.trim().isNotEmpty;
     final failureIsQuota = member?.failureIsQuota ?? false;
-    final isWorking = !isReplay &&
+    final isWorking =
+        !isReplay &&
         !killed &&
         !paused &&
         (node.isCoordinator
             ? coordinatorStreaming
             : member?.status == OrchestratorLiveStatus.working);
-    final isDone = !node.isCoordinator &&
+    final isDone =
+        !node.isCoordinator &&
         !killed &&
         !paused &&
         !isWorking &&
@@ -1452,8 +1496,9 @@ class _GraphNodeCard extends StatelessWidget {
     } else if (isActiveTarget) {
       statusBorderOverride = accent.withValues(alpha: isDark ? 0.42 : 0.38);
     } else if (hasFailure) {
-      statusBorderOverride = (failureIsQuota ? warn : reject)
-          .withValues(alpha: 0.45);
+      statusBorderOverride = (failureIsQuota ? warn : reject).withValues(
+        alpha: 0.45,
+      );
     } else if (paused) {
       statusBorderOverride = warn.withValues(alpha: 0.38);
     } else if (isWorking) {
@@ -1497,7 +1542,8 @@ class _GraphNodeCard extends StatelessWidget {
           : (member.agentLabel.trim().isNotEmpty
                 ? member.agentLabel.trim()
                 : defaultOrchestratorAgentLabel(member.agent));
-      subtitle = (member.failedOverFrom != null &&
+      subtitle =
+          (member.failedOverFrom != null &&
               member.failedOverFrom!.trim().isNotEmpty)
           ? '$base (替补)'
           : base;
@@ -1544,8 +1590,7 @@ class _GraphNodeCard extends StatelessWidget {
               : AppColors.text.withValues(alpha: isDark ? 0.18 : 0.20);
           final portColor =
               tint ??
-              ((isWorking ||
-                      (node.isCoordinator && teamRunning && !isReplay))
+              ((isWorking || (node.isCoordinator && teamRunning && !isReplay))
                   ? accent
                   : hovered
                   ? borderStrong
@@ -1886,7 +1931,8 @@ class _GraphEdgesPainter extends CustomPainter {
       // the destination port dot's outer rim along its exact normal vector.
       const sourceRimOffset = 3.5;
       const targetRimOffset = 4.0;
-      final start = fromSide.pointOn(srcRect) + fromSide.normal * sourceRimOffset;
+      final start =
+          fromSide.pointOn(srcRect) + fromSide.normal * sourceRimOffset;
       final tip = toSide.pointOn(dstRect) + toSide.normal * targetRimOffset;
       final chord = tip - start;
       final dist = chord.distance;
@@ -2228,7 +2274,9 @@ class _ScrubberIconButton extends StatelessWidget {
                 ? Icon(
                     icon,
                     size: 13,
-                    color: enabled ? AppColors.textPrimary : AppColors.textFaint,
+                    color: enabled
+                        ? AppColors.textPrimary
+                        : AppColors.textFaint,
                   )
                 : Text(
                     label ?? '',

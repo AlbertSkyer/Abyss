@@ -50,7 +50,7 @@ class _TaskKernel implements AgentKernel {
   @override
   void prepare() {}
   @override
-  void release() {}
+  void release({bool force = false}) {}
   @override
   void dispose() => _events.close();
 }

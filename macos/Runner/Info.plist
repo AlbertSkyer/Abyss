@@ -79,6 +79,8 @@
 	     entry under Privacy & Security → Automation. -->
 	<key>NSAppleEventsUsageDescription</key>
 	<string>A program run in $(PRODUCT_NAME) wants to control another app.</string>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>$(PRODUCT_NAME) uses the microphone for on-device voice input.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>$(PRODUCT_NAME) shares your screen with paired mobile devices when remote screen viewing is enabled.</string>
 	<key>NSHumanReadableCopyright</key>

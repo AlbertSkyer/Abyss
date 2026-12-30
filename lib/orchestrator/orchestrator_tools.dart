@@ -124,8 +124,12 @@ abstract final class OrchestratorTools {
         name: boardPost,
         description:
             'Posts a message to the shared orchestration board (#seq). '
-            'Use @name, @worker (matches numbered shards), @指挥官/@coordinator, '
-            'or @all to wake sleeping targets without interrupting working ones. '
+            'Use @name, @worker (matches numbered shards), @指挥官/@coordinator '
+            'to wake specific targets (including reviving done/stopped members), '
+            'or @all to wake live (non-stopped) targets (up to '
+            '$orchestratorAllBroadcastCap live targets; larger boards narrow to '
+            'active non-done targets or ask you to use @name; [done] posts '
+            'never broadcast). '
             'Prefix [done] to mark your task complete and immediately release '
             'your files_owned lock (coordinator posting [done] without @mentions '
             'closes the board).',
@@ -477,7 +481,9 @@ abstract final class OrchestratorTools {
         'type': 'string',
         'description':
             'Message content to append to the shared board. Use @name / '
-            '@指挥官 / @all to wake teammates, and prefix [done] when finished.',
+            '@指挥官 to wake specific teammates, or @all for live non-stopped '
+            'teammates (capped at $orchestratorAllBroadcastCap); prefix [done] '
+            'when finished.',
       },
     },
     'required': ['text'],
@@ -615,7 +621,19 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     String? callerSessionId,
     String targetSessionId,
   ) {
-    final runtime = _resolve(callerSessionId) ?? _resolve(targetSessionId);
+    if (callerSessionId != null) {
+      if (callerSessionId.isEmpty) return null;
+      final runtime = _resolve(callerSessionId);
+      if (runtime == null || !_belongsToRuntime(runtime, targetSessionId)) {
+        return null;
+      }
+      if (targetSessionId == runtime.sessionId) {
+        return orchestratorCoordinatorName;
+      }
+      return runtime.memberNameForSession(targetSessionId) ??
+          runtime.snapshot.memberByNameOrSession(targetSessionId)?.name;
+    }
+    final runtime = _resolve(targetSessionId);
     if (runtime == null) return null;
     if (targetSessionId == runtime.sessionId) {
       return orchestratorCoordinatorName;
@@ -629,9 +647,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     if (sessionId == null || sessionId.isEmpty) return false;
     if (OrchestratorRuntimeRegistry.isWorkerSession(sessionId)) return true;
     final runtime = _resolve(sessionId);
-    return runtime != null &&
-        (runtime.isEnabled || runtime.hasActivity) &&
-        _belongsToRuntime(runtime, sessionId);
+    if (runtime == null) return false;
+    if (runtime.isWorkerSessionId(sessionId)) return true;
+    return runtime.isScopeActive && runtime.sessionId == sessionId;
   }
 
   @override
@@ -642,7 +660,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     }
     final runtime = _resolve(sessionId);
     return runtime != null &&
-        (runtime.isEnabled || runtime.hasActivity) &&
+        runtime.isScopeActive &&
         runtime.sessionId == sessionId;
   }
 
@@ -680,11 +698,20 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
             _normalizePath(thread.project.path) == target;
         if (!matchesCwd) continue;
         final rt = thread.session.orchestratorOrNull;
-        if (rt != null && (rt.isEnabled || rt.hasActivity)) {
+        if (rt != null && rt.isScopeActive) {
           return true;
         }
         if (ws.isOrchestratorWorkerThread(thread)) {
-          return true;
+          final workerRt =
+              OrchestratorRuntimeRegistry.resolveBySession(thread.id) ??
+              OrchestratorRuntimeRegistry.resolveBySession(
+                SessionTools.idOf(thread),
+              );
+          if (workerRt != null
+              ? workerRt.isScopeActive
+              : thread.session.isStreaming) {
+            return true;
+          }
         }
       }
     }
@@ -879,7 +906,9 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     return '<system-reminder>$orchestratorInternalSessionMarker'
         'You are worker "$assignedName" in a BaoCode Orchestrator team '
         '(peers: $peersLine).$scopeLine\n'
-        '- Coordinate via `board_post(text)` using `@name` / `@指挥官` / `@all` '
+        '- Coordinate via `board_post(text)` using `@name` / `@指挥官` (or '
+        '`@all` for live non-stopped peers, capped at '
+        '$orchestratorAllBroadcastCap) '
         'and inspect shared context via `board_read(since?, status?)`.\n'
         '- When your slice is complete, post `@指挥官 [done] <concise summary>` '
         'via `board_post` (this immediately releases your files_owned lock).\n'
@@ -945,7 +974,7 @@ class RuntimeOrchestratorSessionBridge extends OrchestratorSessionBridge {
     required String filePath,
   }) {
     final runtime = _resolve(workerSessionId);
-    if (runtime == null || (!runtime.isEnabled && !runtime.hasActivity)) {
+    if (runtime == null || !runtime.isScopeActive) {
       return null;
     }
     return runtime.validateFileEdit(

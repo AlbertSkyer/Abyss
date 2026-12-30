@@ -6,6 +6,7 @@ import '../chat/chat_models.dart';
 import '../chat/chat_session.dart';
 import '../kernel/agent_kernel.dart'
     show KernelChoiceKind, KernelDescriptor, SessionRecord;
+import '../kernel/claude_code/usage_limit.dart' show parseUsageLimitReset;
 import '../kernel/kernel_types.dart'
     show
         AgentApprovalRequest,
@@ -342,6 +343,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     this.modelProviders,
     this.stallDelay = const Duration(seconds: 4),
     this.liveThrottleDuration = const Duration(milliseconds: 120),
+    this.doneIdleReleaseDelay = const Duration(seconds: 15),
     DateTime Function()? clock,
   }) : _clock = clock ?? DateTime.now;
 
@@ -358,9 +360,48 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   /// Coalescing window for non-structural streaming activity/step-count
   /// updates emitted while a worker is streaming (injectable in tests).
   final Duration liveThrottleDuration;
+
+  /// Idle grace period after a worker posts `[done]` and settles before its
+  /// underlying kernel process is released (injectable in tests).
+  final Duration doneIdleReleaseDelay;
   final DateTime Function() _clock;
 
   static const int maxStallAlertsPerHead = 3;
+  static const int maxWorkerErrorSummaryLength = 300;
+
+  static final RegExp _controlCharsPattern = RegExp(r'[\x00-\x1F\x7F]');
+  static final RegExp _whitespaceRunPattern = RegExp(r'\s+');
+
+  /// Sanitizes untrusted external worker error text before posting it to the
+  /// shared board or delivering it to the coordinator: collapses newlines and
+  /// control characters, neutralizes `@` mentions, angle brackets, backticks,
+  /// and tilde fences to prevent mention/prompt injection, and caps length to
+  /// [maxLength] characters.
+  static String sanitizeWorkerErrorText(
+    String raw, {
+    int maxLength = maxWorkerErrorSummaryLength,
+  }) {
+    final cleaned = raw
+        .replaceAll(_controlCharsPattern, ' ')
+        .replaceAll(_whitespaceRunPattern, ' ')
+        .trim()
+        .replaceAll('@', '＠')
+        .replaceAll('<', '‹')
+        .replaceAll('>', '›')
+        .replaceAll('`', '｀')
+        .replaceAll('~', '～');
+    if (cleaned.isEmpty) return 'unknown error';
+    if (maxLength <= 0) return '';
+    if (cleaned.length <= maxLength) return cleaned;
+    var cut = maxLength - 1;
+    if (cut > 0 && cut < cleaned.length) {
+      final lastUnit = cleaned.codeUnitAt(cut - 1);
+      if (lastUnit >= 0xD800 && lastUnit <= 0xDBFF) {
+        cut--;
+      }
+    }
+    return '${cleaned.substring(0, cut).trimRight()}…';
+  }
 
   static const List<String> _unattendedDisallowedTools = [
     'AskUserQuestion',
@@ -371,36 +412,267 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   /// Pattern matching rate-limit / quota / capacity error notices emitted by
   /// Claude Code, Codex, Antigravity, or custom providers.
   static final RegExp rateLimitPattern = RegExp(
-    r'(?:429|rate[\s_-]?limit|quota|usage\s+limit|limit\s+reached|'
+    r'(?:429|rate[\s_-]?limit|quota|usage\s+limit|'
+    r'hit\s+your\s+[\w\s-]{0,30}limit|'
+    r'(?:session|weekly|5-hour|five[- ]hour|daily|monthly|hourly)\s+limit|'
+    r'limit\s+(?:reached|exceeded)|'
     r'too\s+many\s+requests|overloaded|capacity|insufficient_quota|限流)',
     caseSensitive: false,
   );
 
+  /// Pattern matching authentication / login / credential failure notices
+  /// emitted by Claude Code, Codex, Antigravity, or custom providers.
+  static final RegExp authFailurePattern = RegExp(
+    r'(?:\b401\b|unauthorized|unauthenticated|'
+    r'auth(?:entication)?\s+required|authentication[\s_-]?fail(?:ed|ure)?|'
+    r'auth[\s_-]?fail(?:ed|ure)?|invalid[\s_-]?api[\s_-]?key|api[\s_-]?key.*invalid|'
+    r'token\s+expired|session\s+expired|oauth.*expired|credential(?:s)?\s+(?:expired|invalid|missing)|'
+    r'not\s+(?:authenticated|logged\s+in|signed\s+in)|'
+    r'login\s+required|sign[\s_-]?in\s+required|sign\s+in\s+to\s+|'
+    r'please\s+(?:log|sign)\s*in|re-?authenticate|logged\s+out|signed\s+out|'
+    r'未登录|登录已?过期|登录失效|请先登录|重新登录|认证失败|鉴权失败)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _relativeResetPattern = RegExp(
+    r'(?:resets?\s+in|try\s+again\s+in|retry\s+(?:in|after)|available\s+in)\s+'
+    r'((?:\d+\s*(?:d(?:ays?)?|h(?:r|rs|ours?)?|m(?:in|ins|inutes?)?|s(?:ec|ecs|econds?)?)\s*)+)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _durationUnitPattern = RegExp(
+    r'(\d+)\s*(d(?:ays?)?|h(?:r|rs|ours?)?|m(?:in|ins|inutes?)?|s(?:ec|ecs|econds?)?)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _isoResetPattern = RegExp(
+    r'(?:resets?\s+at|until)\s+(\d{4}-\d{2}-\d{2}T[\d:.]+(?:Z|[+-]\d{2}:?\d{2})?)',
+    caseSensitive: false,
+  );
+
+  static final RegExp _clockResetPattern = RegExp(
+    r'resets?\s+(?:at\s+)?(\d{1,2})(?::(\d{2}))?\s*(am|pm)?(?:\s*(UTC|Z))?\b',
+    caseSensitive: false,
+  );
+
+  static const int _maxResetDays = 3650;
+
+  /// Extracts a future UTC reset timestamp from a quota/rate-limit error text
+  /// when present (supports relative durations like `Resets in 54m` or
+  /// `Resets in 2h 15m`, ISO-8601 timestamps, Claude Code's
+  /// `resets 11pm` / `limit reached|<epoch>` via [parseUsageLimitReset], and
+  /// `Resets at HH:MM [AM|PM] [UTC|Z]`).
+  static DateTime? parseResetTime(String text, {DateTime? now}) {
+    final base = (now ?? DateTime.now()).toUtc();
+    if (_relativeResetPattern.firstMatch(text) case final match?) {
+      final raw = match.group(1) ?? '';
+      var total = Duration.zero;
+      for (final unit in _durationUnitPattern.allMatches(raw)) {
+        final value = int.tryParse(unit.group(1) ?? '');
+        final label = (unit.group(2) ?? '').toLowerCase();
+        if (value == null) return null;
+        if (value <= 0) continue;
+        if (label.startsWith('d')) {
+          if (value > _maxResetDays) return null;
+          total += Duration(days: value);
+        } else if (label.startsWith('h')) {
+          if (value > _maxResetDays * 24) return null;
+          total += Duration(hours: value);
+        } else if (label.startsWith('m')) {
+          if (value > _maxResetDays * 24 * 60) return null;
+          total += Duration(minutes: value);
+        } else if (label.startsWith('s')) {
+          if (value > _maxResetDays * 24 * 3600) return null;
+          total += Duration(seconds: value);
+        }
+        if (total.inDays > _maxResetDays) return null;
+      }
+      if (total > Duration.zero) {
+        try {
+          return base.add(total);
+        } on ArgumentError {
+          return null;
+        }
+      }
+    }
+    if (_isoResetPattern.firstMatch(text) case final match?) {
+      final parsed = DateTime.tryParse(match.group(1) ?? '');
+      if (parsed != null) return parsed.toUtc();
+    }
+    final clockMatch = _clockResetPattern.firstMatch(text);
+    if (clockMatch != null && clockMatch.group(4) != null) {
+      if (_parseClockReset(clockMatch, base) case final parsed?) {
+        return parsed;
+      }
+    }
+    if (parseUsageLimitReset(text, now: base.toLocal()) case final parsed?) {
+      return parsed.toUtc();
+    }
+    if (clockMatch != null) {
+      return _parseClockReset(clockMatch, base);
+    }
+    return null;
+  }
+
+  static DateTime? _parseClockReset(RegExpMatch match, DateTime base) {
+    var hour = int.tryParse(match.group(1) ?? '');
+    final minuteGroup = match.group(2);
+    final amPm = match.group(3)?.toLowerCase();
+    if (minuteGroup == null && amPm == null) return null;
+    final minute = minuteGroup != null ? int.tryParse(minuteGroup) : 0;
+    if (hour == null || minute == null || minute < 0 || minute >= 60) {
+      return null;
+    }
+    if (amPm != null) {
+      if (hour < 1 || hour > 12) return null;
+      hour = hour % 12;
+      if (amPm == 'pm') hour += 12;
+    } else if (hour < 0 || hour >= 24) {
+      return null;
+    }
+    final isUtc = match.group(4) != null;
+    DateTime candidate;
+    if (isUtc) {
+      candidate = DateTime.utc(base.year, base.month, base.day, hour, minute);
+      if (!candidate.isAfter(base)) {
+        candidate = candidate.add(const Duration(days: 1));
+      }
+    } else {
+      final localBase = base.toLocal();
+      var localCandidate = DateTime(
+        localBase.year,
+        localBase.month,
+        localBase.day,
+        hour,
+        minute,
+      );
+      if (!localCandidate.isAfter(localBase)) {
+        localCandidate = localCandidate.add(const Duration(days: 1));
+      }
+      candidate = localCandidate.toUtc();
+    }
+    return candidate;
+  }
+
+  /// Inspects the tail of the coordinator's latest turn for a quota/rate-limit
+  /// or authentication/login failure notice. Returns `null` when the latest
+  /// turn succeeded, is not blocked, or matches [suppressedErrorId].
+  static ({OrchestratorCoordinatorBlock block, String errorId})?
+  detectCoordinatorBlock(
+    ChatSession session, {
+    required DateTime now,
+    String? suppressedErrorId,
+  }) {
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      final item = session.itemAt(i);
+      if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
+        final isAuth = authFailurePattern.hasMatch(text);
+        final isQuota = !isAuth && rateLimitPattern.hasMatch(text);
+        if (!isQuota && !isAuth) continue;
+        final errorId = session.itemIdAt(i) ?? 'idx:$i:${text.hashCode}';
+        if (suppressedErrorId != null && errorId == suppressedErrorId) {
+          return null;
+        }
+        final firstLine = text.split('\n').first.trim();
+        final reason = firstLine.length > 240
+            ? '${firstLine.substring(0, 240)}…'
+            : firstLine;
+        DateTime? resetsAt;
+        if (isQuota) {
+          final structured = session.usageLimitResetsAt?.toUtc();
+          final parsed = parseResetTime(text, now: now);
+          if (structured != null && structured.isAfter(now.toUtc())) {
+            resetsAt = structured;
+          } else {
+            resetsAt = parsed ?? structured;
+          }
+        }
+        return (
+          block: OrchestratorCoordinatorBlock(
+            kind: isQuota
+                ? OrchestratorCoordinatorBlockKind.quota
+                : OrchestratorCoordinatorBlockKind.auth,
+            reason: reason,
+            resetsAt: resetsAt,
+            modelId: session.models?.selected.id,
+            detectedAt: now,
+          ),
+          errorId: errorId,
+        );
+      }
+      if (item is UserMessageItem || item is AssistantTextItem) {
+        break;
+      }
+    }
+    return null;
+  }
+
   OrchestratorRuntime? _runtime;
   bool _disposed = false;
+
+  /// Maximum number of `stopped` workers revived concurrently so even an
+  /// explicit multi-mention burst cannot fork-bomb the host machine.
+  static const int maxConcurrentRevives = 3;
 
   // Live worker thread bindings (non-authoritative; status is always probed).
   final Map<String, AgentThread> _workerThreads = {};
   final Map<String, VoidCallback> _workerListeners = {};
   final Map<String, Set<String>> _seenErrorIds = {};
+  final Map<String, Set<String>> _notifiedWorkerErrorIds = {};
+  final Map<String, Set<int>> _notifiedWorkerErrorTurnEndSeqs = {};
+  final Map<String, bool> _workerWasLoadingHistory = {};
+  final Set<String> _errorNoticeInFlight = {};
+  final Set<String> _errorNoticeDirty = {};
   final Map<String, bool> _workerWasStreaming = {};
   final Map<String, _WorkerLiveSummary> _lastWorkerSummaries = {};
   final Set<String> _rateLimitInFlight = {};
   final Map<String, Set<String>> _triedFallbackKeys = {};
   final Map<String, List<OrchestratorBoardMessage>> _deferredWorkerWakes = {};
+  final Map<String, ({String? text})> _deferredWorkerResumes = {};
+  final Set<String> _revivingWorkers = {};
+  final Map<String, int> _reviveStartEndSeq = {};
+  final Map<String, AgentThread> _activeReviveThread = {};
+  final List<
+    ({
+      String name,
+      OrchestratorMemberView member,
+      OrchestratorBoardMessage? wakeMessage,
+      String? resumeText,
+      bool isResume,
+    })
+  >
+  _pendingRevives = [];
   Timer? _liveNotifyTimer;
+  final Map<String, Timer> _doneIdleReleaseTimers = {};
+  bool _closedWorkersReleased = false;
 
   // Coordinator wake queue & streaming tracker.
   AgentThread? _coordinatorBoundThread;
   VoidCallback? _coordinatorListener;
   bool _coordinatorWasStreaming = false;
+  bool _inCoordinatorListener = false;
+  bool _resumingCoordinator = false;
+  String? _suppressedCoordinatorErrorId;
   final List<({String from, String message, int? seq})>
   _pendingCoordinatorWakes = [];
+  bool _deliveringCoordinatorWake = false;
+  int? _deliveringCoordinatorWakeEndSeq;
+
+  bool _clearDeliveringWake() {
+    if (!_deliveringCoordinatorWake &&
+        _deliveringCoordinatorWakeEndSeq == null) {
+      return false;
+    }
+    _deliveringCoordinatorWake = false;
+    _deliveringCoordinatorWakeEndSeq = null;
+    return true;
+  }
 
   // 0-token stall watchdog state.
   Timer? _stallTimer;
   int _stallAlertHead = -1;
   int _stallAlertCountForHead = 0;
+  final Set<String> _singleAlertSignatures = {};
 
   static bool _canDeliverNow(ChatSession session) =>
       !session.isDisposed &&
@@ -642,17 +914,22 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (prevThread != null && prevListener != null && prevThread.isOpen) {
       prevThread.session.removeListener(prevListener);
     }
+    if (_activeReviveThread[memberName] case final active?
+        when !identical(active, thread)) {
+      _releaseReviveSlot(memberName);
+    }
 
     _workerThreads[memberName] = thread;
     final session = thread.session;
-    final seenErrors = <String>{};
-    for (var i = 0; i < session.itemCount; i++) {
-      final id = session.itemIdAt(i);
-      if (id != null && id.isNotEmpty && session.itemAt(i) is NoticeItem) {
-        seenErrors.add(id);
-      }
+    _seenErrorIds[memberName] = <String>{};
+    _notifiedWorkerErrorIds[memberName] = <String>{};
+    _notifiedWorkerErrorTurnEndSeqs[memberName] = <int>{};
+    _workerWasLoadingHistory[memberName] = session.loadingHistory;
+    if (!session.loadingHistory) {
+      _seedWorkerHistoryErrors(memberName, session);
     }
-    _seenErrorIds[memberName] = seenErrors;
+    _errorNoticeInFlight.remove(memberName);
+    _errorNoticeDirty.remove(memberName);
     _workerWasStreaming[memberName] = session.isStreaming;
 
     _syncWorkerSessionId(memberName, thread, worktreePath: worktreePath);
@@ -692,11 +969,16 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _stallTimer = null;
     _liveNotifyTimer?.cancel();
     _liveNotifyTimer = null;
+    _cancelAllDoneIdleTimers();
+    _closedWorkersReleased = false;
+    final releasedThreads = <AgentThread>{};
     for (final MapEntry(key: name, value: thread) in _workerThreads.entries) {
       final listener = _workerListeners.remove(name);
-      if (thread.isOpen) {
+      if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        if (thread.session.isStreaming) thread.session.stop();
+        if (releasedThreads.add(thread)) {
+          _releaseWorkerThread(thread, force: true);
+        }
       }
     }
     if (_coordinatorBoundThread case final coord? when coord.isOpen) {
@@ -707,14 +989,29 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _workerThreads.clear();
     _workerListeners.clear();
     _seenErrorIds.clear();
+    _notifiedWorkerErrorIds.clear();
+    _notifiedWorkerErrorTurnEndSeqs.clear();
+    _workerWasLoadingHistory.clear();
+    _errorNoticeInFlight.clear();
+    _errorNoticeDirty.clear();
     _workerWasStreaming.clear();
     _lastWorkerSummaries.clear();
     _rateLimitInFlight.clear();
     _triedFallbackKeys.clear();
     _deferredWorkerWakes.clear();
+    _deferredWorkerResumes.clear();
+    _revivingWorkers.clear();
+    _reviveStartEndSeq.clear();
+    _activeReviveThread.clear();
+    _pendingRevives.clear();
     _pendingCoordinatorWakes.clear();
+    _clearDeliveringWake();
     _coordinatorBoundThread = null;
     _coordinatorListener = null;
+    _coordinatorWasStreaming = false;
+    _inCoordinatorListener = false;
+    _resumingCoordinator = false;
+    _suppressedCoordinatorErrorId = null;
     _runtime = null;
   }
 
@@ -749,19 +1046,40 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
     String? failure;
     var failureIsQuota = false;
+    var retryActivity = '';
+    var sawTailItem = false;
     for (var i = session.itemCount - 1; i >= 0; i--) {
       final item = session.itemAt(i);
+      if (item is LiveStatusItem) continue;
       if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
         final firstLine = text.split('\n').first.trim();
         failure = firstLine.length > 240
             ? '${firstLine.substring(0, 240)}…'
             : firstLine;
-        failureIsQuota = rateLimitPattern.hasMatch(text);
+        failureIsQuota =
+            !authFailurePattern.hasMatch(text) &&
+            rateLimitPattern.hasMatch(text);
         break;
       }
+      if (!sawTailItem &&
+          session.isStreaming &&
+          currentActivity.isEmpty &&
+          item is NoticeItem &&
+          item.kind == NoticeKind.retry) {
+        final firstLine = item.text.split('\n').first.trim();
+        retryActivity = firstLine.length > 240
+            ? '${firstLine.substring(0, 240)}…'
+            : firstLine;
+      }
+      sawTailItem = true;
       if (item is UserMessageItem || item is AssistantTextItem) {
         break;
       }
+    }
+    if (failure == null &&
+        currentActivity.isEmpty &&
+        retryActivity.isNotEmpty) {
+      currentActivity = retryActivity;
     }
 
     return OrchestratorLiveProbe(
@@ -826,6 +1144,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         member.paused) {
       return;
     }
+    _cancelDoneIdleTimer(member.name);
     final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
 
     // Never interrupt a working target: defer the wake until its current turn
@@ -838,20 +1157,25 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return;
     }
 
-    final thread =
-        existing != null && existing.isOpen && !existing.session.isDisposed
-        ? existing
-        : _reviveWorkerThread(member);
-    if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
-
-    final session = thread.session;
-    if (!_canDeliverNow(session)) {
-      (_deferredWorkerWakes[member.name] ??= []).add(message);
+    if (existing != null && existing.isOpen && !existing.session.isDisposed) {
+      final session = existing.session;
+      if (!_canDeliverNow(session)) {
+        (_deferredWorkerWakes[member.name] ??= []).add(message);
+        return;
+      }
+      final sentTurnId = _deliverBoardWakeToWorker(session, member, message);
+      if (sentTurnId != null && _revivingWorkers.contains(member.name)) {
+        _reviveStartEndSeq[member.name] = session.lastTurnEndSeq;
+      }
       return;
     }
 
-    _deliverBoardWakeToWorker(session, member, message);
+    _scheduleRevive(member: member, wakeMessage: message);
   }
+
+  @override
+  bool get hasPendingCoordinatorWakes =>
+      _pendingCoordinatorWakes.isNotEmpty || _deliveringCoordinatorWake;
 
   @override
   Future<void> wakeCoordinator({
@@ -860,7 +1184,14 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     int? seq,
   }) async {
     if (_disposed || (_runtime?.snapshot.coordinatorPaused ?? false)) return;
-    final sender = _runtime?.snapshot.memberByNameOrSession(from);
+    if (_runtime?.coordinatorBlock != null) {
+      // Never wake a blocked coordinator from the stall watchdog; defer peer
+      // wakes so they deliver cleanly after the user switches model / retries.
+      if (from == 'watchdog') return;
+    }
+    final sender = isOrchestratorSystemName(from)
+        ? null
+        : _runtime?.snapshot.memberByNameOrSession(from);
     if (sender != null && sender.status == OrchestratorLiveStatus.killed) {
       return;
     }
@@ -875,19 +1206,35 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _ensureCoordinatorListener(coord);
     final payload = (from: from, message: message, seq: seq);
 
-    if (coord.isOpen &&
+    if (_runtime?.coordinatorBlock == null &&
+        coord.isOpen &&
         !coord.session.isStreaming &&
         _pendingCoordinatorWakes.isEmpty &&
         _canDeliverNow(coord.session)) {
-      _deliverWakeToCoordinator(coord.session, payload);
+      final wasDelivering = _deliveringCoordinatorWake;
+      final startEndSeq = coord.session.lastTurnEndSeq;
+      _deliveringCoordinatorWake = true;
+      _deliveringCoordinatorWakeEndSeq = startEndSeq;
+      final sent = _deliverWakeToCoordinator(coord.session, payload);
+      if (!sent ||
+          coord.session.isStreaming ||
+          coord.session.lastTurnEndSeq > startEndSeq) {
+        final cleared = _clearDeliveringWake();
+        if (!sent && cleared) _runtime?.notifyLiveChanged(structural: true);
+      } else if (!wasDelivering) {
+        _runtime?.notifyLiveChanged(structural: true);
+      }
       return;
     }
     if (seq != null &&
         _pendingCoordinatorWakes.any((w) => w.from == from && w.seq == seq)) {
       return;
     }
+    final wasEmpty = _pendingCoordinatorWakes.isEmpty;
     _pendingCoordinatorWakes.add(payload);
-    if (coord.isOpen &&
+    if (wasEmpty) _runtime?.notifyLiveChanged(structural: true);
+    if (_runtime?.coordinatorBlock == null &&
+        coord.isOpen &&
         !coord.session.isStreaming &&
         _canDeliverNow(coord.session)) {
       scheduleMicrotask(_flushCoordinatorWakes);
@@ -904,6 +1251,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? modelId,
     String? effort,
     String? reason,
+    bool forceRestart = false,
   }) async {
     final targetAgent = (agentId != null && agentId.trim().isNotEmpty)
         ? canonicalOrchestratorAgentId(agentId)
@@ -917,7 +1265,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final hasLiveThread =
         existing != null && existing.isOpen && !existing.session.isDisposed;
 
-    var requiresRestart = reason != null && reason.trim().isNotEmpty;
+    var requiresRestart = forceRestart;
     if (!requiresRestart && hasLiveThread) {
       final session = existing.session;
       final targetKernel = _findKernel(targetAgent);
@@ -956,7 +1304,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       );
     }
 
-    // Path B: Cross-kernel restart or rate-limit handover.
+    // Path B: Cross-kernel restart, switchRestarts, or explicit forceRestart handover.
     // Throws OrchestratorGateException on precondition/spawn failure BEFORE
     // detaching the old worker so `runtime.switchMemberModel` never records a
     // bogus `model` switch event.
@@ -1068,26 +1416,26 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
   @override
   Future<void> pauseMember(OrchestratorMemberView member) async {
-    _deferredWorkerWakes.remove(member.name);
+    _cancelDoneIdleTimer(member.name);
+    _cancelReviveFor(member.name);
     final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
     if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
-    final session = thread.session;
-    for (final (turnId, item) in List.of(session.queued)) {
-      if (!item.held) unawaited(session.cancelQueued(turnId));
-    }
-    if (session.isStreaming) {
-      session.stop();
-    }
+    _releaseWorkerThread(thread, force: true);
     _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
   Future<void> pauseCoordinator() async {
+    final clearedDelivering = _clearDeliveringWake();
+    final hadWakes = _pendingCoordinatorWakes.isNotEmpty || clearedDelivering;
     _pendingCoordinatorWakes.clear();
     _stallTimer?.cancel();
     _stallTimer = null;
     final coord = _coordinatorThread();
-    if (coord == null || !coord.isOpen || coord.session.isDisposed) return;
+    if (coord == null || !coord.isOpen || coord.session.isDisposed) {
+      if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
+      return;
+    }
     final session = coord.session;
     for (final (turnId, item) in List.of(session.queued)) {
       if (!item.held) unawaited(session.cancelQueued(turnId));
@@ -1104,34 +1452,22 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     String? text,
   }) async {
     if (_disposed || member.status == OrchestratorLiveStatus.killed) return;
+    _cancelDoneIdleTimer(member.name);
     final existing = _resolveLiveWorkerThread(member.name, member.sessionId);
-    final thread =
-        existing != null && existing.isOpen && !existing.session.isDisposed
-        ? existing
-        : _reviveWorkerThread(member);
-    if (thread == null || !thread.isOpen || thread.session.isDisposed) return;
+    if (existing != null && existing.isOpen && !existing.session.isDisposed) {
+      final session = existing.session;
+      if (!_canDeliverNow(session)) {
+        _deferredWorkerResumes[member.name] = (text: text);
+        return;
+      }
+      final sentTurnId = _deliverResumeToWorker(session, member, text);
+      if (sentTurnId != null && _revivingWorkers.contains(member.name)) {
+        _reviveStartEndSeq[member.name] = session.lastTurnEndSeq;
+      }
+      return;
+    }
 
-    final session = thread.session;
-    final trimmed = text?.trim() ?? '';
-    final prompt = trimmed.isNotEmpty
-        ? trimmed
-        : 'Resume your task for "${member.name}" from where you left off. '
-              'Call `board_read(since: ${member.lastReadSeq})` if needed and '
-              'post `@$orchestratorCoordinatorName [done] <summary>` when finished.';
-    session.send(
-      ComposerMessage(
-        text:
-            '<agent-message from="$orchestratorCoordinatorName">$prompt</agent-message>',
-      ),
-      now: true,
-      notes: [
-        '<system-reminder>$orchestratorInternalSessionMarker'
-            'Your worker session "${member.name}" has been resumed. Continue '
-            'directly without repeating completed work; coordinate via '
-            '`board_post` / `board_read` and never ask the user questions.'
-            '</system-reminder>',
-      ],
-    );
+    _scheduleRevive(member: member, resumeText: text, isResume: true);
   }
 
   @override
@@ -1145,56 +1481,102 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       return;
     }
     _ensureCoordinatorListener(coord);
-    final trimmed = text?.trim() ?? '';
-    final head = _runtime?.snapshot.head ?? 0;
-    final prompt = trimmed.isNotEmpty
-        ? trimmed
-        : 'Orchestration resumed (board head #$head). Continue coordinating '
-              'or call `board_read(status: true)` to inspect team status.';
-    final reminder = _runtime?.buildCoordinatorReminder();
-    coord.session.send(
-      ComposerMessage(text: prompt),
-      now: true,
-      notes: [?reminder],
-    );
+    final detected = detectCoordinatorBlock(coord.session, now: _clock());
+    if (detected != null) {
+      _suppressedCoordinatorErrorId = detected.errorId;
+    }
+    final prevResuming = _resumingCoordinator;
+    _resumingCoordinator = true;
+    try {
+      _runtime?.clearCoordinatorBlock();
+      final trimmed = text?.trim() ?? '';
+      final head = _runtime?.snapshot.head ?? 0;
+      final prompt = trimmed.isNotEmpty
+          ? trimmed
+          : 'Orchestration resumed (board head #$head). Continue coordinating '
+                'or call `board_read(status: true)` to inspect team status.';
+      final reminder = _runtime?.buildCoordinatorReminder();
+      coord.session.send(
+        ComposerMessage(text: prompt),
+        now: true,
+        notes: [?reminder],
+      );
+    } finally {
+      _coordinatorWasStreaming =
+          coord.isOpen &&
+          !coord.session.isDisposed &&
+          coord.session.isStreaming;
+      if (_coordinatorWasStreaming) {
+        if (_deliveringCoordinatorWake) {
+          _clearDeliveringWake();
+          _runtime?.notifyLiveChanged(structural: true);
+        }
+        _stallTimer?.cancel();
+        _stallTimer = null;
+        _suppressedCoordinatorErrorId = null;
+      }
+      _resumingCoordinator = prevResuming;
+    }
   }
 
   @override
   Future<void> stopMember(OrchestratorMemberView member) async {
-    final thread = _workerThreads.remove(member.name);
+    _cancelDoneIdleTimer(member.name);
+    final trackedThread = _workerThreads.remove(member.name);
+    final thread =
+        trackedThread ??
+        _resolveLiveWorkerThread(member.name, member.sessionId);
     final listener = _workerListeners.remove(member.name);
     _seenErrorIds.remove(member.name);
+    _notifiedWorkerErrorIds.remove(member.name);
+    _notifiedWorkerErrorTurnEndSeqs.remove(member.name);
+    _workerWasLoadingHistory.remove(member.name);
+    _errorNoticeInFlight.remove(member.name);
+    _errorNoticeDirty.remove(member.name);
     _workerWasStreaming.remove(member.name);
     _lastWorkerSummaries.remove(member.name);
     _rateLimitInFlight.remove(member.name);
-    _deferredWorkerWakes.remove(member.name);
+    _cancelReviveFor(member.name);
+    final hadWakes = _pendingCoordinatorWakes.isNotEmpty;
     _pendingCoordinatorWakes.removeWhere((w) => w.from == member.name);
+    final clearedWakes = hadWakes && _pendingCoordinatorWakes.isEmpty;
     if (thread != null) {
       SessionTools.unwatchReports(thread);
       if (thread.isOpen && !thread.session.isDisposed) {
         if (listener != null) thread.session.removeListener(listener);
-        for (final (turnId, item) in List.of(thread.session.queued)) {
-          if (!item.held) unawaited(thread.session.cancelQueued(turnId));
-        }
-        if (thread.session.isStreaming) thread.session.stop();
+        _releaseWorkerThread(thread, force: true);
       }
     }
+    if (clearedWakes) _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
   void stopAllMembers() {
     _stallTimer?.cancel();
     _stallTimer = null;
+    _cancelAllDoneIdleTimers();
     _deferredWorkerWakes.clear();
+    _deferredWorkerResumes.clear();
+    _revivingWorkers.clear();
+    _reviveStartEndSeq.clear();
+    _activeReviveThread.clear();
+    _pendingRevives.clear();
+    final clearedDelivering = _clearDeliveringWake();
+    final hadWakes = _pendingCoordinatorWakes.isNotEmpty || clearedDelivering;
     _pendingCoordinatorWakes.clear();
+    final releasedThreads = <AgentThread>{};
     for (final thread in List.of(_workerThreads.values)) {
-      if (!thread.isOpen || thread.session.isDisposed) continue;
-      final session = thread.session;
-      for (final (turnId, item) in List.of(session.queued)) {
-        if (!item.held) unawaited(session.cancelQueued(turnId));
+      if (releasedThreads.add(thread)) {
+        _releaseWorkerThread(thread, force: true);
       }
-      if (session.isStreaming) session.stop();
     }
+    for (final member in _runtime?.snapshot.members ?? const []) {
+      final thread = _resolveLiveWorkerThread(member.name, member.sessionId);
+      if (thread != null && releasedThreads.add(thread)) {
+        _releaseWorkerThread(thread, force: true);
+      }
+    }
+    if (hadWakes) _runtime?.notifyLiveChanged(structural: true);
   }
 
   @override
@@ -1202,22 +1584,159 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     if (_disposed) return;
     final runtime = _runtime;
     if (runtime == null) return;
-    final head = runtime.snapshot.head;
+    final snap = runtime.snapshot;
+    if (snap.closed) {
+      _pendingRevives.clear();
+      _cancelAllDoneIdleTimers();
+      if (!_closedWorkersReleased) {
+        _closedWorkersReleased = true;
+        final releasedThreads = <AgentThread>{};
+        for (final thread in List.of(_workerThreads.values)) {
+          if (releasedThreads.add(thread)) {
+            _releaseWorkerThread(thread, force: true);
+          }
+        }
+        for (final member in snap.members) {
+          final thread = _resolveLiveWorkerThread(
+            member.name,
+            member.sessionId,
+          );
+          if (thread != null && releasedThreads.add(thread)) {
+            _releaseWorkerThread(thread, force: true);
+          }
+        }
+      }
+    } else {
+      _closedWorkersReleased = false;
+      _syncDoneIdleReleaseTimers(snap);
+    }
+    final head = snap.head;
     if (head != _stallAlertHead) {
       _stallAlertHead = head;
       _stallAlertCountForHead = 0;
+      _singleAlertSignatures.clear();
     }
     _scheduleStallCheck();
+  }
+
+  void _releaseWorkerThread(AgentThread thread, {required bool force}) {
+    if (!thread.isOpen || thread.session.isDisposed) return;
+    final session = thread.session;
+    for (final (turnId, item) in List.of(session.queued)) {
+      if (!item.held) unawaited(session.cancelQueued(turnId));
+    }
+    if (session.isStreaming) {
+      session.stop();
+    }
+    session.release(force: force);
+  }
+
+  void _cancelDoneIdleTimer(String memberName) {
+    _doneIdleReleaseTimers.remove(memberName)?.cancel();
+  }
+
+  void _cancelAllDoneIdleTimers() {
+    for (final timer in _doneIdleReleaseTimers.values) {
+      timer.cancel();
+    }
+    _doneIdleReleaseTimers.clear();
+  }
+
+  void _syncDoneIdleReleaseTimers(OrchestratorSnapshot snap) {
+    final activeMembers = <String>{};
+    for (final member in snap.members) {
+      activeMembers.add(member.name);
+      final thread = _workerThreads[member.name];
+      if (thread == null || !thread.isOpen || thread.session.isDisposed) {
+        _cancelDoneIdleTimer(member.name);
+        continue;
+      }
+      _syncDoneIdleReleaseForMember(member.name, thread, member: member);
+    }
+    for (final name in List.of(_doneIdleReleaseTimers.keys)) {
+      if (!activeMembers.contains(name)) {
+        _cancelDoneIdleTimer(name);
+      }
+    }
+  }
+
+  void _syncDoneIdleReleaseForMember(
+    String memberName,
+    AgentThread thread, {
+    OrchestratorMemberView? member,
+  }) {
+    if (_disposed || !thread.isOpen || thread.session.isDisposed) {
+      _cancelDoneIdleTimer(memberName);
+      return;
+    }
+    final runtime = _runtime;
+    if (runtime == null) {
+      _cancelDoneIdleTimer(memberName);
+      return;
+    }
+    final snap = runtime.snapshot;
+    if (snap.closed) {
+      _cancelDoneIdleTimer(memberName);
+      return;
+    }
+    final resolved = member ?? snap.memberByNameOrSession(memberName);
+    final session = thread.session;
+    final hasPendingWork =
+        session.isStreaming ||
+        session.queued.any((entry) => !entry.$2.held) ||
+        _deferredWorkerResumes.containsKey(memberName) ||
+        (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false);
+    final eligible =
+        resolved != null &&
+        resolved.taskDone &&
+        resolved.status != OrchestratorLiveStatus.killed &&
+        !resolved.paused &&
+        !hasPendingWork;
+    if (!eligible) {
+      _cancelDoneIdleTimer(memberName);
+      return;
+    }
+    if (_doneIdleReleaseTimers.containsKey(memberName)) return;
+    _doneIdleReleaseTimers[memberName] = Timer(doneIdleReleaseDelay, () {
+      _doneIdleReleaseTimers.remove(memberName);
+      if (_disposed) return;
+      if (!identical(_workerThreads[memberName], thread)) return;
+      if (!thread.isOpen || thread.session.isDisposed) return;
+      final currentRuntime = _runtime;
+      if (currentRuntime == null) return;
+      final latest = currentRuntime.snapshot.memberByNameOrSession(memberName);
+      if (latest == null ||
+          !latest.taskDone ||
+          latest.status == OrchestratorLiveStatus.killed ||
+          latest.paused) {
+        return;
+      }
+      final currentSession = thread.session;
+      if (currentSession.isStreaming ||
+          currentSession.hasView ||
+          currentSession.queued.any((entry) => !entry.$2.held) ||
+          _deferredWorkerResumes.containsKey(memberName) ||
+          (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false)) {
+        return;
+      }
+      currentSession.release();
+    });
   }
 
   // --- Internal worker observation, wake, replacement, and watchdog ---------
 
   void _onWorkerSessionChanged(String memberName, AgentThread thread) {
     final runtime = _runtime;
-    if (_disposed || runtime == null || !thread.isOpen) return;
-    if (!identical(_workerThreads[memberName], thread)) return;
+    final isCurrent = identical(_workerThreads[memberName], thread);
+    final deadOrDisposed = !thread.isOpen || thread.session.isDisposed;
+    if (_disposed || runtime == null || deadOrDisposed || !isCurrent) {
+      if (_revivingWorkers.contains(memberName) &&
+          identical(_activeReviveThread[memberName], thread)) {
+        _releaseReviveSlot(memberName);
+      }
+      return;
+    }
     final session = thread.session;
-    if (session.isDisposed) return;
 
     // Auto-resolve stray interactive prompts in unattended background workers.
     if (session.pendingInteraction case final pending?) {
@@ -1238,32 +1757,66 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
 
     _syncWorkerSessionId(memberName, thread);
 
-    // Watch for newly emitted rate-limit / quota errors.
-    final seenErrors = _seenErrorIds.putIfAbsent(memberName, () => <String>{});
-    for (var i = 0; i < session.itemCount; i++) {
-      final item = session.itemAt(i);
-      if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
-        final itemId = session.itemIdAt(i) ?? 'err-$i';
-        if (seenErrors.add(itemId) &&
-            rateLimitPattern.hasMatch(text) &&
-            _rateLimitInFlight.add(memberName)) {
-          final firstLine = text.split('\n').first.trim();
-          unawaited(
-            handoverOnRateLimit(memberName, reason: firstLine).catchError((
-              Object error,
-              StackTrace _,
-            ) {
-              debugPrint(
-                'Orchestrator rate-limit handover failed for $memberName: $error',
+    if (session.loadingHistory) {
+      _workerWasLoadingHistory[memberName] = true;
+      return;
+    }
+    final justFinishedHistory = _workerWasLoadingHistory[memberName] == true;
+    if (justFinishedHistory) {
+      _workerWasLoadingHistory[memberName] = false;
+      _seedWorkerHistoryErrors(memberName, session);
+      _workerWasStreaming[memberName] = session.isStreaming;
+    }
+
+    var sawNewError = false;
+    if (!justFinishedHistory) {
+      // Watch for newly emitted rate-limit / quota errors.
+      final seenErrors = _seenErrorIds.putIfAbsent(
+        memberName,
+        () => <String>{},
+      );
+      for (var i = 0; i < session.itemCount; i++) {
+        final item = session.itemAt(i);
+        if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
+          final itemId = session.itemIdAt(i) ?? 'err-$i';
+          if (seenErrors.add(itemId)) {
+            sawNewError = true;
+            if (!authFailurePattern.hasMatch(text) &&
+                rateLimitPattern.hasMatch(text) &&
+                _rateLimitInFlight.add(memberName)) {
+              final firstLine = text.split('\n').first.trim();
+              unawaited(
+                handoverOnRateLimit(memberName, reason: firstLine).then(
+                  (replacement) {
+                    if (replacement == null) {
+                      scheduleMicrotask(
+                        () => _maybeNotifyWorkerTurnError(memberName, thread),
+                      );
+                    }
+                  },
+                  onError: (Object error, StackTrace _) {
+                    debugPrint(
+                      'Orchestrator rate-limit handover failed for $memberName: $error',
+                    );
+                    scheduleMicrotask(
+                      () => _maybeNotifyWorkerTurnError(memberName, thread),
+                    );
+                  },
+                ),
               );
-              return null;
-            }),
-          );
+            }
+          }
         }
       }
     }
 
-    if (!identical(_workerThreads[memberName], thread)) return;
+    if (!identical(_workerThreads[memberName], thread)) {
+      if (_revivingWorkers.contains(memberName) &&
+          identical(_activeReviveThread[memberName], thread)) {
+        _releaseReviveSlot(memberName);
+      }
+      return;
+    }
 
     final wasStreaming = _workerWasStreaming[memberName] ?? false;
     final isStreaming = session.isStreaming;
@@ -1297,18 +1850,223 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
 
     if (!isStreaming) {
-      if (_deferredWorkerWakes[memberName]?.isNotEmpty ?? false) {
+      if (!justFinishedHistory) {
+        if (session.lastTurnUserStopped) {
+          _consumeWorkerTurnError(memberName, session);
+        } else if (_latestWorkerErrorNotice(session) != null ||
+            _interruptedTurnError(session) != null) {
+          scheduleMicrotask(
+            () => _maybeNotifyWorkerTurnError(memberName, thread),
+          );
+        }
+      }
+      final hasDeferredResume = _deferredWorkerResumes.containsKey(memberName);
+      final hasDeferredWake =
+          _deferredWorkerWakes[memberName]?.isNotEmpty ?? false;
+      if (hasDeferredResume || hasDeferredWake) {
         // Defer outside the synchronous ChatSession/KernelEvent broadcast
         // callback so `session.send` never re-enters an emitting controller.
         scheduleMicrotask(() => _flushDeferredWorkerWakes(memberName, thread));
+      } else if (_revivingWorkers.contains(memberName) &&
+          !session.loadingHistory) {
+        final startEndSeq = _reviveStartEndSeq[memberName];
+        if (startEndSeq != null &&
+            (session.lastTurnEndSeq > startEndSeq ||
+                wasStreaming ||
+                sawNewError)) {
+          _releaseReviveSlot(memberName);
+        }
       }
       if (wasStreaming || _stallTimer == null) {
         _scheduleStallCheck();
       }
+      _syncDoneIdleReleaseForMember(memberName, thread);
     } else {
+      _cancelDoneIdleTimer(memberName);
       _stallTimer?.cancel();
       _stallTimer = null;
     }
+  }
+
+  void _seedWorkerHistoryErrors(String memberName, ChatSession session) {
+    final seenErrors = _seenErrorIds.putIfAbsent(memberName, () => <String>{});
+    final notifiedErrors = _notifiedWorkerErrorIds.putIfAbsent(
+      memberName,
+      () => <String>{},
+    );
+    final notifiedTurnEndSeqs = _notifiedWorkerErrorTurnEndSeqs.putIfAbsent(
+      memberName,
+      () => <int>{},
+    );
+    for (var i = 0; i < session.itemCount; i++) {
+      final item = session.itemAt(i);
+      if (item is NoticeItem) {
+        final id = session.itemIdAt(i);
+        if (id != null && id.isNotEmpty) {
+          seenErrors.add(id);
+          notifiedErrors.add(id);
+        } else if (item.kind == NoticeKind.error) {
+          notifiedErrors.add('idx:$i:${item.text.hashCode}');
+        }
+      }
+    }
+    if (!session.isStreaming &&
+        session.lastTurnInterrupted &&
+        session.lastTurnEndSeq > 0) {
+      notifiedErrors.add('interrupted:${session.lastTurnEndSeq}');
+      notifiedTurnEndSeqs.add(session.lastTurnEndSeq);
+    }
+  }
+
+  void _consumeWorkerTurnError(String memberName, ChatSession session) {
+    final notice = _latestWorkerErrorNotice(session);
+    if (notice != null) {
+      _notifiedWorkerErrorIds
+          .putIfAbsent(memberName, () => <String>{})
+          .add(notice.errorId);
+    }
+    if (session.lastTurnEndSeq > 0) {
+      _notifiedWorkerErrorTurnEndSeqs
+          .putIfAbsent(memberName, () => <int>{})
+          .add(session.lastTurnEndSeq);
+      _notifiedWorkerErrorIds
+          .putIfAbsent(memberName, () => <String>{})
+          .add('interrupted:${session.lastTurnEndSeq}');
+    }
+  }
+
+  static ({String errorId, String text})? _latestWorkerErrorNotice(
+    ChatSession session,
+  ) {
+    for (var i = session.itemCount - 1; i >= 0; i--) {
+      final item = session.itemAt(i);
+      if (item case NoticeItem(kind: NoticeKind.error, :final text)) {
+        final errorId = session.itemIdAt(i) ?? 'idx:$i:${text.hashCode}';
+        return (errorId: errorId, text: text);
+      }
+      if (item is UserMessageItem || item is AssistantTextItem) {
+        break;
+      }
+    }
+    return null;
+  }
+
+  static ({String errorId, String text})? _interruptedTurnError(
+    ChatSession session,
+  ) {
+    if (!session.lastTurnInterrupted ||
+        session.lastTurnUserStopped ||
+        session.lastTurnEndSeq <= 0) {
+      return null;
+    }
+    final health = session.health;
+    final msg = health.message?.trim() ?? '';
+    final detail = health.detail?.trim() ?? '';
+    final summary = msg.isNotEmpty
+        ? (detail.isNotEmpty ? '$msg ($detail)' : msg)
+        : (detail.isNotEmpty ? detail : 'Turn interrupted unexpectedly');
+    return (errorId: 'interrupted:${session.lastTurnEndSeq}', text: summary);
+  }
+
+  void _maybeNotifyWorkerTurnError(String memberName, AgentThread thread) {
+    final runtime = _runtime;
+    if (_disposed || runtime == null || !thread.isOpen) return;
+    if (!identical(_workerThreads[memberName], thread)) return;
+    final session = thread.session;
+    if (session.isDisposed || session.isStreaming) return;
+    if (session.loadingHistory ||
+        _workerWasLoadingHistory[memberName] == true) {
+      return;
+    }
+    if (session.lastTurnUserStopped) {
+      _consumeWorkerTurnError(memberName, session);
+      return;
+    }
+    if (_rateLimitInFlight.contains(memberName)) return;
+    if (_errorNoticeInFlight.contains(memberName)) {
+      _errorNoticeDirty.add(memberName);
+      return;
+    }
+
+    final snap = runtime.snapshot;
+    if (snap.closed || snap.coordinatorPaused) {
+      _consumeWorkerTurnError(memberName, session);
+      return;
+    }
+    final member = snap.memberByNameOrSession(memberName);
+    if (member == null ||
+        member.status == OrchestratorLiveStatus.killed ||
+        member.paused ||
+        member.taskDone) {
+      _consumeWorkerTurnError(memberName, session);
+      return;
+    }
+
+    final notified = _notifiedWorkerErrorIds.putIfAbsent(
+      memberName,
+      () => <String>{},
+    );
+    final notifiedTurnEndSeqs = _notifiedWorkerErrorTurnEndSeqs.putIfAbsent(
+      memberName,
+      () => <int>{},
+    );
+
+    final notice = _latestWorkerErrorNotice(session);
+    final interrupted = _interruptedTurnError(session);
+
+    ({String errorId, String text})? error;
+    if (notice != null && !notified.contains(notice.errorId)) {
+      error = notice;
+    } else if (interrupted != null &&
+        !notified.contains(interrupted.errorId) &&
+        !notifiedTurnEndSeqs.contains(session.lastTurnEndSeq)) {
+      error = interrupted;
+    }
+    if (error == null) return;
+
+    // Record before awaiting so concurrent microtasks never double-wake.
+    notified.add(error.errorId);
+    if (session.lastTurnEndSeq > 0) {
+      notifiedTurnEndSeqs.add(session.lastTurnEndSeq);
+    }
+    _errorNoticeInFlight.add(memberName);
+
+    final modelLabel = formatOrchestratorModelAndEffort(
+      member.model,
+      member.effort,
+    );
+    final agentModel = sanitizeWorkerErrorText(
+      modelLabel.isEmpty ? member.agent : '${member.agent}/$modelLabel',
+    );
+    final safeError = sanitizeWorkerErrorText(error.text);
+    final safeName = sanitizeWorkerErrorText(member.name);
+    final postText =
+        '@$orchestratorCoordinatorName [error] Worker "$safeName" '
+        '($agentModel) failed: $safeError. '
+        'Use `orchestrator_control(action: "model", session: "$safeName", ...)` '
+        'to switch model in place (preserving context; then `resume` or '
+        'mention "$safeName" via `board_post` to continue if same-kernel), or '
+        '`orchestrator_control(action: "kill", session: "$safeName")` to reassign.';
+
+    unawaited(() async {
+      try {
+        await runtime.postMessageWithDelivery(
+          from: orchestratorSystemName,
+          text: postText,
+        );
+      } on Object catch (err) {
+        debugPrint(
+          'Orchestrator worker error wakeup failed for $memberName: $err',
+        );
+      } finally {
+        _errorNoticeInFlight.remove(memberName);
+        if (_errorNoticeDirty.remove(memberName) && !_disposed) {
+          scheduleMicrotask(
+            () => _maybeNotifyWorkerTurnError(memberName, thread),
+          );
+        }
+      }
+    }());
   }
 
   _WorkerLiveSummary _sampleWorkerSummary(
@@ -1354,38 +2112,94 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
   }
 
   void _flushDeferredWorkerWakes(String memberName, AgentThread thread) {
+    final pendingResume = _deferredWorkerResumes[memberName];
     final queue = _deferredWorkerWakes[memberName];
-    if (queue == null || queue.isEmpty) return;
-    if (!thread.isOpen || thread.session.isDisposed) return;
+    if (pendingResume == null && (queue == null || queue.isEmpty)) return;
+    if (!thread.isOpen || thread.session.isDisposed) {
+      _deferredWorkerResumes.remove(memberName);
+      _deferredWorkerWakes.remove(memberName);
+      if (_revivingWorkers.contains(memberName)) {
+        _releaseReviveSlot(memberName);
+      }
+      return;
+    }
     final session = thread.session;
     if (session.isStreaming || !_canDeliverNow(session)) return;
     final runtime = _runtime;
-    if (runtime == null) return;
+    if (runtime == null) {
+      _deferredWorkerResumes.remove(memberName);
+      _deferredWorkerWakes.remove(memberName);
+      if (_revivingWorkers.contains(memberName)) {
+        _releaseReviveSlot(memberName);
+      }
+      return;
+    }
     final member = runtime.snapshot.memberByNameOrSession(memberName);
     if (member == null ||
         member.status == OrchestratorLiveStatus.killed ||
-        member.paused) {
+        (pendingResume == null && member.paused)) {
+      _deferredWorkerResumes.remove(memberName);
       _deferredWorkerWakes.remove(memberName);
+      if (_revivingWorkers.contains(memberName)) {
+        _releaseReviveSlot(memberName);
+      }
+      return;
+    }
+
+    if (pendingResume != null) {
+      _deferredWorkerResumes.remove(memberName);
+      final startEndSeq = session.lastTurnEndSeq;
+      if (_revivingWorkers.contains(memberName)) {
+        _reviveStartEndSeq[memberName] = startEndSeq;
+      }
+      final sentTurnId = _deliverResumeToWorker(
+        session,
+        member,
+        pendingResume.text,
+      );
+      if (sentTurnId == null && _revivingWorkers.contains(memberName)) {
+        _releaseReviveSlot(memberName);
+      } else if (_revivingWorkers.contains(memberName) &&
+          !session.isStreaming &&
+          session.lastTurnEndSeq > startEndSeq) {
+        _releaseReviveSlot(memberName);
+      }
       return;
     }
 
     final readSeq = runtime.lastReadSeqFor(member.name);
     final unread = [
-      for (final msg in queue)
+      for (final msg in queue!)
         if (msg.seq > readSeq) msg,
     ];
     _deferredWorkerWakes.remove(memberName);
-    if (unread.isEmpty) return;
-    _deliverBoardWakeToWorker(session, member, unread.last);
+    if (unread.isEmpty) {
+      if (_revivingWorkers.contains(memberName)) {
+        _releaseReviveSlot(memberName);
+      }
+      return;
+    }
+    final startEndSeq = session.lastTurnEndSeq;
+    if (_revivingWorkers.contains(memberName)) {
+      _reviveStartEndSeq[memberName] = startEndSeq;
+    }
+    final sentTurnId = _deliverBoardWakeToWorker(session, member, unread.last);
+    if (sentTurnId == null && _revivingWorkers.contains(memberName)) {
+      _releaseReviveSlot(memberName);
+    } else if (_revivingWorkers.contains(memberName) &&
+        !session.isStreaming &&
+        session.lastTurnEndSeq > startEndSeq) {
+      _releaseReviveSlot(memberName);
+    }
   }
 
-  void _deliverBoardWakeToWorker(
+  String? _deliverBoardWakeToWorker(
     ChatSession session,
     OrchestratorMemberView member,
     OrchestratorBoardMessage message,
   ) {
     final safeFrom = message.from.replaceAll('"', "'");
-    session.send(
+    return session.send(
       ComposerMessage(
         text:
             '<agent-message from="$safeFrom">'
@@ -1401,6 +2215,284 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             '</system-reminder>',
       ],
     );
+  }
+
+  String? _deliverResumeToWorker(
+    ChatSession session,
+    OrchestratorMemberView member,
+    String? text,
+  ) {
+    final trimmed = text?.trim() ?? '';
+    final prompt = trimmed.isNotEmpty
+        ? trimmed
+        : 'Resume your task for "${member.name}" from where you left off. '
+              'Call `board_read(since: ${member.lastReadSeq})` if needed and '
+              'post `@$orchestratorCoordinatorName [done] <summary>` when finished.';
+    return session.send(
+      ComposerMessage(
+        text:
+            '<agent-message from="$orchestratorCoordinatorName">$prompt</agent-message>',
+      ),
+      now: true,
+      notes: [
+        '<system-reminder>$orchestratorInternalSessionMarker'
+            'Your worker session "${member.name}" has been resumed. Continue '
+            'directly without repeating completed work; coordinate via '
+            '`board_post` / `board_read` and never ask the user questions.'
+            '</system-reminder>',
+      ],
+    );
+  }
+
+  /// Single funnel for scheduling cold-start revives from both `wakeMember`
+  /// and `resumeMember`, preventing duplicate revives and preserving FIFO order.
+  void _scheduleRevive({
+    required OrchestratorMemberView member,
+    OrchestratorBoardMessage? wakeMessage,
+    String? resumeText,
+    bool isResume = false,
+  }) {
+    if (_disposed) return;
+    final runtime = _runtime;
+    if (runtime == null || runtime.snapshot.closed) return;
+
+    _pruneDeadReviveSlots();
+    if (_revivingWorkers.contains(member.name)) {
+      if (isResume) {
+        _deferredWorkerResumes[member.name] = (text: resumeText);
+      }
+      if (wakeMessage != null) {
+        (_deferredWorkerWakes[member.name] ??= []).add(wakeMessage);
+      }
+      return;
+    }
+
+    final existingIdx = _pendingRevives.indexWhere(
+      (e) => e.name == member.name,
+    );
+    if (existingIdx >= 0) {
+      _enqueueRevive(
+        member: member,
+        wakeMessage: wakeMessage,
+        resumeText: resumeText,
+        isResume: isResume,
+      );
+      if (_revivingWorkers.length < maxConcurrentRevives) {
+        scheduleMicrotask(_drainPendingRevives);
+      }
+      return;
+    }
+
+    if (_revivingWorkers.length >= maxConcurrentRevives ||
+        _pendingRevives.isNotEmpty) {
+      _enqueueRevive(
+        member: member,
+        wakeMessage: wakeMessage,
+        resumeText: resumeText,
+        isResume: isResume,
+      );
+      if (_revivingWorkers.length < maxConcurrentRevives) {
+        scheduleMicrotask(_drainPendingRevives);
+      }
+      return;
+    }
+
+    _revivingWorkers.add(member.name);
+    _startAndDeliverRevivedWorker(
+      member: member,
+      wakeMessage: wakeMessage,
+      resumeText: resumeText,
+      isResume: isResume,
+    );
+  }
+
+  void _enqueueRevive({
+    required OrchestratorMemberView member,
+    OrchestratorBoardMessage? wakeMessage,
+    String? resumeText,
+    bool isResume = false,
+  }) {
+    final idx = _pendingRevives.indexWhere((e) => e.name == member.name);
+    if (idx >= 0) {
+      final prev = _pendingRevives[idx];
+      _pendingRevives[idx] = (
+        name: member.name,
+        member: member,
+        wakeMessage: wakeMessage ?? prev.wakeMessage,
+        resumeText: isResume ? resumeText : prev.resumeText,
+        isResume: isResume || prev.isResume,
+      );
+      return;
+    }
+    _pendingRevives.add((
+      name: member.name,
+      member: member,
+      wakeMessage: wakeMessage,
+      resumeText: resumeText,
+      isResume: isResume,
+    ));
+  }
+
+  void _startAndDeliverRevivedWorker({
+    required OrchestratorMemberView member,
+    OrchestratorBoardMessage? wakeMessage,
+    String? resumeText,
+    bool isResume = false,
+  }) {
+    AgentThread? thread;
+    var startEndSeq = 0;
+    String? sentTurnId;
+    var deferredForLoad = false;
+    try {
+      thread = _reviveWorkerThread(member);
+      if (thread == null || !thread.isOpen || thread.session.isDisposed) {
+        _releaseReviveSlot(member.name);
+        return;
+      }
+      _activeReviveThread[member.name] = thread;
+      final session = thread.session;
+      if (isResume) {
+        if (!_canDeliverNow(session)) {
+          _deferredWorkerResumes[member.name] = (text: resumeText);
+          if (wakeMessage != null) {
+            (_deferredWorkerWakes[member.name] ??= []).add(wakeMessage);
+          }
+          deferredForLoad =
+              session.loadingHistory || session.pendingInteraction != null;
+        } else {
+          startEndSeq = session.lastTurnEndSeq;
+          _reviveStartEndSeq[member.name] = startEndSeq;
+          sentTurnId = _deliverResumeToWorker(session, member, resumeText);
+          if (wakeMessage != null) {
+            (_deferredWorkerWakes[member.name] ??= []).add(wakeMessage);
+          }
+        }
+      } else if (wakeMessage != null) {
+        if (!_canDeliverNow(session)) {
+          (_deferredWorkerWakes[member.name] ??= []).add(wakeMessage);
+          deferredForLoad =
+              session.loadingHistory || session.pendingInteraction != null;
+        } else {
+          startEndSeq = session.lastTurnEndSeq;
+          _reviveStartEndSeq[member.name] = startEndSeq;
+          sentTurnId = _deliverBoardWakeToWorker(session, member, wakeMessage);
+        }
+      }
+    } on Object {
+      _releaseReviveSlot(member.name);
+      rethrow;
+    }
+
+    if (!thread.isOpen || thread.session.isDisposed) {
+      _releaseReviveSlot(member.name);
+      return;
+    }
+    final session = thread.session;
+    final turnCompletedSync =
+        !deferredForLoad &&
+        !session.isStreaming &&
+        session.lastTurnEndSeq > startEndSeq;
+    final sendRejected = sentTurnId == null && !deferredForLoad;
+    if (turnCompletedSync || sendRejected) {
+      _releaseReviveSlot(member.name);
+    }
+  }
+
+  void _cancelReviveFor(String memberName) {
+    _deferredWorkerWakes.remove(memberName);
+    _deferredWorkerResumes.remove(memberName);
+    _pendingRevives.removeWhere((e) => e.name == memberName);
+    _releaseReviveSlot(memberName);
+  }
+
+  void _pruneDeadReviveSlots() {
+    for (final activeName in List.of(_revivingWorkers)) {
+      final activeThread =
+          _activeReviveThread[activeName] ?? _workerThreads[activeName];
+      if (activeThread == null ||
+          !activeThread.isOpen ||
+          activeThread.session.isDisposed) {
+        _revivingWorkers.remove(activeName);
+        _reviveStartEndSeq.remove(activeName);
+        _activeReviveThread.remove(activeName);
+      }
+    }
+  }
+
+  void _releaseReviveSlot(String memberName) {
+    final removed = _revivingWorkers.remove(memberName);
+    _reviveStartEndSeq.remove(memberName);
+    _activeReviveThread.remove(memberName);
+    if (!removed && _pendingRevives.isEmpty) return;
+    if (!_disposed && _pendingRevives.isNotEmpty) {
+      scheduleMicrotask(_drainPendingRevives);
+    } else if (!_disposed && _revivingWorkers.isEmpty) {
+      _scheduleStallCheck();
+    }
+  }
+
+  void _drainPendingRevives() {
+    if (_disposed || _pendingRevives.isEmpty) return;
+    final runtime = _runtime;
+    if (runtime == null || runtime.snapshot.closed) {
+      _pendingRevives.clear();
+      return;
+    }
+    _pruneDeadReviveSlots();
+    while (_pendingRevives.isNotEmpty &&
+        _revivingWorkers.length < maxConcurrentRevives) {
+      final entry = _pendingRevives.removeAt(0);
+      if (_revivingWorkers.contains(entry.name)) {
+        if (entry.isResume) {
+          _deferredWorkerResumes[entry.name] = (text: entry.resumeText);
+        }
+        if (entry.wakeMessage case final msg?) {
+          (_deferredWorkerWakes[entry.name] ??= []).add(msg);
+        }
+        continue;
+      }
+      final current =
+          runtime.snapshot.memberByNameOrSession(entry.name) ?? entry.member;
+      if (current.status == OrchestratorLiveStatus.killed) continue;
+      if (!entry.isResume && current.paused) continue;
+      final existing = _resolveLiveWorkerThread(
+        current.name,
+        current.sessionId,
+      );
+      if (existing != null && existing.isOpen && !existing.session.isDisposed) {
+        if (entry.isResume) {
+          if (!_canDeliverNow(existing.session)) {
+            _deferredWorkerResumes[current.name] = (text: entry.resumeText);
+          } else {
+            _deliverResumeToWorker(existing.session, current, entry.resumeText);
+          }
+          if (entry.wakeMessage case final msg?) {
+            (_deferredWorkerWakes[current.name] ??= []).add(msg);
+          }
+        } else if (entry.wakeMessage case final msg?) {
+          if (existing.session.isStreaming ||
+              !_canDeliverNow(existing.session)) {
+            (_deferredWorkerWakes[current.name] ??= []).add(msg);
+          } else {
+            _deliverBoardWakeToWorker(existing.session, current, msg);
+          }
+        }
+        continue;
+      }
+      _revivingWorkers.add(current.name);
+      try {
+        _startAndDeliverRevivedWorker(
+          member: current,
+          wakeMessage: entry.wakeMessage,
+          resumeText: entry.resumeText,
+          isResume: entry.isResume,
+        );
+      } on Object catch (error) {
+        debugPrint(
+          'Orchestrator queued revive(${current.name}) failed: $error',
+        );
+      }
+    }
   }
 
   AgentThread? _reviveWorkerThread(OrchestratorMemberView member) {
@@ -1505,6 +2597,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       workerName: member.name,
     );
 
+    _cancelDoneIdleTimer(member.name);
     final detachedOld = _workerThreads.remove(member.name);
     final oldListener = _workerListeners.remove(member.name);
     _lastWorkerSummaries.remove(member.name);
@@ -1516,10 +2609,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
         if (oldListener != null) {
           detachedOld.session.removeListener(oldListener);
         }
-        for (final (turnId, item) in List.of(detachedOld.session.queued)) {
-          if (!item.held) unawaited(detachedOld.session.cancelQueued(turnId));
-        }
-        if (detachedOld.session.isStreaming) detachedOld.session.stop();
+        _releaseWorkerThread(detachedOld, force: true);
       }
     }
 
@@ -1612,24 +2702,112 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     _coordinatorWasStreaming =
         coordinator.isOpen && coordinator.session.isStreaming;
 
+    if (coordinator.isOpen &&
+        !coordinator.session.isDisposed &&
+        !_coordinatorWasStreaming) {
+      final detected = detectCoordinatorBlock(
+        coordinator.session,
+        now: _clock(),
+        suppressedErrorId: _suppressedCoordinatorErrorId,
+      );
+      if (detected != null) {
+        _runtime?.setCoordinatorBlock(detected.block);
+        _stallTimer?.cancel();
+        _stallTimer = null;
+      }
+    }
+
     void listener() {
-      if (_disposed || !coordinator.isOpen || coordinator.session.isDisposed) {
+      if (_disposed ||
+          _inCoordinatorListener ||
+          _resumingCoordinator ||
+          !coordinator.isOpen ||
+          coordinator.session.isDisposed) {
         return;
       }
-      final isStreaming = coordinator.session.isStreaming;
-      final wasStreaming = _coordinatorWasStreaming;
-      _coordinatorWasStreaming = isStreaming;
+      _inCoordinatorListener = true;
+      try {
+        final session = coordinator.session;
+        final isStreaming = session.isStreaming;
+        final wasStreaming = _coordinatorWasStreaming;
+        _coordinatorWasStreaming = isStreaming;
 
-      if (!isStreaming) {
+        if (isStreaming) {
+          if (_clearDeliveringWake()) {
+            _runtime?.notifyLiveChanged(structural: true);
+          }
+          _stallTimer?.cancel();
+          _stallTimer = null;
+          if (!wasStreaming) {
+            _suppressedCoordinatorErrorId = null;
+            _runtime?.clearCoordinatorBlock();
+          }
+          return;
+        }
+
+        if (_deliveringCoordinatorWake &&
+            session.lastTurnEndSeq > (_deliveringCoordinatorWakeEndSeq ?? -1)) {
+          _clearDeliveringWake();
+          _runtime?.notifyLiveChanged(structural: true);
+        }
+
+        var clearedOnModelSwitch = false;
+        if (wasStreaming) {
+          final detected = detectCoordinatorBlock(session, now: _clock());
+          if (detected != null) {
+            _runtime?.setCoordinatorBlock(detected.block);
+            _stallTimer?.cancel();
+            _stallTimer = null;
+            return;
+          }
+          _suppressedCoordinatorErrorId = null;
+          _runtime?.clearCoordinatorBlock();
+        } else {
+          final existingBlock = _runtime?.coordinatorBlock;
+          if (existingBlock != null) {
+            final currentModel = session.models?.selected.id;
+            final modelSwitched =
+                currentModel != null &&
+                existingBlock.modelId != null &&
+                currentModel != existingBlock.modelId;
+            final userSentMessage =
+                session.itemCount > 0 &&
+                session.itemAt(session.itemCount - 1) is UserMessageItem;
+            if (modelSwitched || userSentMessage) {
+              final detected = detectCoordinatorBlock(session, now: _clock());
+              if (detected != null) {
+                _suppressedCoordinatorErrorId = detected.errorId;
+              }
+              _runtime?.clearCoordinatorBlock();
+              clearedOnModelSwitch = modelSwitched;
+            } else {
+              _stallTimer?.cancel();
+              _stallTimer = null;
+              return;
+            }
+          } else {
+            final detected = detectCoordinatorBlock(
+              session,
+              now: _clock(),
+              suppressedErrorId: _suppressedCoordinatorErrorId,
+            );
+            if (detected != null) {
+              _runtime?.setCoordinatorBlock(detected.block);
+              _stallTimer?.cancel();
+              _stallTimer = null;
+              return;
+            }
+          }
+        }
+
         if (_pendingCoordinatorWakes.isNotEmpty) {
           scheduleMicrotask(_flushCoordinatorWakes);
         }
-        if (wasStreaming || _stallTimer == null) {
+        if (wasStreaming || clearedOnModelSwitch || _stallTimer == null) {
           _scheduleStallCheck();
         }
-      } else {
-        _stallTimer?.cancel();
-        _stallTimer = null;
+      } finally {
+        _inCoordinatorListener = false;
       }
     }
 
@@ -1639,7 +2817,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     }
   }
 
-  void _deliverWakeToCoordinator(
+  bool _deliverWakeToCoordinator(
     ChatSession session,
     ({String from, String message, int? seq}) payload,
   ) {
@@ -1654,19 +2832,22 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       now: true,
       notes: [?reminder],
     );
-    if (turnId != null && payload.from != 'watchdog' && payload.seq != null) {
-      _runtime?.markCoordinatorDelivered([payload.seq!]);
+    if (turnId != null) {
+      if (payload.from != 'watchdog' && payload.seq != null) {
+        _runtime?.markCoordinatorDelivered([payload.seq!]);
+      }
+      return true;
     }
+    return false;
   }
 
-  void _deliverCoordinatorBatch(
+  bool _deliverCoordinatorBatch(
     ChatSession session,
     List<({String from, String message, int? seq})> payloads,
   ) {
-    if (payloads.isEmpty) return;
+    if (payloads.isEmpty) return false;
     if (payloads.length == 1) {
-      _deliverWakeToCoordinator(session, payloads.single);
-      return;
+      return _deliverWakeToCoordinator(session, payloads.single);
     }
     final uniqueSenders = <String>[];
     for (final item in payloads) {
@@ -1702,18 +2883,25 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (deliveredSeqs.isNotEmpty) {
         _runtime?.markCoordinatorDelivered(deliveredSeqs);
       }
+      return true;
     }
+    return false;
   }
 
   void _flushCoordinatorWakes() {
     if (_disposed || _pendingCoordinatorWakes.isEmpty) return;
     if (_runtime?.snapshot.coordinatorPaused ?? false) {
       _pendingCoordinatorWakes.clear();
+      _clearDeliveringWake();
+      _runtime?.notifyLiveChanged(structural: true);
       return;
     }
+    if (_runtime?.coordinatorBlock != null) return;
     final coord = _coordinatorBoundThread ?? _coordinatorThread();
     if (coord == null || coord.archived) {
       _pendingCoordinatorWakes.clear();
+      _clearDeliveringWake();
+      _runtime?.notifyLiveChanged(structural: true);
       return;
     }
     if (!coord.isOpen || coord.session.isDisposed) return;
@@ -1726,7 +2914,9 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final seen = <(String, int)>{};
     while (_pendingCoordinatorWakes.isNotEmpty) {
       final next = _pendingCoordinatorWakes.removeAt(0);
-      final sender = snap?.memberByNameOrSession(next.from);
+      final sender = isOrchestratorSystemName(next.from)
+          ? null
+          : snap?.memberByNameOrSession(next.from);
       if (sender != null && sender.status == OrchestratorLiveStatus.killed) {
         continue;
       }
@@ -1736,8 +2926,19 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       }
       ready.add(next);
     }
-    if (ready.isEmpty) return;
-    _deliverCoordinatorBatch(session, ready);
+    if (ready.isEmpty) {
+      _clearDeliveringWake();
+      _runtime?.notifyLiveChanged(structural: true);
+      return;
+    }
+    final startEndSeq = session.lastTurnEndSeq;
+    _deliveringCoordinatorWake = true;
+    _deliveringCoordinatorWakeEndSeq = startEndSeq;
+    final sent = _deliverCoordinatorBatch(session, ready);
+    if (!sent || session.isStreaming || session.lastTurnEndSeq > startEndSeq) {
+      _clearDeliveringWake();
+      if (!sent) _runtime?.notifyLiveChanged(structural: true);
+    }
   }
 
   bool _isCoordinatorStreaming() {
@@ -1757,11 +2958,15 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final snap = runtime.snapshot;
     if (snap.closed ||
         snap.coordinatorPaused ||
+        snap.coordinatorBlock != null ||
         snap.members.isEmpty ||
         snap.activeMemberCount == 0) {
       return;
     }
-    if (snap.runningCount > 0 || _isCoordinatorStreaming()) {
+    if (snap.runningCount > 0 ||
+        _isCoordinatorStreaming() ||
+        _revivingWorkers.isNotEmpty ||
+        _pendingRevives.isNotEmpty) {
       return;
     }
     if (_stallAlertHead == snap.head &&
@@ -1779,16 +2984,21 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     final snap = runtime.snapshot;
     if (snap.closed ||
         snap.coordinatorPaused ||
+        snap.coordinatorBlock != null ||
         snap.members.isEmpty ||
         snap.activeMemberCount == 0) {
       return;
     }
-    if (snap.runningCount > 0 || _isCoordinatorStreaming()) {
+    if (snap.runningCount > 0 ||
+        _isCoordinatorStreaming() ||
+        _revivingWorkers.isNotEmpty ||
+        _pendingRevives.isNotEmpty) {
       return;
     }
     if (_stallAlertHead != snap.head) {
       _stallAlertHead = snap.head;
       _stallAlertCountForHead = 0;
+      _singleAlertSignatures.clear();
     }
     if (_stallAlertCountForHead >= maxStallAlertsPerHead) {
       return;
@@ -1802,6 +3012,10 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
       if (_allActiveWorkersDone(snap)) {
         unawaited(runtime.closeCompletedBoardSilently());
       }
+      return;
+    }
+    if (diagnosis.singleAlertKey case final key?
+        when !_singleAlertSignatures.add(key)) {
       return;
     }
 
@@ -1836,10 +3050,8 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
     return hasActive;
   }
 
-  static ({String reason, String? targetName})? _diagnoseStall(
-    OrchestratorRuntime runtime,
-    OrchestratorSnapshot snap,
-  ) {
+  static ({String reason, String? targetName, String? singleAlertKey})?
+  _diagnoseStall(OrchestratorRuntime runtime, OrchestratorSnapshot snap) {
     // (a) Unread posts for coordinator.
     final coordRead = runtime.lastReadSeqFor(orchestratorCoordinatorName);
     final killedNames = {
@@ -1863,37 +3075,52 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             'Unread board post #${latestUnreadForCoord.seq} from '
             '"${latestUnreadForCoord.from}" awaiting coordinator review',
         targetName: latestUnreadForCoord.from,
+        singleAlertKey: null,
       );
     }
 
     // (b) Member error / quota failure or unanswered @mention (ignoring paused).
     for (final m in snap.members) {
       if (m.status == OrchestratorLiveStatus.killed || m.paused) continue;
-      if (m.failure != null && m.failure!.isNotEmpty) {
+      final failure = m.failure;
+      if (failure != null && failure.isNotEmpty) {
+        final isAuth = authFailurePattern.hasMatch(failure);
+        final isQuota = !isAuth && m.failureIsQuota;
         return (
-          reason: m.failureIsQuota
-              ? 'Worker "${m.name}" hit quota/rate limit: ${m.failure}'
-              : 'Worker "${m.name}" stopped with error: ${m.failure}',
+          reason: isAuth
+              ? 'Worker "${m.name}" requires manual sign-in: $failure'
+              : isQuota
+              ? 'Worker "${m.name}" hit quota/rate limit: $failure'
+              : 'Worker "${m.name}" stopped with error: $failure',
           targetName: m.name,
+          singleAlertKey: (isAuth || isQuota)
+              ? '${isAuth ? 'auth' : 'quota'}:${m.name}:$failure'
+              : null,
         );
       }
     }
 
     for (var i = snap.messages.length - 1; i >= 0; i--) {
       final msg = snap.messages[i];
-      final targets = msg.isAll
-          ? [
-              for (final m in snap.members)
-                if (m.status != OrchestratorLiveStatus.killed &&
-                    !m.paused &&
-                    m.name != msg.from)
-                  m.name,
-            ]
-          : msg.mentions;
-      for (final target in targets) {
-        if (target == orchestratorCoordinatorName || target == msg.from) {
-          continue;
-        }
+      final broadcastNames = (msg.isAll && !msg.isDone)
+          ? (msg.broadcastTargets ??
+                [
+                  for (final m in snap.members)
+                    if (m.status != OrchestratorLiveStatus.killed &&
+                        m.status != OrchestratorLiveStatus.stopped &&
+                        !m.paused &&
+                        !m.taskDone &&
+                        m.name != msg.from)
+                      m.name,
+                ])
+          : const <String>[];
+      final targetSet = <String>{
+        for (final name in msg.mentions)
+          if (name != orchestratorCoordinatorName && name != msg.from) name,
+        for (final name in broadcastNames)
+          if (name != orchestratorCoordinatorName && name != msg.from) name,
+      };
+      for (final target in targetSet) {
         final member = snap.memberByNameOrSession(target);
         if (member != null &&
             member.status != OrchestratorLiveStatus.killed &&
@@ -1905,6 +3132,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
                 'Unanswered @${member.name} from "${msg.from}" (#${msg.seq}); '
                 'worker is ${member.status.name}',
             targetName: member.name,
+            singleAlertKey: null,
           );
         }
       }
@@ -1924,6 +3152,7 @@ class WorkspaceOrchestratorHost implements OrchestratorHostDelegate {
             'All threads idle while ${unfinishedUnpaused.length} worker(s) have not '
             'posted [done]: ${unfinishedUnpaused.join(', ')}',
         targetName: unfinishedUnpaused.first,
+        singleAlertKey: null,
       );
     }
 
