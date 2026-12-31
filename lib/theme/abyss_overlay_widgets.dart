@@ -2,7 +2,6 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../ide/ide_hover.dart';
@@ -10,6 +9,7 @@ import '../workspace/thread_status_mark.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
 import 'abyss_theme_controller.dart';
+import 'ambient_particle_clock.dart';
 import 'theme_surface_style.dart';
 import 'workbench_theme.dart';
 
@@ -34,11 +34,8 @@ class AbyssForcefieldParticles extends StatefulWidget {
       _AbyssForcefieldParticlesState();
 }
 
-class _AbyssForcefieldParticlesState extends State<AbyssForcefieldParticles>
-    with SingleTickerProviderStateMixin {
-  late final Ticker _ticker;
-  final _elapsed = ValueNotifier<double>(0.0);
-  bool _running = false;
+class _AbyssForcefieldParticlesState extends State<AbyssForcefieldParticles> {
+  late final AmbientParticleClock _clock;
 
   static final List<_SporeSeed> _seeds = List.unmodifiable(() {
     final rng = math.Random(13000); // Layer 6 depth ~13,000m
@@ -58,23 +55,22 @@ class _AbyssForcefieldParticlesState extends State<AbyssForcefieldParticles>
   @override
   void initState() {
     super.initState();
-    _ticker = createTicker((d) {
-      _elapsed.value = d.inMicroseconds / 1e6;
-    });
+    _clock = AmbientParticleClock();
+    AbyssThemeController.instance.addListener(_onControllerChanged);
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    _sync();
   }
 
   void _sync() {
     final active =
+        TickerMode.valuesOf(context).enabled &&
         !MediaQuery.disableAnimationsOf(context) &&
         ThemeSurfaceStyle.current == ThemeSurfaceStyle.obsidianAbyss &&
         AbyssThemeController.instance.particlesEnabled;
-    if (active && !_running) {
-      _running = true;
-      _ticker.start();
-    } else if (!active && _running) {
-      _running = false;
-      _ticker.stop();
-    }
+    _clock.setActive(active);
   }
 
   @override
@@ -85,8 +81,8 @@ class _AbyssForcefieldParticlesState extends State<AbyssForcefieldParticles>
 
   @override
   void dispose() {
-    _ticker.dispose();
-    _elapsed.dispose();
+    AbyssThemeController.instance.removeListener(_onControllerChanged);
+    _clock.dispose();
     super.dispose();
   }
 
@@ -95,14 +91,13 @@ class _AbyssForcefieldParticlesState extends State<AbyssForcefieldParticles>
     return ListenableBuilder(
       listenable: AbyssThemeController.instance,
       builder: (context, _) {
-        _sync();
         if (!AbyssThemeController.instance.particlesEnabled ||
             MediaQuery.disableAnimationsOf(context)) {
           return const SizedBox.shrink();
         }
         return RepaintBoundary(
           child: CustomPaint(
-            painter: _AbyssSporesPainter(_elapsed, _seeds),
+            painter: _AbyssSporesPainter(_clock.elapsed, _seeds),
             size: Size.infinite,
           ),
         );
@@ -117,9 +112,7 @@ class _AbyssSporesPainter extends CustomPainter {
   final List<_SporeSeed> seeds;
 
   final _dotPaint = Paint()..style = PaintingStyle.fill;
-  final _haloPaint = Paint()
-    ..style = PaintingStyle.fill
-    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.5);
+  final _haloPaint = Paint()..style = PaintingStyle.fill;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -143,8 +136,11 @@ class _AbyssSporesPainter extends CustomPainter {
       final alpha = (pulse * 0.68).clamp(0.0, 1.0);
       final pos = Offset(x < 0 ? x + w : x, y);
 
-      _haloPaint.color = base.withValues(alpha: alpha * 0.44);
-      canvas.drawCircle(pos, s.r * 2.4, _haloPaint);
+      // Concentric analytic glow avoids per-particle MaskFilter.blur overhead.
+      _haloPaint.color = base.withValues(alpha: alpha * 0.11);
+      canvas.drawCircle(pos, s.r * 2.8, _haloPaint);
+      _haloPaint.color = base.withValues(alpha: alpha * 0.24);
+      canvas.drawCircle(pos, s.r * 1.8, _haloPaint);
       _dotPaint.color = base.withValues(alpha: alpha);
       canvas.drawCircle(pos, s.r, _dotPaint);
     }

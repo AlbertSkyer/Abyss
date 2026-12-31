@@ -3,13 +3,13 @@ import 'dart:math' as math;
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import '../ide/ide_hover.dart';
 import '../workspace/thread_status_mark.dart';
 import '../workspace/window_controls.dart';
 import '../workspace/workspace.dart';
+import 'ambient_particle_clock.dart';
 import 'shaula_theme_controller.dart';
 import 'theme_surface_style.dart';
 import 'workbench_theme.dart';
@@ -35,11 +35,8 @@ class ShaulaStarlightParticles extends StatefulWidget {
       _ShaulaStarlightParticlesState();
 }
 
-class _ShaulaStarlightParticlesState extends State<ShaulaStarlightParticles>
-    with SingleTickerProviderStateMixin {
-  late final Ticker _ticker;
-  final _elapsed = ValueNotifier<double>(0.0);
-  bool _running = false;
+class _ShaulaStarlightParticlesState extends State<ShaulaStarlightParticles> {
+  late final AmbientParticleClock _clock;
 
   static final List<_EmberSeed> _seeds = List.unmodifiable(() {
     final rng = math.Random(1733); // λ Scorpii RA 17h 33m
@@ -59,23 +56,22 @@ class _ShaulaStarlightParticlesState extends State<ShaulaStarlightParticles>
   @override
   void initState() {
     super.initState();
-    _ticker = createTicker((d) {
-      _elapsed.value = d.inMicroseconds / 1e6;
-    });
+    _clock = AmbientParticleClock();
+    ShaulaThemeController.instance.addListener(_onControllerChanged);
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) return;
+    _sync();
   }
 
   void _sync() {
     final active =
+        TickerMode.valuesOf(context).enabled &&
         !MediaQuery.disableAnimationsOf(context) &&
         ThemeSurfaceStyle.current == ThemeSurfaceStyle.obsidianShaula &&
         ShaulaThemeController.instance.particlesEnabled;
-    if (active && !_running) {
-      _running = true;
-      _ticker.start();
-    } else if (!active && _running) {
-      _running = false;
-      _ticker.stop();
-    }
+    _clock.setActive(active);
   }
 
   @override
@@ -86,8 +82,8 @@ class _ShaulaStarlightParticlesState extends State<ShaulaStarlightParticles>
 
   @override
   void dispose() {
-    _ticker.dispose();
-    _elapsed.dispose();
+    ShaulaThemeController.instance.removeListener(_onControllerChanged);
+    _clock.dispose();
     super.dispose();
   }
 
@@ -96,14 +92,13 @@ class _ShaulaStarlightParticlesState extends State<ShaulaStarlightParticles>
     return ListenableBuilder(
       listenable: ShaulaThemeController.instance,
       builder: (context, _) {
-        _sync();
         if (!ShaulaThemeController.instance.particlesEnabled ||
             MediaQuery.disableAnimationsOf(context)) {
           return const SizedBox.shrink();
         }
         return RepaintBoundary(
           child: CustomPaint(
-            painter: _ShaulaParticlesPainter(_elapsed, _seeds),
+            painter: _ShaulaParticlesPainter(_clock.elapsed, _seeds),
             size: Size.infinite,
           ),
         );
@@ -118,9 +113,10 @@ class _ShaulaParticlesPainter extends CustomPainter {
   final List<_EmberSeed> seeds;
 
   final _dotPaint = Paint()..style = PaintingStyle.fill;
-  final _haloPaint = Paint()
-    ..style = PaintingStyle.fill
-    ..maskFilter = const MaskFilter.blur(BlurStyle.normal, 4.0);
+  final _haloPaint = Paint()..style = PaintingStyle.fill;
+  final _streakPaint = Paint()
+    ..strokeWidth = 1.4
+    ..strokeCap = StrokeCap.round;
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -144,8 +140,11 @@ class _ShaulaParticlesPainter extends CustomPainter {
       final alpha = (pulse * (s.kind == 2 ? 0.75 : 0.65)).clamp(0.0, 1.0);
       final pos = Offset(x < 0 ? x + w : x, y);
 
-      _haloPaint.color = base.withValues(alpha: alpha * 0.45);
-      canvas.drawCircle(pos, s.r * 2.2, _haloPaint);
+      // Concentric analytic glow avoids per-particle MaskFilter.blur overhead.
+      _haloPaint.color = base.withValues(alpha: alpha * 0.11);
+      canvas.drawCircle(pos, s.r * 2.6, _haloPaint);
+      _haloPaint.color = base.withValues(alpha: alpha * 0.24);
+      canvas.drawCircle(pos, s.r * 1.7, _haloPaint);
       _dotPaint.color = base.withValues(alpha: alpha);
       canvas.drawCircle(pos, s.r, _dotPaint);
     }
@@ -162,20 +161,23 @@ class _ShaulaParticlesPainter extends CustomPainter {
       final endY = startY + h * 0.14 * p;
       final tailX = endX + 115.0;
       final tailY = endY - 34.0;
-      final paint = Paint()
-        ..strokeWidth = 1.4
-        ..strokeCap = StrokeCap.round
-        ..shader = ui.Gradient.linear(
-          Offset(endX, endY),
-          Offset(tailX, tailY),
-          [
-            Color.fromRGBO(255, 250, 240, 0.85 * life),
-            Color.fromRGBO(255, 160, 88, 0.42 * life),
-            const Color(0x00FF8A3D),
-          ],
-          const [0.0, 0.35, 1.0],
-        );
-      canvas.drawLine(Offset(endX, endY), Offset(tailX, tailY), paint);
+      final shader = ui.Gradient.linear(
+        Offset(endX, endY),
+        Offset(tailX, tailY),
+        [
+          Color.fromRGBO(255, 250, 240, 0.85 * life),
+          Color.fromRGBO(255, 160, 88, 0.42 * life),
+          const Color(0x00FF8A3D),
+        ],
+        const [0.0, 0.35, 1.0],
+      );
+      _streakPaint.shader = shader;
+      try {
+        canvas.drawLine(Offset(endX, endY), Offset(tailX, tailY), _streakPaint);
+      } finally {
+        _streakPaint.shader = null;
+        shader.dispose();
+      }
     }
   }
 
@@ -798,14 +800,35 @@ class _ShaulaSentinelCard extends StatefulWidget {
 }
 
 class _ShaulaSentinelCardState extends State<_ShaulaSentinelCard>
-    with SingleTickerProviderStateMixin {
+    with SingleTickerProviderStateMixin, WidgetsBindingObserver {
   late final AnimationController _spin = AnimationController(
     vsync: this,
     duration: const Duration(seconds: 3),
   );
+  bool _foreground = true;
+
+  @override
+  void initState() {
+    super.initState();
+    final binding = WidgetsBinding.instance;
+    _foreground = AmbientParticleClock.isForegroundLifecycle(
+      binding.lifecycleState,
+    );
+    binding.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    final fg = AmbientParticleClock.isForegroundLifecycle(state);
+    if (fg == _foreground) return;
+    _foreground = fg;
+    if (mounted) _syncSpin();
+  }
 
   void _syncSpin() {
     final shouldSpin =
+        _foreground &&
+        TickerMode.valuesOf(context).enabled &&
         widget.status == ThreadStatus.running &&
         !MediaQuery.disableAnimationsOf(context);
     if (shouldSpin) {
@@ -829,6 +852,7 @@ class _ShaulaSentinelCardState extends State<_ShaulaSentinelCard>
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _spin.dispose();
     super.dispose();
   }
