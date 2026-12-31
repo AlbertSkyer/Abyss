@@ -28,6 +28,7 @@ import '../../models/model_runtime.dart';
 import '../../platform/app_edition.dart';
 import '../../models/plugin_quota_windows.dart'
     show isPluginQuotaEmpty, maskPluginAccount, pluginQuotaToLimits;
+import '../../platform/event_log.dart';
 import '../../remote/port_forwards.dart';
 import '../../remote/remote_claude.dart' show remoteCoreOf;
 import '../../remote/remote_host_settings.dart';
@@ -159,6 +160,7 @@ class ClaudeCodeKernel
         AcceptsImages,
         ManagesMcpServers,
         ExposesSdkTools,
+        HasPendingSessionId,
         ConfirmsModelSwitch,
         ReportsModelFallback,
         WatchesEdits,
@@ -224,6 +226,9 @@ class ClaudeCodeKernel
     if (_modelRefreshWanted && _remoteHost == null && _builtinOffered) {
       scheduleMicrotask(() => unawaited(refreshBuiltinModels()));
     }
+    final resumed = _context.resume?.id.trim();
+    _sessionId = (resumed != null && resumed.isNotEmpty) ? resumed : null;
+    _sessionPersisted = _sessionId != null;
     final settings = _context.settings;
     _ledgerReady = _loadTaskLedger(taskLedger);
     _sessionCore =
@@ -461,6 +466,30 @@ class ClaudeCodeKernel
 
   KernelHealth _health = KernelHealth.idle;
   String? _sessionId;
+  String? _pendingSessionId;
+  bool _sessionPersisted = false;
+
+  void _bindSessionId(
+    String rawId, {
+    bool authoritative = false,
+    bool notify = true,
+  }) {
+    final id = rawId.trim();
+    if (id.isEmpty) return;
+    if (authoritative) {
+      _sessionPersisted = true;
+      _pendingSessionId = null;
+      if (_sessionId == id) return;
+      _sessionId = id;
+      if (notify) emitInfoChanged();
+      return;
+    }
+    if (_sessionId != null) return;
+    _sessionId = id;
+    _sessionPersisted = true;
+    _pendingSessionId = null;
+    if (notify) emitInfoChanged();
+  }
   bool _disposed = false;
 
   /// Whether the CLI says it is at work (`session_state_changed`): from a
@@ -470,6 +499,15 @@ class ClaudeCodeKernel
   /// Out of view, but busy when asked to free the process: freed once the
   /// CLI says it is idle.
   bool _releaseWanted = false;
+
+  /// Idle auto-release timeout for a running CLI process with no active turn,
+  /// pending permission, background task, or scheduled job (#1608).
+  @visibleForTesting
+  static Duration idleReleaseTimeout = const Duration(minutes: 5);
+
+  /// Fires [release] once a running CLI process stays idle for
+  /// [idleReleaseTimeout] even if no view called `detach()`.
+  Timer? _idleReleaseTimer;
 
   /// What the session scheduled itself, which only a running process keeps.
   final _scheduled = ScheduledJobs();
@@ -1012,12 +1050,14 @@ class ClaudeCodeKernel
   String? get sessionId => _sessionId;
 
   @override
+  String? get pendingSessionId => _sessionId == null ? _pendingSessionId : null;
+
+  @override
   Future<void> get stopped async {
     await _stopped;
     await _ledgerReady;
     await _taskLedger?.flush();
   }
-
   Future<void> _stopped = Future.value();
 
   void _setHealth(KernelHealth health) {
@@ -1047,6 +1087,7 @@ class ClaudeCodeKernel
   Future<void> _ensureStarted() {
     if (_disposed) return Future.error(StateError('disposed'));
     if (_running) return Future.value();
+    _cancelIdleReleaseTimer();
     if (_starting case final active?) return active;
     final launchGen = _launchGeneration;
     late final Future<void> run;
@@ -1054,7 +1095,11 @@ class ClaudeCodeKernel
       if (identical(_starting, run)) _starting = null;
       // Out of view while it started: freed now, unless a message sent
       // meanwhile has it at work.
-      if (_releaseWanted) release();
+      if (_releaseWanted) {
+        release();
+      } else {
+        _syncIdleReleaseTimer();
+      }
     });
     return _starting = run;
   }
@@ -1200,8 +1245,10 @@ class ClaudeCodeKernel
       final effectiveWorkerName = (workerName != null && workerName.isNotEmpty)
           ? workerName
           : null;
-      final isResumed = _sessionId != null && _sessionId!.isNotEmpty;
+      final isResumed =
+          _sessionPersisted && _sessionId != null && _sessionId!.isNotEmpty;
       _resumedLaunch = isResumed;
+      final launchResume = isResumed ? _sessionId : null;
       if (env != null && custom != null) {
         env = withUsageScopeHeaders(
           env,
@@ -1270,7 +1317,7 @@ class ClaudeCodeKernel
         _launched = ClaudeLaunch(
           cwd: _cwd,
           sdkServers: sdkServers,
-          resume: _sessionId,
+          resume: launchResume,
           model: model,
           // Plan is entered once started.
           permissionMode: _cliMode = _cliApproval,
@@ -1340,6 +1387,16 @@ class ClaudeCodeKernel
         return;
       }
       _transport = transport;
+      if (!isResumed && _sessionId == null) {
+        final pending = switch (transport) {
+          final ReportsPendingSessionId source =>
+            source.pendingSessionId?.trim(),
+          _ => null,
+        };
+        _pendingSessionId = (pending != null && pending.isNotEmpty)
+            ? pending
+            : null;
+      }
       // Share the request merger; custom providers record their calls already.
       _usage = switch (plugin) {
         // Claude-stream plugins (such as Antigravity) bypass the local proxy:
@@ -1513,6 +1570,7 @@ class ClaudeCodeKernel
         );
       }
       _setHealth(KernelHealth.ready);
+      _syncIdleReleaseTimer();
       // Re-sync any mode switch that happened while startup completed.
       if (_mode != _cliMode) {
         await _enqueueModeSync();
@@ -1632,12 +1690,14 @@ class ClaudeCodeKernel
       transport.close();
     }
     _transport = null;
+    _pendingSessionId = null;
     _modeSync = null;
     _launchedSdkTools = null;
     _sendsNow = false;
     _interruptSparesBackground = false;
     _cliWorking = false;
     _releaseWanted = false;
+    _cancelIdleReleaseTimer();
     _scheduled.clear();
   }
 
@@ -1799,6 +1859,7 @@ class ClaudeCodeKernel
   @override
   void prepare() {
     _releaseWanted = false;
+    if (!_running) _cancelIdleReleaseTimer();
     if (_health.status == KernelHealthStatus.failed) return;
     unawaited(_ensureStarted().catchError((_) {}));
   }
@@ -1842,6 +1903,7 @@ class ClaudeCodeKernel
     if (_disposed) return;
     if (force) {
       _releaseWanted = false;
+      _cancelIdleReleaseTimer();
       _pendingWrites.clear();
       _scheduled.clear();
       final hadRuntime = _transport != null || _starting != null;
@@ -1888,14 +1950,47 @@ class ClaudeCodeKernel
       }
       return;
     }
+    // Never retain deferred release flags when no process is alive or
+    // starting: stale background/scheduled markers must not trap the session.
+    if (_transport == null && _starting == null) {
+      _releaseWanted = false;
+      _cancelIdleReleaseTimer();
+      _scheduled.clear();
+      _translator.endTasks();
+      return;
+    }
     if (_busy || _scheduled.pending || _hasActiveHostedWorkers) {
       _releaseWanted = true;
+      _cancelIdleReleaseTimer();
       return;
     }
     _releaseWanted = false;
-    if (_transport == null) return;
+    _cancelIdleReleaseTimer();
     _teardown();
     _setHealth(KernelHealth.idle);
+  }
+
+  void _cancelIdleReleaseTimer() {
+    _idleReleaseTimer?.cancel();
+    _idleReleaseTimer = null;
+  }
+
+  void _syncIdleReleaseTimer() {
+    if (_disposed || !_running || _busy || _scheduled.pending) {
+      _cancelIdleReleaseTimer();
+      return;
+    }
+    if (_idleReleaseTimer != null) return;
+    _idleReleaseTimer = Timer(idleReleaseTimeout, () {
+      _idleReleaseTimer = null;
+      if (_disposed || !_running || _busy || _scheduled.pending) return;
+      EventLog.current?.record(
+        'claude',
+        'idle_release session=${_sessionId ?? '-'} '
+            'after=${idleReleaseTimeout.inSeconds}s',
+      );
+      release();
+    });
   }
 
   /// Stops the process if another [_window], provider, SDK MCP tool set, or
@@ -1949,6 +2044,7 @@ class ClaudeCodeKernel
       _taskLedger?.reconcileInterrupted(session);
     }
     _disposed = true;
+    _cancelIdleReleaseTimer();
     _goalRetry?.cancel();
     _providers.removeListener(_providersChanged);
     ClaudeCore.changes.removeListener(_coreChanged);
@@ -2475,6 +2571,11 @@ class ClaudeCodeKernel
           release();
         }
       });
+    } else {
+      // Reset the idle countdown on turn completion so a turn never inherits a
+      // stale deadline from before it started.
+      _cancelIdleReleaseTimer();
+      _syncIdleReleaseTimer();
     }
   }
 
@@ -4332,6 +4433,15 @@ class ClaudeCodeKernel
       _reportContext();
     }
     if (message['type'] case 'assistant' || 'user') _scheduled.receive(message);
+    if (_sessionId == null &&
+        (message['type'] == 'user' ||
+            message['type'] == 'assistant' ||
+            message['type'] == 'result' ||
+            message['type'] == 'stream_event')) {
+      if (message['session_id'] case final String sid when sid.isNotEmpty) {
+        _bindSessionId(sid);
+      }
+    }
     switch (message['type']) {
       case ClaudeExit.type:
         _exited(
@@ -4347,7 +4457,9 @@ class ClaudeCodeKernel
           emit(InteractionResolved(nextSeq, id));
         }
       case 'system' when message['subtype'] == 'init':
-        _sessionId = message['session_id'] as String? ?? _sessionId;
+        if (message['session_id'] case final String sid when sid.isNotEmpty) {
+          _bindSessionId(sid, authoritative: true, notify: false);
+        }
         _loadAgentTasks();
         _reportedModel = message['model'] as String?;
         _capabilities = {
@@ -4418,10 +4530,9 @@ class ClaudeCodeKernel
         _cliWorking = message['state'] != 'idle';
         if (!_cliWorking) _clearCancelWatchdog();
         // A turn's checks of the goal are all kept by now.
-        if (!_cliWorking) {
-          _syncGoal();
-          if (_releaseWanted) release();
-        }
+        if (!_cliWorking) _syncGoal();
+        if (!_cliWorking && _releaseWanted) release();
+        _syncIdleReleaseTimer();
       // Its name as it stands, at start and on each change. The host's own
       // come back too, in the order sent: not told. Nor the old name, told
       // at start while the host's waits to be sent.
@@ -4534,6 +4645,11 @@ class ClaudeCodeKernel
           }
         }
         _translator.translate(message);
+    }
+    if (_releaseWanted && _running && !_busy && !_scheduled.pending) {
+      release();
+    } else {
+      _syncIdleReleaseTimer();
     }
   }
 
@@ -4666,9 +4782,10 @@ class ClaudeCodeKernel
         path is String &&
         path.isNotEmpty &&
         !ClaudeTranslator.isPlanPath(path)) {
-      final conflict = SessionTools.orchestratorBridge?.validateFileEdit(
-        workerSessionId: _sessionId ?? '',
+      final conflict = SessionTools.validateFileEdit(
+        sessionId: _sessionId ?? '',
         filePath: path,
+        cwd: _cwd,
       );
       if (conflict != null && conflict.trim().isNotEmpty) {
         _control?.respond(id, {

@@ -5260,6 +5260,12 @@ abstract class AppLocalizations {
   /// **'Open'**
   String get chatOpenLink;
 
+  /// Shown when copying the selected conversation blocks as an image fails (e.g. empty or exceeds maximum image size).
+  ///
+  /// In en, this message translates to:
+  /// **'Could not copy selection as an image.'**
+  String get chatCopyAsImageFailed;
+
   /// Shown in place of a long paste kept in a file that has since gone.
   ///
   /// In en, this message translates to:
@@ -5793,6 +5799,30 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'No checks: edits and commands run without asking'**
   String get composerApprovalFullAccessDetail;
+
+  /// No description provided for @composerModeAgentDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Plan, edit and run code'**
+  String get composerModeAgentDetail;
+
+  /// No description provided for @composerModeAskDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Talk it through, suggest changes'**
+  String get composerModeAskDetail;
+
+  /// No description provided for @composerModePlanDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Research and plan, then build'**
+  String get composerModePlanDetail;
+
+  /// No description provided for @composerModeSwarmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'Coordinate multiple agents in parallel'**
+  String get composerModeSwarmDetail;
 
   /// No description provided for @composerContextUsage.
   ///
@@ -26754,11 +26784,17 @@ abstract class AppLocalizations {
   /// **'Build with Chat'**
   String get pluginsCreateWithChat;
 
+  /// No description provided for @pluginsCreatePromptPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'(replace with the plugin name, ideally including its local path or how to run it)'**
+  String get pluginsCreatePromptPlaceholder;
+
   /// No description provided for @pluginsCreatePrompt.
   ///
   /// In en, this message translates to:
-  /// **'Help me build and connect a new BaoCode plugin for '**
-  String get pluginsCreatePrompt;
+  /// **'Build the {target} plugin\n\nYou are dogfooding this plugin right inside BaoCode (read the `baocode-plugins` skill first):\n1. Host source reference: https://github.com/baocode-dev/baocode (inspect `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex`, and `lib/kernel/plugins` on demand for protocol and API details; read-only, do not clone the whole repo or modify BaoCode itself)\n2. Capability parity with the official Antigravity plugin (`kernels/plugins/antigravity`): implement every capability the target agent/CLI supports instead of stopping at a minimal skeleton — including Wire Protocol v2, streaming output & thinking, tool calls & edit watching, permission & mode approvals, models/effort/slash commands, image inputs, MCP bridging, context usage breakdown & token accounting, lossless cross-plugin handoff, auxiliary titles/summaries, `statusPanel` & `actions`, auth/multi-account/quota, and subagents/queue/remote support; omit only what the underlying backend genuinely lacks, and never declare stub capabilities\n3. Product icon: pick a fitting colorful SVG from https://icon-sets.iconify.design (prefer `thesvg-color` / `logos` / `selfhst`, fetch via `api.iconify.design`, keep an explicit `viewBox`, <= 64 KB, `flutter_svg`-compatible, and add `icon-dark.svg` when dark-theme contrast is low)\n4. Cross-platform: support macOS, Windows, and Linux by default (path detection, `.exe`, `windowsHide: true` on child processes), restricting `platforms` only when the target tool itself is OS-specific\n5. Live dogfooding loop: finish with `plugin_validate` -> `plugin_install(link: true)` -> `plugin_check(refresh_models: true)`, inspect `plugin_logs` on any error, and fix until it works in this running BaoCode'**
+  String pluginsCreatePrompt(String target);
 
   /// No description provided for @pluginsSearchPlaceholder.
   ///
@@ -27912,6 +27948,30 @@ abstract class AppLocalizations {
   /// **'No TODO comments found.'**
   String get todoTreeEmpty;
 
+  /// No description provided for @todoTreeEmptyExcluded.
+  ///
+  /// In en, this message translates to:
+  /// **'No TODO comments found (some items are ignored).'**
+  String get todoTreeEmptyExcluded;
+
+  /// No description provided for @todoTreeIgnore.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore in Todo Tree'**
+  String get todoTreeIgnore;
+
+  /// No description provided for @todoTreeInclude.
+  ///
+  /// In en, this message translates to:
+  /// **'Include in Todo Tree'**
+  String get todoTreeInclude;
+
+  /// No description provided for @todoTreeIgnoreFolder.
+  ///
+  /// In en, this message translates to:
+  /// **'Ignore Folder \'{folder}\' in Todo Tree'**
+  String todoTreeIgnoreFolder(String folder);
+
   /// No description provided for @todoTreeNoMatches.
   ///
   /// In en, this message translates to:
@@ -28601,6 +28661,654 @@ abstract class AppLocalizations {
   /// In en, this message translates to:
   /// **'Enter a positive integer'**
   String get schedulesMaxRunsInvalid;
+
+  /// Side panel tab and rail tooltip for the Orchestrator team board
+  ///
+  /// In en, this message translates to:
+  /// **'Orchestrator'**
+  String get sidePanelOrchestrator;
+
+  /// Compact running worker count shown in the orchestrator bar above the composer
+  ///
+  /// In en, this message translates to:
+  /// **'Running {count}'**
+  String orchestratorRunningCount(int count);
+
+  /// Tooltip and accessibility label for the orchestrator running bar above the composer
+  ///
+  /// In en, this message translates to:
+  /// **'Open orchestrator panel'**
+  String get orchestratorOpenSidePanel;
+
+  /// No description provided for @orchestratorStatusQuotaBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Quota limited'**
+  String get orchestratorStatusQuotaBlocked;
+
+  /// No description provided for @orchestratorStatusAuthBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign-in required'**
+  String get orchestratorStatusAuthBlocked;
+
+  /// No description provided for @orchestratorStatusStalled.
+  ///
+  /// In en, this message translates to:
+  /// **'Stalled'**
+  String get orchestratorStatusStalled;
+
+  /// No description provided for @orchestratorStatusErrors.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 error} other{{count} errors}}'**
+  String orchestratorStatusErrors(int count);
+
+  /// No description provided for @webhookEnabled.
+  ///
+  /// In en, this message translates to:
+  /// **'Webhook / Push Notifications'**
+  String get webhookEnabled;
+
+  /// No description provided for @webhookEnabledDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Send status-only alerts to an external endpoint or push app. Independent of local system notifications.'**
+  String get webhookEnabledDescription;
+
+  /// No description provided for @webhookPreset.
+  ///
+  /// In en, this message translates to:
+  /// **'Channel'**
+  String get webhookPreset;
+
+  /// No description provided for @webhookPresetLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Webhook channel: {name}'**
+  String webhookPresetLabel(String name);
+
+  /// No description provided for @webhookPresetGeneric.
+  ///
+  /// In en, this message translates to:
+  /// **'Generic Webhook'**
+  String get webhookPresetGeneric;
+
+  /// No description provided for @webhookPresetNtfy.
+  ///
+  /// In en, this message translates to:
+  /// **'ntfy'**
+  String get webhookPresetNtfy;
+
+  /// No description provided for @webhookPresetServerChan.
+  ///
+  /// In en, this message translates to:
+  /// **'ServerChan'**
+  String get webhookPresetServerChan;
+
+  /// No description provided for @webhookPresetBark.
+  ///
+  /// In en, this message translates to:
+  /// **'Bark'**
+  String get webhookPresetBark;
+
+  /// No description provided for @webhookPresetGotify.
+  ///
+  /// In en, this message translates to:
+  /// **'Gotify'**
+  String get webhookPresetGotify;
+
+  /// No description provided for @webhookUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Endpoint URL'**
+  String get webhookUrl;
+
+  /// No description provided for @webhookUrlDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Stored in the system keychain, never in settings.json.'**
+  String get webhookUrlDescription;
+
+  /// No description provided for @webhookUrlHint.
+  ///
+  /// In en, this message translates to:
+  /// **'https://ntfy.sh/your-topic'**
+  String get webhookUrlHint;
+
+  /// No description provided for @webhookToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Auth Token'**
+  String get webhookToken;
+
+  /// No description provided for @webhookTokenDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional token stored in the system keychain.'**
+  String get webhookTokenDescription;
+
+  /// No description provided for @webhookTokenHint.
+  ///
+  /// In en, this message translates to:
+  /// **'Optional'**
+  String get webhookTokenHint;
+
+  /// No description provided for @webhookTokenShow.
+  ///
+  /// In en, this message translates to:
+  /// **'Show token'**
+  String get webhookTokenShow;
+
+  /// No description provided for @webhookTokenHide.
+  ///
+  /// In en, this message translates to:
+  /// **'Hide token'**
+  String get webhookTokenHide;
+
+  /// No description provided for @webhookWhen.
+  ///
+  /// In en, this message translates to:
+  /// **'When'**
+  String get webhookWhen;
+
+  /// No description provided for @webhookWhenLabel.
+  ///
+  /// In en, this message translates to:
+  /// **'Send webhook: {name}'**
+  String webhookWhenLabel(String name);
+
+  /// No description provided for @webhookEventInteraction.
+  ///
+  /// In en, this message translates to:
+  /// **'Approval & input'**
+  String get webhookEventInteraction;
+
+  /// No description provided for @webhookEventInteractionDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A conversation pauses for a question, permission, or plan approval.'**
+  String get webhookEventInteractionDetail;
+
+  /// No description provided for @webhookEventTurn.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn finished & error'**
+  String get webhookEventTurn;
+
+  /// No description provided for @webhookEventTurnDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A regular turn completes or stops unexpectedly (manual stops are skipped).'**
+  String get webhookEventTurnDetail;
+
+  /// No description provided for @webhookEventSwarm.
+  ///
+  /// In en, this message translates to:
+  /// **'Orchestrator / Swarm'**
+  String get webhookEventSwarm;
+
+  /// No description provided for @webhookEventSwarmDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A swarm completes or is blocked waiting for input or recovery.'**
+  String get webhookEventSwarmDetail;
+
+  /// No description provided for @webhookEventSchedule.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled tasks'**
+  String get webhookEventSchedule;
+
+  /// No description provided for @webhookEventScheduleDetail.
+  ///
+  /// In en, this message translates to:
+  /// **'A built-in scheduled task dispatches or fails.'**
+  String get webhookEventScheduleDetail;
+
+  /// No description provided for @webhookIncludeTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Include conversation / task title'**
+  String get webhookIncludeTitle;
+
+  /// No description provided for @webhookIncludeTitleDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.'**
+  String get webhookIncludeTitleDescription;
+
+  /// No description provided for @webhookAllowPrivateNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Allow LAN self-hosted endpoints'**
+  String get webhookAllowPrivateNetwork;
+
+  /// No description provided for @webhookAllowPrivateNetworkDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.'**
+  String get webhookAllowPrivateNetworkDescription;
+
+  /// No description provided for @webhookTest.
+  ///
+  /// In en, this message translates to:
+  /// **'Test Delivery'**
+  String get webhookTest;
+
+  /// No description provided for @webhookTestButton.
+  ///
+  /// In en, this message translates to:
+  /// **'Send test notification'**
+  String get webhookTestButton;
+
+  /// No description provided for @webhookTestSummary.
+  ///
+  /// In en, this message translates to:
+  /// **'Test notification from BaoCode'**
+  String get webhookTestSummary;
+
+  /// No description provided for @webhookTestSuccess.
+  ///
+  /// In en, this message translates to:
+  /// **'Sent (HTTP {status}).'**
+  String webhookTestSuccess(int status);
+
+  /// No description provided for @webhookTestFailedHttp.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed (HTTP {status}).'**
+  String webhookTestFailedHttp(int status);
+
+  /// No description provided for @webhookTestFailedRedirect.
+  ///
+  /// In en, this message translates to:
+  /// **'Blocked redirect (HTTP {status}).'**
+  String webhookTestFailedRedirect(int status);
+
+  /// No description provided for @webhookTestFailedTimeout.
+  ///
+  /// In en, this message translates to:
+  /// **'Timed out.'**
+  String get webhookTestFailedTimeout;
+
+  /// No description provided for @webhookTestFailedNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Network error.'**
+  String get webhookTestFailedNetwork;
+
+  /// No description provided for @webhookTestFailedMissingUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter an endpoint URL first.'**
+  String get webhookTestFailedMissingUrl;
+
+  /// No description provided for @webhookErrorKeychain.
+  ///
+  /// In en, this message translates to:
+  /// **'System keychain is unavailable. Credentials were not saved to settings.json.'**
+  String get webhookErrorKeychain;
+
+  /// No description provided for @webhookErrorInvalidUrl.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid http:// or https:// URL.'**
+  String get webhookErrorInvalidUrl;
+
+  /// No description provided for @webhookErrorControlChars.
+  ///
+  /// In en, this message translates to:
+  /// **'Value must not contain control characters.'**
+  String get webhookErrorControlChars;
+
+  /// No description provided for @webhookErrorUnsupportedScheme.
+  ///
+  /// In en, this message translates to:
+  /// **'Only http:// and https:// URLs are allowed.'**
+  String get webhookErrorUnsupportedScheme;
+
+  /// No description provided for @webhookErrorUserInfo.
+  ///
+  /// In en, this message translates to:
+  /// **'URL must not include username or password.'**
+  String get webhookErrorUserInfo;
+
+  /// No description provided for @webhookErrorHttpsRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'HTTPS is required for public endpoints.'**
+  String get webhookErrorHttpsRequired;
+
+  /// No description provided for @webhookErrorLoopback.
+  ///
+  /// In en, this message translates to:
+  /// **'Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.'**
+  String get webhookErrorLoopback;
+
+  /// No description provided for @webhookErrorMetadata.
+  ///
+  /// In en, this message translates to:
+  /// **'Link-local and cloud metadata addresses are always blocked.'**
+  String get webhookErrorMetadata;
+
+  /// No description provided for @webhookErrorReserved.
+  ///
+  /// In en, this message translates to:
+  /// **'Unspecified, multicast, or reserved addresses are blocked.'**
+  String get webhookErrorReserved;
+
+  /// No description provided for @webhookErrorPrivateNetwork.
+  ///
+  /// In en, this message translates to:
+  /// **'Private network addresses are blocked unless LAN access is enabled.'**
+  String get webhookErrorPrivateNetwork;
+
+  /// No description provided for @webhookSummaryInteractionRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'Waiting for approval or input'**
+  String get webhookSummaryInteractionRequired;
+
+  /// No description provided for @webhookSummaryTurnDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn completed'**
+  String get webhookSummaryTurnDone;
+
+  /// No description provided for @webhookSummaryTurnError.
+  ///
+  /// In en, this message translates to:
+  /// **'Turn stopped with an error'**
+  String get webhookSummaryTurnError;
+
+  /// No description provided for @webhookSummarySwarmDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm completed'**
+  String get webhookSummarySwarmDone;
+
+  /// No description provided for @webhookSummarySwarmBlocked.
+  ///
+  /// In en, this message translates to:
+  /// **'Swarm blocked'**
+  String get webhookSummarySwarmBlocked;
+
+  /// No description provided for @webhookSummaryScheduleDone.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled task delivered'**
+  String get webhookSummaryScheduleDone;
+
+  /// No description provided for @webhookSummaryScheduleFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Scheduled task failed'**
+  String get webhookSummaryScheduleFailed;
+
+  /// No description provided for @schedulesFieldModel.
+  ///
+  /// In en, this message translates to:
+  /// **'Model'**
+  String get schedulesFieldModel;
+
+  /// No description provided for @schedulesModelDefault.
+  ///
+  /// In en, this message translates to:
+  /// **'Workspace default'**
+  String get schedulesModelDefault;
+
+  /// No description provided for @generalSettingsIsolatePanelVisibility.
+  ///
+  /// In en, this message translates to:
+  /// **'Remember Panel Visibility per Chat'**
+  String get generalSettingsIsolatePanelVisibility;
+
+  /// No description provided for @generalSettingsIsolatePanelVisibilityDescription.
+  ///
+  /// In en, this message translates to:
+  /// **'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.'**
+  String get generalSettingsIsolatePanelVisibilityDescription;
+
+  /// No description provided for @pluginsUpdatesSidebarBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'{count, plural, =1{1 plugin update available} other{{count} plugin updates available}}'**
+  String pluginsUpdatesSidebarBadge(int count);
+
+  /// No description provided for @pluginsUpdateAvailableTooltip.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available ({version})'**
+  String pluginsUpdateAvailableTooltip(String version);
+
+  /// No description provided for @pluginsUpdateBannerTitle.
+  ///
+  /// In en, this message translates to:
+  /// **'Update available'**
+  String get pluginsUpdateBannerTitle;
+
+  /// No description provided for @pluginsUpdateBannerVersion.
+  ///
+  /// In en, this message translates to:
+  /// **'{current} → {latest}'**
+  String pluginsUpdateBannerVersion(String current, String latest);
+
+  /// No description provided for @pluginsUpdateNow.
+  ///
+  /// In en, this message translates to:
+  /// **'Update'**
+  String get pluginsUpdateNow;
+
+  /// No description provided for @pluginsUpdating.
+  ///
+  /// In en, this message translates to:
+  /// **'Updating…'**
+  String get pluginsUpdating;
+
+  /// No description provided for @pluginsSectionCommunity.
+  ///
+  /// In en, this message translates to:
+  /// **'Community'**
+  String get pluginsSectionCommunity;
+
+  /// No description provided for @pluginsSubmitPlugin.
+  ///
+  /// In en, this message translates to:
+  /// **'Submit plugin'**
+  String get pluginsSubmitPlugin;
+
+  /// No description provided for @pluginsCommunityLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading community plugins…'**
+  String get pluginsCommunityLoading;
+
+  /// No description provided for @pluginsMetaSource.
+  ///
+  /// In en, this message translates to:
+  /// **'Source'**
+  String get pluginsMetaSource;
+
+  /// No description provided for @pluginsMetaPlatforms.
+  ///
+  /// In en, this message translates to:
+  /// **'Platforms'**
+  String get pluginsMetaPlatforms;
+
+  /// No description provided for @pluginsReadmeHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'About'**
+  String get pluginsReadmeHeading;
+
+  /// No description provided for @pluginsReadmeLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading README…'**
+  String get pluginsReadmeLoading;
+
+  /// No description provided for @pluginsCommentsHeading.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments & Feedback ({count})'**
+  String pluginsCommentsHeading(int count);
+
+  /// No description provided for @pluginsCommentsHeadingLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Comments & Feedback'**
+  String get pluginsCommentsHeadingLoading;
+
+  /// No description provided for @pluginsCommentsOpenOnGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'Open on GitHub'**
+  String get pluginsCommentsOpenOnGitHub;
+
+  /// No description provided for @pluginsCommentsLoading.
+  ///
+  /// In en, this message translates to:
+  /// **'Loading comments…'**
+  String get pluginsCommentsLoading;
+
+  /// No description provided for @pluginsCommentsEmpty.
+  ///
+  /// In en, this message translates to:
+  /// **'No comments yet.'**
+  String get pluginsCommentsEmpty;
+
+  /// No description provided for @pluginsCommentsAuthorBadge.
+  ///
+  /// In en, this message translates to:
+  /// **'Author'**
+  String get pluginsCommentsAuthorBadge;
+
+  /// No description provided for @pluginsCommentsReply.
+  ///
+  /// In en, this message translates to:
+  /// **'Reply'**
+  String get pluginsCommentsReply;
+
+  /// No description provided for @pluginsCommentsPlaceholder.
+  ///
+  /// In en, this message translates to:
+  /// **'Write a comment or feedback…'**
+  String get pluginsCommentsPlaceholder;
+
+  /// No description provided for @pluginsCommentsPost.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment'**
+  String get pluginsCommentsPost;
+
+  /// No description provided for @pluginsCommentsPosting.
+  ///
+  /// In en, this message translates to:
+  /// **'Posting…'**
+  String get pluginsCommentsPosting;
+
+  /// No description provided for @pluginsCommentsPostingAs.
+  ///
+  /// In en, this message translates to:
+  /// **'Commenting as @{login}'**
+  String pluginsCommentsPostingAs(String login);
+
+  /// No description provided for @pluginsCommentsTooLong.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment exceeds {max} characters.'**
+  String pluginsCommentsTooLong(int max);
+
+  /// No description provided for @pluginsCommentsSignInPrompt.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with GitHub to comment directly here.'**
+  String get pluginsCommentsSignInPrompt;
+
+  /// No description provided for @pluginsCommentsSignInBrowser.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with GitHub'**
+  String get pluginsCommentsSignInBrowser;
+
+  /// No description provided for @pluginsCommentsSignInToken.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Token'**
+  String get pluginsCommentsSignInToken;
+
+  /// No description provided for @pluginsCommentsSignInTokenToComment.
+  ///
+  /// In en, this message translates to:
+  /// **'Sign in with Token to comment'**
+  String get pluginsCommentsSignInTokenToComment;
+
+  /// No description provided for @pluginsCommentsCommentOnGitHub.
+  ///
+  /// In en, this message translates to:
+  /// **'Comment on GitHub'**
+  String get pluginsCommentsCommentOnGitHub;
+
+  /// No description provided for @pluginsCommentsReauthRequired.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub sign-in expired. Please sign in again to comment.'**
+  String get pluginsCommentsReauthRequired;
+
+  /// No description provided for @pluginsCommentsRateLimited.
+  ///
+  /// In en, this message translates to:
+  /// **'GitHub API rate limit reached. Try again later or open on GitHub.'**
+  String get pluginsCommentsRateLimited;
+
+  /// No description provided for @pluginsCommentsLoadFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to load comments: {error}'**
+  String pluginsCommentsLoadFailed(String error);
+
+  /// No description provided for @pluginsCommentsPostFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Failed to post comment: {error}'**
+  String pluginsCommentsPostFailed(String error);
+
+  /// No description provided for @orchestratorGraphScopeActive.
+  ///
+  /// In en, this message translates to:
+  /// **'Active'**
+  String get orchestratorGraphScopeActive;
+
+  /// No description provided for @orchestratorGraphScopeAll.
+  ///
+  /// In en, this message translates to:
+  /// **'All'**
+  String get orchestratorGraphScopeAll;
+
+  /// No description provided for @orchestratorGraphOverview.
+  ///
+  /// In en, this message translates to:
+  /// **'Overview'**
+  String get orchestratorGraphOverview;
+
+  /// No description provided for @orchestratorGraphFocus.
+  ///
+  /// In en, this message translates to:
+  /// **'Focus'**
+  String get orchestratorGraphFocus;
+
+  /// No description provided for @orchestratorGraphReset.
+  ///
+  /// In en, this message translates to:
+  /// **'Reset'**
+  String get orchestratorGraphReset;
+
+  /// No description provided for @orchestratorGraphArchiveSection.
+  ///
+  /// In en, this message translates to:
+  /// **'Archived · {count}'**
+  String orchestratorGraphArchiveSection(int count);
 }
 
 class _AppLocalizationsDelegate

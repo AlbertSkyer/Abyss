@@ -69,21 +69,58 @@ Future<IdeGitOutput> _runGit(
     if (limit != null) {
       return await _runLimited(arguments, workingDirectory, limit);
     }
-    final result = await Process.run(
+    final process = await Process.start(
       'git',
       _gitArguments(arguments),
       workingDirectory: workingDirectory,
       environment: _gitEnvironment,
-      stdoutEncoding: null,
-      stderrEncoding: null,
-    ).timeout(const Duration(seconds: 60));
-    final stdoutBytes = result.stdout as List<int>;
-    final stderrBytes = result.stderr as List<int>;
-    return IdeGitOutput(
-      result.exitCode,
-      _decodeGitText(stdoutBytes),
-      utf8.decode(stderrBytes, allowMalformed: true),
     );
+    final childJob = WindowsChildJob.attach(process.pid);
+    int? creationTime;
+    if (childJob == null) {
+      creationTime = Platform.isWindows
+          ? windowsProcessIdentity(process.pid)?.creationTime
+          : null;
+      trackManagedChildProcess(process.pid);
+    }
+    var exited = false;
+    unawaited(
+      process.exitCode.then<void>(
+        (_) => exited = true,
+        onError: (Object _) => exited = true,
+      ),
+    );
+    try {
+      final stdout = BytesBuilder(copy: false);
+      final stderr = BytesBuilder(copy: false);
+      final reading = Future.wait<void>([
+        process.stdout.listen(stdout.add).asFuture<void>(),
+        process.stderr.listen(stderr.add).asFuture<void>(),
+      ]);
+      unawaited(process.stdin.close().catchError((Object _) {}));
+      final int exitCode;
+      try {
+        exitCode = await process.exitCode.timeout(const Duration(seconds: 60));
+      } on TimeoutException {
+        _killGitProcess(
+          process,
+          ProcessSignal.sigkill,
+          childJob: childJob,
+          creationTime: creationTime,
+          exited: exited,
+        );
+        unawaited(reading.catchError((Object _) => const <void>[]));
+        rethrow;
+      }
+      await reading;
+      return IdeGitOutput(
+        exitCode,
+        _decodeGitText(stdout.takeBytes()),
+        utf8.decode(stderr.takeBytes(), allowMalformed: true),
+      );
+    } finally {
+      childJob?.close();
+    }
   } on ProcessException catch (error) {
     // Started in a folder there is not, the error is the same as for no Git.
     if (!Directory(workingDirectory).existsSync()) {
@@ -100,6 +137,23 @@ Future<IdeGitOutput> _runGit(
       'Git did not respond within 60 seconds.',
     );
   }
+}
+
+void _killGitProcess(
+  Process process,
+  ProcessSignal signal, {
+  required WindowsChildJob? childJob,
+  required int? creationTime,
+  required bool exited,
+}) {
+  if (childJob?.terminateAndClose() ?? false) return;
+  if (exited) return;
+  if (Platform.isWindows && (creationTime == null || creationTime <= 0)) {
+    // Fail-closed: never kill a bare PID on Windows without a Job Object or a
+    // verified FILETIME creationTime.
+    return;
+  }
+  killProcessTree(process.pid, signal, null, creationTime);
 }
 
 String _decodeGitText(List<int> bytes) {
@@ -122,21 +176,48 @@ Future<IdeGitOutput> _runWith(
     workingDirectory: workingDirectory,
     environment: {..._gitEnvironment, ...?environment},
   );
-  trackManagedChildProcess(process.pid);
-  final stdout = process.stdout.transform(utf8.decoder).join();
-  final stderr = process.stderr
-      .transform(const Utf8Decoder(allowMalformed: true))
-      .join();
-  if (stdin != null) process.stdin.add(utf8.encode(stdin));
-  await process.stdin.close();
+  final childJob = WindowsChildJob.attach(process.pid);
+  int? creationTime;
+  if (childJob == null) {
+    creationTime = Platform.isWindows
+        ? windowsProcessIdentity(process.pid)?.creationTime
+        : null;
+    trackManagedChildProcess(process.pid);
+  }
+  var exited = false;
+  unawaited(
+    process.exitCode.then<void>(
+      (_) => exited = true,
+      onError: (Object _) => exited = true,
+    ),
+  );
   try {
-    final exitCode = await process.exitCode.timeout(
-      const Duration(seconds: 60),
-    );
-    return IdeGitOutput(exitCode, await stdout, await stderr);
-  } on TimeoutException {
-    killProcessTree(process.pid, ProcessSignal.sigkill);
-    rethrow;
+    final stdout = process.stdout.transform(utf8.decoder).join();
+    final stderr = process.stderr
+        .transform(const Utf8Decoder(allowMalformed: true))
+        .join();
+    unawaited(process.stdin.done.catchError((Object _) {}));
+    if (stdin != null) process.stdin.add(utf8.encode(stdin));
+    await process.stdin.close().catchError((Object _) {});
+    try {
+      final exitCode = await process.exitCode.timeout(
+        const Duration(seconds: 60),
+      );
+      return IdeGitOutput(exitCode, await stdout, await stderr);
+    } on TimeoutException {
+      _killGitProcess(
+        process,
+        ProcessSignal.sigkill,
+        childJob: childJob,
+        creationTime: creationTime,
+        exited: exited,
+      );
+      unawaited(stdout.catchError((Object _) => ''));
+      unawaited(stderr.catchError((Object _) => ''));
+      rethrow;
+    }
+  } finally {
+    childJob?.close();
   }
 }
 
@@ -153,63 +234,96 @@ Future<IdeGitOutput> _runLimited(
     workingDirectory: workingDirectory,
     environment: _gitEnvironment,
   );
-  trackManagedChildProcess(process.pid);
-  final stdout = BytesBuilder(copy: false);
-  final stderr = BytesBuilder(copy: false);
-  var records = 0;
-  // Where the [limit]th record ends.
-  var end = -1;
-  final more = Completer<bool>();
-  late final StreamSubscription<List<int>> reading;
-  reading = process.stdout.listen(
-    (chunk) {
-      var at = 0;
-      while (true) {
-        at = chunk.indexOf(0, at);
-        if (at < 0) break;
-        records++;
-        if (records == limit) end = stdout.length + at + 1;
-        if (records > limit) {
-          stdout.add(chunk);
-          unawaited(reading.cancel());
-          killProcessTree(process.pid);
-          more.complete(true);
-          return;
-        }
-        at++;
-      }
-      stdout.add(chunk);
-    },
-    onDone: () {
-      if (!more.isCompleted) more.complete(false);
-    },
-    onError: (Object error) {
-      if (!more.isCompleted) more.completeError(error);
-    },
-    cancelOnError: true,
+  final childJob = WindowsChildJob.attach(process.pid);
+  int? creationTime;
+  if (childJob == null) {
+    creationTime = Platform.isWindows
+        ? windowsProcessIdentity(process.pid)?.creationTime
+        : null;
+    trackManagedChildProcess(process.pid);
+  }
+  var exited = false;
+  unawaited(
+    process.exitCode.then<void>(
+      (_) => exited = true,
+      onError: (Object _) => exited = true,
+    ),
   );
-  final errors = process.stderr.listen(stderr.add).asFuture<void>();
   try {
-    final truncated = await more.future.timeout(const Duration(seconds: 60));
-    if (truncated) {
-      final bytes = stdout.takeBytes();
-      return IdeGitOutput.truncated(
-        utf8.decode(Uint8List.sublistView(bytes, 0, end)),
+    unawaited(process.stdin.close().catchError((Object _) {}));
+    final stdout = BytesBuilder(copy: false);
+    final stderr = BytesBuilder(copy: false);
+    var records = 0;
+    // Where the [limit]th record ends.
+    var end = -1;
+    final more = Completer<bool>();
+    late final StreamSubscription<List<int>> reading;
+    reading = process.stdout.listen(
+      (chunk) {
+        var at = 0;
+        while (true) {
+          at = chunk.indexOf(0, at);
+          if (at < 0) break;
+          records++;
+          if (records == limit) end = stdout.length + at + 1;
+          if (records > limit) {
+            stdout.add(chunk);
+            unawaited(reading.cancel());
+            _killGitProcess(
+              process,
+              ProcessSignal.sigterm,
+              childJob: childJob,
+              creationTime: creationTime,
+              exited: exited,
+            );
+            more.complete(true);
+            return;
+          }
+          at++;
+        }
+        stdout.add(chunk);
+      },
+      onDone: () {
+        if (!more.isCompleted) more.complete(false);
+      },
+      onError: (Object error) {
+        if (!more.isCompleted) more.completeError(error);
+      },
+      cancelOnError: true,
+    );
+    final errors = process.stderr.listen(stderr.add).asFuture<void>();
+    try {
+      final truncated = await more.future.timeout(const Duration(seconds: 60));
+      if (truncated) {
+        final bytes = stdout.takeBytes();
+        unawaited(errors.catchError((Object _) {}));
+        return IdeGitOutput.truncated(
+          utf8.decode(Uint8List.sublistView(bytes, 0, end)),
+        );
+      }
+      final exitCode = await process.exitCode.timeout(
+        const Duration(seconds: 60),
       );
+      await errors.timeout(const Duration(seconds: 5), onTimeout: () {});
+      return IdeGitOutput(
+        exitCode,
+        utf8.decode(stdout.takeBytes()),
+        utf8.decode(stderr.takeBytes(), allowMalformed: true),
+      );
+    } on TimeoutException {
+      _killGitProcess(
+        process,
+        ProcessSignal.sigkill,
+        childJob: childJob,
+        creationTime: creationTime,
+        exited: exited,
+      );
+      unawaited(reading.cancel());
+      unawaited(errors.catchError((Object _) {}));
+      rethrow;
     }
-    final exitCode = await process.exitCode.timeout(
-      const Duration(seconds: 60),
-    );
-    await errors.timeout(const Duration(seconds: 5), onTimeout: () {});
-    return IdeGitOutput(
-      exitCode,
-      utf8.decode(stdout.takeBytes()),
-      utf8.decode(stderr.takeBytes(), allowMalformed: true),
-    );
-  } on TimeoutException {
-    killProcessTree(process.pid, ProcessSignal.sigkill);
-    unawaited(reading.cancel());
-    rethrow;
+  } finally {
+    childJob?.close();
   }
 }
 

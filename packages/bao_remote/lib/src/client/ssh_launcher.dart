@@ -1395,7 +1395,7 @@ class SshLauncher {
     String? serverBinary,
     String? serverWindowsBinary,
     String? tempPrefix,
-  }) : _start = start ?? Process.start,
+  }) : _start = start ?? IsolateProcess.start,
        _usesRealProcess = start == null,
        serverRoot = serverRoot ?? RemoteEdition.serverRootFor(edition),
        serverBinary = serverBinary ?? RemoteEdition.serverBinaryFor(edition),
@@ -1524,6 +1524,7 @@ class SshLauncher {
           process.pid,
           exited: process.exitCode.then<void>((_) {}),
           timeout: const Duration(seconds: 2),
+          terminateJob: isolateProcessJobTerminator(process),
         ),
       );
       return;
@@ -1985,7 +1986,7 @@ class SshLauncher {
   /// Starts `wsl.exe` running [command] in [distro]: nothing to sign in to.
   /// Its own messages in UTF-8 (`WSL_UTF8`), not UTF-16.
   Future<Process> _startWsl(String distro, String command) async {
-    if (!Platform.isWindows && _start == Process.start) {
+    if (!Platform.isWindows && _usesRealProcess) {
       throw const SshConnectException(
         SshFailure.unsupported,
         'WSL is only on Windows',

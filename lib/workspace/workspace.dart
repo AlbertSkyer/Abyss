@@ -32,7 +32,10 @@ import '../platform/app_edition.dart';
 import '../l10n/l10n.dart';
 import '../models/model_providers.dart';
 import '../orchestrator/orchestrator_board.dart'
-    show OrchestratorBoardStore, orchestratorModeId;
+    show
+        OrchestratorBoardStore,
+        OrchestratorCoordinatorBlock,
+        orchestratorModeId;
 import '../orchestrator/orchestrator_runtime.dart'
     show OrchestratorRuntimeRegistry;
 import '../theme/workbench_theme.dart' show ColorThemeStorage;
@@ -466,6 +469,7 @@ class AgentThread {
 
   /// What the sidebar shows of it, to tell when that changed.
   _Snapshot get _snapshot => (
+    sessionId: isOpen ? _session?.sessionId?.trim() : record?.id.trim(),
     status: status,
     background: _backgroundKind,
     lastCompletedSeq: _completedSeq,
@@ -491,10 +495,12 @@ class AgentThread {
           _session!.agentUnread(entry.agent),
         ],
     ]),
+    coordinatorBlock: _session?.orchestratorOrNull?.coordinatorBlock,
   );
 }
 
 typedef _Snapshot = ({
+  String? sessionId,
   ThreadStatus status,
   KernelTaskKind? background,
   int lastCompletedSeq,
@@ -512,6 +518,7 @@ typedef _Snapshot = ({
   String? context,
   String? fast,
   String agents,
+  OrchestratorCoordinatorBlock? coordinatorBlock,
 });
 
 /// Projects and their agents. Any number of agents may run at once; the
@@ -1287,14 +1294,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }) {
     if (_removed.contains(session.id) ||
         _orchestratorWorkerIds.contains(session.id) ||
-        OrchestratorRuntimeRegistry.isWorkerSession(session.id)) {
+        OrchestratorRuntimeRegistry.isHiddenWorkerSession(session.id)) {
       return;
     }
-    // Listed already, or it is an agent of this run.
+    // Listed already, or it is an agent of this run (confirmed or pending id).
     if (_threads.any(
       (thread) =>
           thread.record?.id == session.id ||
-          (thread.isOpen && thread.session.sessionId == session.id),
+          (thread.isOpen &&
+              (thread.session.sessionId == session.id ||
+                  thread.session.pendingSessionId == session.id)),
     )) {
       return;
     }
@@ -1608,6 +1617,37 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// The agents shown each in a window of its own (Explorer's Open with
   /// BaoCode; see AppWindows.openAgent): what [isShown] counts too.
   Set<AgentThread> _windowAgents = const {};
+
+  AgentThread? _pendingOrchestratorPanelThread;
+
+  /// Requests the main chat window to select [thread] and open its right side
+  /// panel onto `SidePanelSection.orchestrator` (used by detached IDE windows
+  /// whose own side panel is not mounted).
+  void requestOrchestratorPanel(AgentThread thread) {
+    if (_disposed ||
+        !_threads.contains(thread) ||
+        isAppFolder(thread.project.path) ||
+        (thread.isOpen && thread.session.isDisposed)) {
+      return;
+    }
+    _pendingOrchestratorPanelThread = thread;
+    if (!identical(thread, current)) select(thread);
+    if (_pendingOrchestratorPanelThread != null) notifyListeners();
+  }
+
+  /// Consumes any one-shot [requestOrchestratorPanel] request.
+  AgentThread? takeOrchestratorPanelRequest() {
+    final thread = _pendingOrchestratorPanelThread;
+    _pendingOrchestratorPanelThread = null;
+    if (thread == null ||
+        _disposed ||
+        !_threads.contains(thread) ||
+        isAppFolder(thread.project.path) ||
+        (thread.isOpen && thread.session.isDisposed)) {
+      return null;
+    }
+    return thread;
+  }
 
   void showAgentWindows(Iterable<AgentThread> threads) {
     _windowAgents = threads.toSet();
@@ -2073,11 +2113,34 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
-  /// Whether the sidebar lists [thread]: not an orchestrator worker, not a new
-  /// agent nothing was sent to (but the one shown), nor one of a project not
-  /// listed (the IDE's folder's, until it is sent something).
+  /// Whether [thread] is an AI-delegated temporary sub-conversation created by
+  /// `session_new` / [attachChild] (`at == null`), excluding user-opened
+  /// `/btw` side conversations (`at != null`).
+  bool isDelegatedSubConversation(AgentThread thread) {
+    if (_pendingAsides.containsKey(thread)) return true;
+    final id = thread.id;
+    if (id != null) {
+      if (_asides[id] case final aside? when aside.at == null) {
+        return true;
+      }
+    }
+    final recordId = thread.record?.id;
+    if (recordId != null && recordId != id) {
+      if (_asides[recordId] case final aside? when aside.at == null) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether the sidebar lists [thread]: not an orchestrator worker, not an
+  /// AI-delegated temporary sub-conversation (`at == null`; user `/btw` with
+  /// `at != null` stays visible), not a new agent nothing was sent to (but the
+  /// one shown), nor one of a project not listed (the IDE's folder's, until it
+  /// is sent something).
   bool listsInSidebar(AgentThread thread) =>
       !isOrchestratorWorkerThread(thread) &&
+      !isDelegatedSubConversation(thread) &&
       _projects.contains(thread.project) &&
       !isAppFolder(thread.project.path) &&
       (!_isUntouched(thread) || _hasPane(thread));
@@ -2132,6 +2195,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// and cold-start restoration can open them for 1-on-1 chat, while
   /// [listsInSidebar] hides them from the sidebar.
   final Set<AgentThread> _orchestratorWorkerThreads = Set.identity();
+  final Set<AgentThread> _isolatedModelChoiceThreads = Set.identity();
 
   /// Coordinator `parentSessionId` bound to an orchestrator worker thread
   /// (before and after its kernel session id arrives), for usage roll-up and
@@ -2168,13 +2232,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final id = thread.id;
     if (id != null &&
         (_orchestratorWorkerIds.contains(id) ||
-            OrchestratorRuntimeRegistry.isWorkerSession(id))) {
+            OrchestratorRuntimeRegistry.isHiddenWorkerSession(id))) {
       return true;
     }
     final recordId = thread.record?.id;
     if (recordId != null &&
         (_orchestratorWorkerIds.contains(recordId) ||
-            OrchestratorRuntimeRegistry.isWorkerSession(recordId))) {
+            OrchestratorRuntimeRegistry.isHiddenWorkerSession(recordId))) {
       return true;
     }
     return false;
@@ -2183,6 +2247,46 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Coordinator session id that owns worker [sessionId], if known.
   String? orchestratorParentSessionIdOf(String sessionId) =>
       _orchestratorParentBySessionId[sessionId];
+
+  bool _wouldCreateAsideCycle(String childId, String parentId) {
+    if (childId.isEmpty || parentId.isEmpty || childId == parentId) {
+      return true;
+    }
+    final visited = <String>{childId};
+    String? cur = parentId;
+    while (cur != null && cur.isNotEmpty) {
+      if (!visited.add(cur)) return true;
+      cur = _asides[cur]?.parent;
+    }
+    return false;
+  }
+
+  /// Parent session id of an AI-delegated sub-conversation attached via
+  /// [attachChild] (`at == null`), excluding user-opened `/btw` side chats
+  /// (`at != null`), for usage roll-up without marking it as a hidden
+  /// orchestrator worker.
+  String? childParentSessionIdOf(String sessionId) {
+    final aside = _asides[sessionId];
+    if (aside == null || aside.at != null) return null;
+    final parent = aside.parent;
+    if (parent.isEmpty || parent == sessionId) return null;
+    return parent;
+  }
+
+  /// All session ids of AI-delegated sub-conversations attached under
+  /// [parentSessionId] (`at == null`), excluding user-opened `/btw` side chats
+  /// (`at != null`), for usage roll-up.
+  Set<String> attachedChildSessionIdsOf(String parentSessionId) {
+    final parent = parentSessionId.trim();
+    if (parent.isEmpty) return const {};
+    return {
+      for (final entry in _asides.entries)
+        if (entry.value.at == null &&
+            entry.value.parent == parent &&
+            entry.key != parent)
+          entry.key,
+    };
+  }
 
   /// All known orchestrator worker session ids owned by [parentSessionId].
   Set<String> orchestratorChildSessionIdsOf(String parentSessionId) {
@@ -2978,10 +3082,35 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     notifyListeners();
   }
 
+  /// Returns hidden orchestrator worker threads owned by [parent] so archive
+  /// and delete operations cascade cleanly without leaving orphan workers.
+  List<AgentThread> _hiddenWorkersOf(AgentThread parent) {
+    final parentId = parent.id;
+    final parentFallback = parent.record?.id;
+    return [
+      for (final candidate in _threads)
+        if (!identical(candidate, parent) &&
+            isOrchestratorWorkerThread(candidate) &&
+            ((parentId != null &&
+                    parentId.isNotEmpty &&
+                    orchestratorParentSessionIdOfThread(candidate) ==
+                        parentId) ||
+                (parentFallback != null &&
+                    parentFallback.isNotEmpty &&
+                    orchestratorParentSessionIdOfThread(candidate) ==
+                        parentFallback)))
+          candidate,
+    ];
+  }
+
   /// Archives or unarchives [threads], saving and notifying once.
   void setArchivedAll(Iterable<AgentThread> threads, bool archived) {
-    // Their asides with them.
-    final selected = {...threads, for (final t in threads) ...asidesOf(t)};
+    // Their asides and owned hidden workers with them.
+    final selected = {
+      ...threads,
+      for (final t in threads) ...asidesOf(t),
+      for (final t in threads) ..._hiddenWorkersOf(t),
+    };
     var changed = false;
     for (final thread in selected) {
       changed =
@@ -2995,8 +3124,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Deletes [threads], stopping them and removing their catalog records.
   void deleteAll(Iterable<AgentThread> threads) {
-    // Their asides with them.
-    final selected = {...threads, for (final t in threads) ...asidesOf(t)};
+    // Their asides and owned hidden workers with them.
+    final selected = {
+      ...threads,
+      for (final t in threads) ...asidesOf(t),
+      for (final t in threads) ..._hiddenWorkersOf(t),
+    };
     var changed = false;
     for (final thread in selected) {
       changed = _delete(thread, leave: false, save: false) || changed;
@@ -3045,8 +3178,11 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// nothing of them changes (nor if the app quits first), but they are
   /// not in [threads], so not on the sidebar nor the phone, nor in a pane.
   VoidCallback deleteLater(Iterable<AgentThread> threads) {
-    final selected = {...threads, for (final t in threads) ...asidesOf(t)}
-      ..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
+    final selected = {
+      ...threads,
+      for (final t in threads) ...asidesOf(t),
+      for (final t in threads) ..._hiddenWorkersOf(t),
+    }..removeWhere((t) => !_threads.contains(t) || _deleting.contains(t));
     if (selected.isEmpty) return () {};
     _deleting.addAll(selected);
     _leaveMany(selected);
@@ -4432,11 +4568,16 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             final String id,
             {'parent': final String parent, 'from': final String from},
           )) {
-            _asides[id] = (
-              parent: parent,
-              from: from,
-              at: (value as Map)['at'] as String?,
-            );
+            if (id.isEmpty ||
+                parent.isEmpty ||
+                _wouldCreateAsideCycle(id, parent)) {
+              continue;
+            }
+            final at = (value as Map)['at'] as String?;
+            _asides[id] = (parent: parent, from: from, at: at);
+            if (at == null) {
+              UsageLedger.registerParentSession(id, parent);
+            }
           }
         }
       }
@@ -4803,6 +4944,182 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _snapshots[thread] = thread._snapshot;
   }
 
+  /// Busy open shadow threads deferred until they become safely idle.
+  final Map<AgentThread, AgentThread> _deferredShadowConverge = {};
+
+  static bool _canAbsorbOpenShadow(ChatSession session) {
+    if (session.isDisposed) return false;
+    if (session.isStreaming ||
+        session.pendingInteraction != null ||
+        session.canStartPlan) {
+      return false;
+    }
+    if (session.tasks?.isNotEmpty ?? false) return false;
+    if (session.queued.isNotEmpty) return false;
+    final draftContent = session.draft.content;
+    if (draftContent != null && hasNonWhitespace(draftContent)) return false;
+    return true;
+  }
+
+  /// Absorbs any disk-shadow thread on the same machine/remote host whose
+  /// `record.id` matches [thread]'s authoritative live [sessionId]. Returns
+  /// `true` if at least one shadow was merged and removed.
+  bool _absorbShadowThreads(AgentThread thread, String sessionId) {
+    final shadows = <AgentThread>[];
+    for (final other in _threads) {
+      if (identical(other, thread) ||
+          other.project.host != thread.project.host ||
+          other.record?.id != sessionId) {
+        continue;
+      }
+      if (other.isOpen && !_canAbsorbOpenShadow(other.session)) {
+        _deferredShadowConverge[other] = thread;
+        continue;
+      }
+      _deferredShadowConverge.remove(other);
+      shadows.add(other);
+    }
+    if (shadows.isEmpty) return false;
+    final focusedBefore = _selected;
+    var becameArchived = false;
+    var tagsChanged = false;
+    final toDispose = <ChatSession>[];
+    for (final other in shadows) {
+      if (other._named && !thread._named) {
+        thread._title = other._title;
+        thread._named = true;
+        thread._wantsTitle = false;
+        thread._fallbackTitle = null;
+        if (other._manualRenameVersion > thread._manualRenameVersion) {
+          thread._manualRenameVersion = other._manualRenameVersion;
+        }
+        thread.session.rename(other._title);
+      } else if (thread._title.isEmpty && other._title.isNotEmpty) {
+        thread._title = other._title;
+      }
+      if (thread._lastUserMessage == null && other._lastUserMessage != null) {
+        thread._lastUserMessage = other._lastUserMessage;
+      }
+      final wasArchived = thread.archived;
+      final mergedArchived = thread.archived || other.archived;
+      final mergedPinned = !mergedArchived && (thread.pinned || other.pinned);
+      thread.archived = mergedArchived;
+      thread.pinned = mergedPinned;
+      if (!wasArchived && mergedArchived) becameArchived = true;
+      if (other.updatedAt.isAfter(thread.updatedAt)) {
+        thread.updatedAt = other.updatedAt;
+      }
+      if (_draftKeys.remove(other) case final key?) {
+        _draftKeys.putIfAbsent(thread, () => key);
+      }
+      if (_pendingThreadTags.remove(other) case final otherTags?) {
+        final merged = _threadTagLinks.putIfAbsent(sessionId, () => []);
+        for (final tag in otherTags) {
+          if (!merged.contains(tag)) {
+            merged.add(tag);
+            tagsChanged = true;
+          }
+        }
+      }
+      final otherShown = _grid.contains(other);
+      final otherCovered = _grid.isCovered(other);
+      final threadShown = _grid.contains(thread);
+      final threadCovered = _grid.isCovered(thread);
+      if (otherShown) {
+        if (threadShown) {
+          if (threadCovered && identical(_grid.ownerOf(thread), other)) {
+            _grid.forget(thread);
+          }
+          if (_grid.uncover(other) == null) _grid.remove(other);
+          _grid.forget(other);
+        } else {
+          if (threadCovered) _grid.forget(thread);
+          _grid.replace(other, thread);
+        }
+      } else if (otherCovered) {
+        _grid.forget(other);
+      }
+      if (identical(focusedBefore, other)) {
+        _selected = thread;
+      }
+      for (final history in [_agentsBack, _agentsForward]) {
+        for (var i = 0; i < history.length; i++) {
+          if (identical(history[i], other)) history[i] = thread;
+        }
+      }
+      if (_windowAgents.contains(other)) {
+        _windowAgents = {
+          for (final t in _windowAgents)
+            if (identical(t, other)) thread else t,
+        };
+      }
+      for (final folder in [..._ideChats.keys]) {
+        final tabs = _ideChats[folder]!;
+        final at = tabs.indexOf(other);
+        if (at >= 0) {
+          if (tabs.contains(thread)) {
+            tabs.removeAt(at);
+          } else {
+            tabs[at] = thread;
+          }
+        }
+        if (identical(_ideChatShown[folder], other)) {
+          _ideChatShown[folder] = thread;
+        }
+      }
+      for (final key in [..._pendingAsides.keys]) {
+        final entry = _pendingAsides[key]!;
+        if (identical(key, other)) {
+          _pendingAsides.remove(other);
+          if (!identical(entry.parent, thread)) {
+            _pendingAsides.putIfAbsent(thread, () => entry);
+          }
+          continue;
+        }
+        if (identical(entry.parent, other) || identical(entry.from, other)) {
+          final nextParent = identical(entry.parent, other)
+              ? thread
+              : entry.parent;
+          final nextFrom = identical(entry.from, other) ? thread : entry.from;
+          if (!identical(key, nextParent)) {
+            _pendingAsides[key] = (parent: nextParent, from: nextFrom);
+          } else {
+            _pendingAsides.remove(key);
+          }
+        }
+      }
+      _deleting.remove(other);
+      _deferredShadowConverge.remove(other);
+      _deferredShadowConverge.removeWhere((_, owner) => identical(owner, other));
+      _snapshots.remove(other);
+      _turnsRun.remove(other);
+      _ideChatsUnkept.remove(other);
+      _orchestratorWorkerThreads.remove(other);
+      _isolatedModelChoiceThreads.remove(other);
+      _orchestratorParentByThread.remove(other);
+      _workerDirectWatchReady.remove(other);
+      _seenWorkerUserMessageKeys.remove(other);
+      if (identical(_pendingOrchestratorPanelThread, other)) {
+        _pendingOrchestratorPanelThread = thread;
+      }
+      final listener = _listeners.remove(other);
+      if (other.isOpen) {
+        final shadowSession = other.session;
+        if (listener != null) shadowSession.removeListener(listener);
+        toDispose.add(shadowSession);
+      }
+      _threads.remove(other);
+    }
+    if (becameArchived) _leave(thread);
+    if (tagsChanged) _save();
+    for (final session in toDispose) {
+      session
+        ..stop()
+        ..dispose();
+    }
+    return true;
+  }
+
   /// Keeps the sidebar current as the agent works: names a new agent after
   /// its first message, notes what was seen, and notifies only when
   /// something shown changed (not on every streamed character).
@@ -4810,6 +5127,28 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     if (!_threads.contains(thread)) return;
     final session = thread.session;
     if (AppEdition.isAbyss && _hasDraft(thread)) pinChatTab(thread);
+    if (_deferredShadowConverge[thread] case final owner?) {
+      if (!_threads.contains(owner) || !owner.isOpen) {
+        _deferredShadowConverge.remove(thread);
+      } else if (_canAbsorbOpenShadow(session)) {
+        final ownerSid = owner.session.sessionId?.trim();
+        if (ownerSid != null && ownerSid.isNotEmpty) {
+          _deferredShadowConverge.remove(thread);
+          if (_absorbShadowThreads(owner, ownerSid)) {
+            _snapshots[owner] = owner._snapshot;
+            notifyListeners();
+          }
+          return;
+        }
+      }
+    }
+    final before = _snapshots[thread];
+    final liveSessionId = thread.isOpen ? session.sessionId?.trim() : null;
+    final absorbed =
+        liveSessionId != null &&
+        liveSessionId.isNotEmpty &&
+        before?.sessionId != liveSessionId &&
+        _absorbShadowThreads(thread, liveSessionId);
     thread._refreshLastUserMessage();
     if (thread.id case final sid? when sid.isNotEmpty) {
       if (_orchestratorWorkerThreads.contains(thread) &&
@@ -4918,9 +5257,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _keepAside(thread);
     // Tagged before its first message gave it an id.
     _keepThreadTags(thread);
-    final before = _snapshots[thread];
     final snapshot = thread._snapshot;
-    if (snapshot == before) return;
+    if (snapshot == before && !absorbed) return;
     var changed = _keepChoices(thread, snapshot);
     if (AppEdition.isAbyss &&
         snapshot.id == null &&
@@ -4931,11 +5269,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       // An unsent chat keeps its mode in its dock binding until it has an ID.
       changed = true;
     }
-    // Picked for an agent of the app's own (a bot's) or an orchestrator
-    // worker: its alone, never overwriting the user's global defaults.
+    // Picked for an agent of the app's own (a bot's), an orchestrator
+    // worker, or an isolated thread (e.g. scheduled task): its alone, never
+    // overwriting the user's global defaults.
     if (before != null &&
         !isAppFolder(thread.project.path) &&
-        !isOrchestratorWorkerThread(thread)) {
+        !isOrchestratorWorkerThread(thread) &&
+        !_isolatedModelChoiceThreads.contains(thread)) {
       // Picked for this agent: the next new one starts with it too.
       if (before.kernel != snapshot.kernel) {
         _preferredKernel = thread.kernel;
@@ -6118,9 +6458,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }
 
   /// A new agent in [project] for something other than the window to send
-  /// to (a paired phone, `session_new`, or an orchestrator worker): not shown,
-  /// the window left as it is. When called with default options, an untouched
-  /// new agent there that does not show is reused.
+  /// to (a paired phone, `session_new`, an orchestrator worker, or a
+  /// scheduled task): not shown, the window left as it is. When called with
+  /// default options, an untouched new agent there that does not show is
+  /// reused. Set [fresh] to always create a new thread, and
+  /// [persistModelChoice] to `false` to prevent model/effort/kernel changes on
+  /// this thread from overwriting global workspace defaults.
   AgentThread startAgent(
     Project project, {
     bool forceNew = false,
@@ -6134,11 +6477,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     bool hideFromSidebar = false,
     String? parentSessionId,
     String? workerName,
+    bool fresh = false,
+    bool persistModelChoice = true,
   }) {
     final trimmedCwd = cwd?.trim();
     final trimmedParent = parentSessionId?.trim();
     final trimmedWorkerName = workerName?.trim();
     final customized =
+        fresh ||
+        !persistModelChoice ||
         kernel != null ||
         (trimmedCwd != null && trimmedCwd.isNotEmpty) ||
         resume != null ||
@@ -6157,6 +6504,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
             thread.isOpen &&
             thread.session.kernelContext.desktopInteractive ==
                 desktopInteractive &&
+            !_isolatedModelChoiceThreads.contains(thread) &&
             _untouchedMatchesMode(
               thread,
               project.path,
@@ -6188,6 +6536,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       workerName: trimmedWorkerName != null && trimmedWorkerName.isNotEmpty
           ? trimmedWorkerName
           : null,
+      persistModelChoice: persistModelChoice,
     );
     notifyListeners();
     return thread;
@@ -6202,9 +6551,12 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     required String sessionId,
     required String title,
     KernelDescriptor? kernel,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
     String? workerName,
+    bool hideFromSidebar = true,
   }) {
     final trimmedId = sessionId.trim();
     if (trimmedId.isEmpty) return null;
@@ -6212,8 +6564,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final trimmedParent = parentSessionId?.trim();
     for (final existing in _threads) {
       if (existing.id == trimmedId || existing.record?.id == trimmedId) {
-        _orchestratorWorkerThreads.add(existing);
-        markOrchestratorWorkerSession(trimmedId);
+        if (hideFromSidebar) {
+          _orchestratorWorkerThreads.add(existing);
+          markOrchestratorWorkerSession(trimmedId);
+        }
         if (trimmedTitle.isNotEmpty &&
             (!existing.titled || existing._title == 'New Chat')) {
           existing
@@ -6244,19 +6598,25 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       updatedAt: DateTime.now(),
       cwd: workerCwd,
     );
-    const workerDisallowedTools = [
-      'AskUserQuestion',
-      'EnterPlanMode',
-      'ExitPlanMode',
-    ];
+    final workerDisallowedTools = hideFromSidebar
+        ? const ['AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode']
+        : const <String>[];
+    final trimmedModel = model?.trim();
+    final trimmedEffort = effort?.trim();
     final settings = _sanitizeModeForAgent(
       _setUp(project.path, {
         ..._preferredSettingsFor(project.path),
         KernelChoiceKind.model.name: ?ModelProviders.current.defaultModel,
+        ...?_agentSettings[trimmedId],
+        if (trimmedModel != null && trimmedModel.isNotEmpty)
+          KernelChoiceKind.model.name: trimmedModel,
+        if (trimmedEffort != null && trimmedEffort.isNotEmpty)
+          KernelChoiceKind.effort.name: trimmedEffort,
         KernelChoiceKind.mode.name: 'agent',
-        KernelChoiceKind.permission.name: 'bypassPermissions',
+        if (hideFromSidebar)
+          KernelChoiceKind.permission.name: 'bypassPermissions',
       }),
-      disallowOrchestrator: true,
+      disallowOrchestrator: hideFromSidebar,
     );
     final thread = AgentThread._(
       project: project,
@@ -6273,8 +6633,8 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
           settings: settings,
           workspace: () => _buildAgentWorkspace(
             workerCwd,
-            approvesAll: true,
-            noQuestions: true,
+            approvesAll: hideFromSidebar,
+            noQuestions: hideFromSidebar,
             disallowedTools: workerDisallowedTools,
             parentSessionId: trimmedParent,
             workerName: trimmedTitle.isNotEmpty ? trimmedTitle : workerName,
@@ -6286,8 +6646,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     thread
       .._named = trimmedTitle.isNotEmpty
       .._wantsTitle = false;
-    _orchestratorWorkerThreads.add(thread);
-    markOrchestratorWorkerSession(trimmedId);
+    if (hideFromSidebar) {
+      _orchestratorWorkerThreads.add(thread);
+      markOrchestratorWorkerSession(trimmedId);
+    }
     if (trimmedParent != null && trimmedParent.isNotEmpty) {
       _orchestratorParentByThread[thread] = trimmedParent;
       recordOrchestratorParentSession(trimmedId, trimmedParent);
@@ -6363,6 +6725,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     String? parentSessionId,
     String? workerName,
     bool inheritOrchestrator = false,
+    bool persistModelChoice = true,
   }) {
     final resolvedKernel =
         kernel ??
@@ -6427,12 +6790,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       if (resume != null && resume.id.trim().isNotEmpty) {
         markOrchestratorWorkerSession(resume.id);
       }
-    }
-    if (parentSessionId != null && parentSessionId.isNotEmpty) {
-      _orchestratorParentByThread[thread] = parentSessionId;
-      if (resume != null && resume.id.trim().isNotEmpty) {
-        recordOrchestratorParentSession(resume.id, parentSessionId);
+      if (parentSessionId != null && parentSessionId.isNotEmpty) {
+        _orchestratorParentByThread[thread] = parentSessionId;
+        if (resume != null && resume.id.trim().isNotEmpty) {
+          recordOrchestratorParentSession(resume.id, parentSessionId);
+        }
       }
+    }
+    if (!persistModelChoice) {
+      _isolatedModelChoiceThreads.add(thread);
     }
     _add(thread);
     _listen(thread); // Opens it.
@@ -6770,8 +7136,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
 
   /// Whether [thread] is a delegated child conversation started via
   /// `session_new` (an attached child with `at == null`), excluding
-  /// user-initiated `/btw` side questions (which record the forked item id in
-  /// `at`), detached conversations, and children whose parent is gone.
+  /// user-initiated `/btw` side questions (which record a non-null `at`).
   bool isDelegatedChildThread(AgentThread thread) {
     if (_pendingAsides[thread] case (:final parent, from: _)) {
       return _threads.contains(parent);
@@ -6854,6 +7219,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     }
     final (childId, parentId) = (child.id, parent.id);
     if (childId != null && parentId != null) {
+      if (_wouldCreateAsideCycle(childId, parentId)) return;
       _pendingAsides.remove(child);
       _asides[childId] = (
         parent: parentId,
@@ -6864,6 +7230,27 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     } else {
       _pendingAsides[child] = (parent: parent, from: from);
     }
+    notifyListeners();
+  }
+
+  /// Attaches [child] as a user-opened `/btw` side conversation (`at != null`)
+  /// in unit/widget tests so sidebar nesting tests exercise visible `/btw`
+  /// entries rather than hidden AI-delegated `attachChild` entries.
+  @visibleForTesting
+  void attachSideForTesting(
+    AgentThread child,
+    AgentThread from, {
+    required String at,
+  }) {
+    final parent = parentOf(from) ?? from;
+    final childId = child.id;
+    final parentId = parent.id;
+    if (childId == null ||
+        parentId == null ||
+        _wouldCreateAsideCycle(childId, parentId)) {
+      return;
+    }
+    _asides[childId] = (parent: parentId, from: from.id ?? parentId, at: at);
     notifyListeners();
   }
 
@@ -6878,8 +7265,10 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
       final root = parentOf(parent) ?? parent;
       if (root.id case final parentId?) {
         _pendingAsides.remove(thread);
-        _asides[id] = (parent: parentId, from: from.id ?? parentId, at: null);
-        saved = true;
+        if (!_wouldCreateAsideCycle(id, parentId)) {
+          _asides[id] = (parent: parentId, from: from.id ?? parentId, at: null);
+          saved = true;
+        }
       }
     }
     for (final entry in [..._pendingAsides.entries]) {
@@ -6891,12 +7280,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
         final root = parentOf(entry.value.parent) ?? entry.value.parent;
         if (root.id case final parentId?) {
           _pendingAsides.remove(child);
-          _asides[childId] = (
-            parent: parentId,
-            from: entry.value.from.id ?? parentId,
-            at: null,
-          );
-          saved = true;
+          if (!_wouldCreateAsideCycle(childId, parentId)) {
+            _asides[childId] = (
+              parent: parentId,
+              from: entry.value.from.id ?? parentId,
+              at: null,
+            );
+            saved = true;
+          }
         }
       }
     }
@@ -6937,7 +7328,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     final parent = parentOf(from) ?? from;
     final (parentId, fromId) = (parent.id, from.id);
     if (parentId == null || fromId == null) return null;
-    final at = from.session.forkEndsAt;
+    final at = from.session.forkEndsAt ?? '';
     final firstLine = question.text.trim().split('\n').first;
     final aside = await _fork(
       from,
@@ -7043,11 +7434,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _snapshots.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
     _orchestratorWorkerThreads.remove(thread);
+    _isolatedModelChoiceThreads.remove(thread);
     _orchestratorParentByThread.remove(thread);
     _workerDirectWatchReady.remove(thread);
     _seenWorkerUserMessageKeys.remove(thread);
     _pendingAsides.remove(thread);
     _pendingAsides.removeWhere((_, value) => identical(value.parent, thread));
+    if (identical(_pendingOrchestratorPanelThread, thread)) {
+      _pendingOrchestratorPanelThread = null;
+    }
     _threads.remove(thread);
     _leave(thread);
     _closeIdeChats(thread);
@@ -7308,9 +7703,13 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   }
 
   void setArchived(AgentThread thread, bool archived) {
-    // Its asides with it: first, so the one shown gives way to it.
+    // Its asides and owned hidden workers with it: first, so the one shown
+    // gives way to it.
     for (final aside in asidesOf(thread)) {
       _setArchived(aside, archived);
+    }
+    for (final worker in _hiddenWorkersOf(thread)) {
+      _setArchived(worker, archived);
     }
     _setArchived(thread, archived);
     notifyListeners();
@@ -7357,11 +7756,15 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   /// Deletes [thread]: stops its agent, and once it has stopped, deletes
   /// the session its kernel kept (deleting it again does nothing).
   void delete(AgentThread thread) {
-    // Its asides with it.
+    // Its asides and owned hidden workers with it.
     final asides = asidesOf(thread);
+    final workers = _hiddenWorkersOf(thread);
     if (!_delete(thread)) return;
     for (final aside in asides) {
       _delete(aside);
+    }
+    for (final worker in workers) {
+      _delete(worker);
     }
     notifyListeners();
   }
@@ -7402,10 +7805,14 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
     _snapshots.remove(thread);
     _turnsRun.remove(thread);
     _orchestratorWorkerThreads.remove(thread);
+    _isolatedModelChoiceThreads.remove(thread);
     _orchestratorParentByThread.remove(thread);
     _workerDirectWatchReady.remove(thread);
     _seenWorkerUserMessageKeys.remove(thread);
     if (_draftKeys.remove(thread) case final key?) _forgetDraft(key);
+    if (identical(_pendingOrchestratorPanelThread, thread)) {
+      _pendingOrchestratorPanelThread = null;
+    }
     _threads.remove(thread);
     // Its project's last agent gone, the project stays listed: no catalog
     // lists a folder with no sessions (see [_folders]). A remote one is
@@ -7566,6 +7973,7 @@ class Workspace extends ChangeNotifier implements ColorThemeStorage {
   @override
   void dispose() {
     _disposed = true;
+    _pendingOrchestratorPanelThread = null;
     // Not done, then: nothing of them changed (see [_later]).
     for (final timer in _waiting) {
       timer.cancel();

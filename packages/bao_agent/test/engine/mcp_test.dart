@@ -4,7 +4,6 @@ import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart';
 import 'package:bao_agent/src/mcp/jsonrpc.dart';
-import 'package:bao_agent/src/mcp/mcp_manager.dart';
 import 'package:bao_agent/src/mcp/transports.dart';
 import 'package:bao_agent/src/tools/mcp_tools.dart';
 import 'package:crypto/crypto.dart';

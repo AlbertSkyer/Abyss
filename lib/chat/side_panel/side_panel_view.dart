@@ -61,6 +61,8 @@ import '../../theme/theme_surface_style.dart';
 import '../../theme/workbench_theme.dart' show themeColors;
 import '../../usage/ui/conversation_usage_view.dart';
 import '../../usage/usage_ledger.dart';
+import '../../orchestrator/orchestrator_board.dart' show OrchestratorMemberView;
+import '../../orchestrator/ui/orchestrator_side_panel.dart';
 import '../chat_session.dart';
 import '../widgets/code_citation.dart' show CodeColorizer;
 import '../widgets/plan_start.dart';
@@ -560,6 +562,8 @@ class AgentSidePanelView extends StatelessWidget {
     this.worktreesOf,
     this.onAddFolder,
     this.onRemoveFolder,
+    this.onOpenOrchestratorMember,
+    this.onOpenOrchestratorCoordinator,
     this.titleBarInset = 0,
     this.leading,
     this.windowTitleBar = true,
@@ -620,6 +624,15 @@ class AgentSidePanelView extends StatelessWidget {
   /// IDE's explorer has them.
   final VoidCallback? onAddFolder;
   final ValueChanged<String>? onRemoveFolder;
+
+  /// Opens an orchestrator worker conversation (for example as a second-level
+  /// conversation inside the coordinator pane without switching or refreshing
+  /// the side panel). Falls back to [SessionLinks] when omitted.
+  final ValueChanged<OrchestratorMemberView>? onOpenOrchestratorMember;
+
+  /// Returns to the coordinator conversation when the coordinator itself is
+  /// clicked in the Orchestrator board or graph.
+  final VoidCallback? onOpenOrchestratorCoordinator;
 
   bool get _isWorkspace => workspaceName != null;
 
@@ -720,23 +733,28 @@ class AgentSidePanelView extends StatelessWidget {
     builder: (context, _) {
       final tabs = panel.tabsOf(_tabsKey);
       if (section case final page?) return _page(context, tabs, page);
+      final shown = panel.effectiveSection(
+        _tabsKey,
+        orchestratorAvailable: isOrchestratorSectionOffered(session),
+      );
       // Its pages' tabs on the window's color, along its top as the
       // conversation's title bar is; the page on a card under them.
       return IslandTabbedCard(
         tabsHeight: AppMetrics.titleBarHeight,
         color: AppColors.code,
         // The Git log its own cards.
-        card: tabs.shown != SidePanelSection.changes || _git == null,
+        card: shown != SidePanelSection.changes || _git == null,
         tabs: _SectionBar(
           panel: panel,
           session: session,
           tabs: tabs,
+          shown: shown,
           changes: _gits.fold(0, (sum, git) => sum + (git.state?.count ?? 0)),
           inset: titleBarInset,
           leading: leading,
           windowTitleBar: windowTitleBar,
         ),
-        body: _page(context, tabs, tabs.shown),
+        body: _page(context, tabs, shown),
       );
     },
   );
@@ -752,6 +770,13 @@ class AgentSidePanelView extends StatelessWidget {
     SidePanelSection.usage => ConversationUsageView(
       key: ValueKey(('page', SidePanelSection.usage, session)),
       session: session,
+    ),
+    SidePanelSection.orchestrator => OrchestratorSidePanel(
+      key: ValueKey(('page', SidePanelSection.orchestrator, session)),
+      runtime: session.orchestratorOrNull,
+      stateKey: session,
+      onOpenMember: onOpenOrchestratorMember,
+      onOpenCoordinator: onOpenOrchestratorCoordinator,
     ),
     SidePanelSection.plan =>
       tabs.plan == null
@@ -1559,17 +1584,19 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => Codicons.sourceControl,
     SidePanelSection.terminal => Codicons.terminal,
     SidePanelSection.usage => SvgIcons.usage,
+    SidePanelSection.orchestrator => SvgIcons.swarm,
     SidePanelSection.plan => Codicons.checklist,
     SidePanelSection.ports => Codicons.plug,
     SidePanelSection.agents => Codicons.hubot,
   };
 
-  /// The command that shows it; none for the plan's, there only at times.
+  /// The command that shows it; none for dynamic sections, there only at times.
   String? get command => switch (this) {
     SidePanelSection.files => ChatCommandIds.sidePanelFiles,
     SidePanelSection.changes => ChatCommandIds.sidePanelChanges,
     SidePanelSection.terminal => ChatCommandIds.sidePanelTerminal,
     SidePanelSection.usage => ChatCommandIds.sidePanelUsage,
+    SidePanelSection.orchestrator ||
     SidePanelSection.plan ||
     SidePanelSection.ports ||
     SidePanelSection.agents => null,
@@ -1580,11 +1607,19 @@ extension SidePanelSectionUi on SidePanelSection {
     SidePanelSection.changes => context.l10n.sidePanelChanges,
     SidePanelSection.terminal => context.l10n.sidePanelTerminal,
     SidePanelSection.usage => context.l10n.sidePanelUsage,
+    SidePanelSection.orchestrator => context.l10n.sidePanelOrchestrator,
     SidePanelSection.plan => context.l10n.sidePanelPlan,
     SidePanelSection.ports => context.l10n.sidePanelPorts,
     SidePanelSection.agents => context.l10n.sidePanelAgents,
   };
 }
+
+/// Whether [session]'s Orchestrator board page is offered: whenever the
+/// conversation is in Orchestrator mode or has recorded/live orchestration
+/// activity.
+bool isOrchestratorSectionOffered(ChatSession? session) =>
+    session != null &&
+    (session.isOrchestratorSwarmActive || session.isOrchestratorMode);
 
 /// The SSH host of [session]'s project, whose ports its ports page lists;
 /// null for one of this machine's (or of WSL, whose are this machine's).
@@ -1641,6 +1676,8 @@ class SidePanelRail extends StatelessWidget {
               for (final entry in session!.agentTree)
                 if (session!.agentUnread(entry.agent)) entry,
             ].length,
+    SidePanelSection.orchestrator =>
+      session?.runningOrchestratorMemberCount ?? 0,
     SidePanelSection.files ||
     SidePanelSection.usage ||
     SidePanelSection.plan ||
@@ -1677,6 +1714,8 @@ class SidePanelRail extends StatelessWidget {
               if (section != SidePanelSection.usage || _usageOffered(session))
                 section,
             if (session?.agentTree.isNotEmpty ?? false) SidePanelSection.agents,
+            if (isOrchestratorSectionOffered(session))
+              SidePanelSection.orchestrator,
             if (_portsHost(session) != null) SidePanelSection.ports,
           ].indexed) ...[
             if (i > 0) const SizedBox(height: _gap),
@@ -1715,11 +1754,12 @@ class SidePanelRail extends StatelessWidget {
 /// The pages' bar, a strip of the editor's tabs: each page's icon and
 /// name (the icon alone where the panel is narrow), with a count of what
 /// is in it; then showing the lists and hiding the panel.
-class _SectionBar extends StatelessWidget {
+class _SectionBar extends StatefulWidget {
   const _SectionBar({
     required this.panel,
     required this.session,
     required this.tabs,
+    required this.shown,
     required this.changes,
     this.inset = 0,
     this.leading,
@@ -1728,6 +1768,7 @@ class _SectionBar extends StatelessWidget {
   final AgentSidePanel panel;
   final ChatSession session;
   final SidePanelTabs tabs;
+  final SidePanelSection shown;
 
   /// See [AgentSidePanelView.windowTitleBar].
   final bool windowTitleBar;
@@ -1748,28 +1789,14 @@ class _SectionBar extends StatelessWidget {
   /// Moving the panel and the close button, at the right.
   static const _actionsWidth = 2 * 22.0 + 2 + 6;
 
-  /// The pages there: the usage's once a call of the conversation is kept,
-  /// the plan's once there is one.
-  List<SidePanelSection> get _sections => [
-    for (final section in alwaysShownSections)
-      if (section != SidePanelSection.usage ||
-          _usageOffered(session, picked: tabs.section))
-        section,
-    // Only while the conversation has child agents (or it was picked).
-    if (session.agentTree.isNotEmpty || tabs.section == SidePanelSection.agents)
-      SidePanelSection.agents,
-    if (tabs.plan != null) SidePanelSection.plan,
-    if (_portsHost(session) != null) SidePanelSection.ports,
-  ];
-
-  /// What the tabs of [sections] take with their names (see
-  /// [_SectionTab]), with [counts] by page: more than that, they show only
-  /// their icons.
-  static double _fullWidth(
+  /// What the tabs of [sections] take (with their labels when ![compact], or
+  /// icon-only when [compact]), including [counts] badges and inter-tab gaps.
+  static double _tabsWidth(
     BuildContext context,
     List<SidePanelSection> sections,
-    Map<SidePanelSection, int> counts,
-  ) {
+    Map<SidePanelSection, int> counts, {
+    required bool compact,
+  }) {
     final inherited = DefaultTextStyle.of(context).style;
     final scaler = MediaQuery.textScalerOf(context);
     double measure(String text, TextStyle style) {
@@ -1784,16 +1811,17 @@ class _SectionBar extends StatelessWidget {
       return width;
     }
 
-    var width = 0.0;
+    var width = _SectionTab.spacing;
     for (final section in sections) {
-      // Its padding, icon, label and the room to the next (see
-      // [_SectionTab]).
+      // Its padding, icon, optional label, optional badge, and the room to
+      // the next tab (see [_SectionTab]).
       width +=
-          2 * _SectionTab.padding +
-          _SectionTab.iconSize +
-          _SectionTab.gap +
-          measure(section.label(context), _SectionTab.labelStyle) +
-          _SectionTab.spacing;
+          2 * _SectionTab.padding + _SectionTab.iconSize + _SectionTab.spacing;
+      if (!compact) {
+        width +=
+            _SectionTab.gap +
+            measure(section.label(context), _SectionTab.labelStyle);
+      }
       final count = counts[section] ?? 0;
       if (count > 0) {
         width +=
@@ -1808,73 +1836,162 @@ class _SectionBar extends StatelessWidget {
   }
 
   @override
+  State<_SectionBar> createState() => _SectionBarState();
+}
+
+class _SectionBarState extends State<_SectionBar> {
+  final _scroll = ScrollController();
+  final Map<SidePanelSection, GlobalKey> _keys = {};
+
+  /// The pages there: the usage's once a call of the conversation is kept,
+  /// the orchestrator's while active, the plan's once there is one.
+  List<SidePanelSection> get _sections => [
+    for (final section in alwaysShownSections)
+      if (section != SidePanelSection.usage ||
+          _usageOffered(widget.session, picked: widget.tabs.section))
+        section,
+    // Only while the conversation has child agents (or it was picked).
+    if (widget.session.agentTree.isNotEmpty ||
+        widget.tabs.section == SidePanelSection.agents)
+      SidePanelSection.agents,
+    if (isOrchestratorSectionOffered(widget.session))
+      SidePanelSection.orchestrator,
+    if (widget.tabs.plan != null) SidePanelSection.plan,
+    if (_portsHost(widget.session) != null) SidePanelSection.ports,
+  ];
+
+  @override
+  void initState() {
+    super.initState();
+    _reveal();
+  }
+
+  @override
+  void didUpdateWidget(_SectionBar oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.shown != widget.shown ||
+        !identical(oldWidget.session, widget.session)) {
+      _reveal();
+    }
+  }
+
+  void _reveal() => WidgetsBinding.instance.addPostFrameCallback((_) {
+    if (!mounted) return;
+    final target = _keys[widget.shown]?.currentContext;
+    if (target == null) return;
+    TabStripScroll.reveal(target);
+  });
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final l10n = context.l10n;
-    final running = session.terminalTasks
+    final running = widget.session.terminalTasks
         .where((task) => task.status == CommandStatus.running)
         .length;
     final unreadAgents = [
-      for (final entry in session.agentTree)
-        if (session.agentUnread(entry.agent)) entry,
+      for (final entry in widget.session.agentTree)
+        if (widget.session.agentUnread(entry.agent)) entry,
     ].length;
+    final orchestratorRunning = widget.session.runningOrchestratorMemberCount;
     // On macOS it is part of the window's top, as the conversation's title
     // bar beside it: its empty part drags the window, and a double click
     // there does what one on the system's title bar does.
     return TitleBarDoubleClick(
-      windowTitleBar: windowTitleBar,
+      windowTitleBar: widget.windowTitleBar,
       child: LayoutBuilder(
         builder: (context, constraints) {
           final sections = _sections;
-          final shown = tabs.shown;
-          final compact =
-              constraints.maxWidth <
-              _fullWidth(context, sections, {
-                    SidePanelSection.changes: changes,
-                    SidePanelSection.terminal: running,
-                    SidePanelSection.agents: unreadAgents,
-                  }) +
-                  _actionsWidth +
-                  inset +
-                  (leading == null ? 0 : _leadingWidth);
-          return Row(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              SizedBox(width: inset),
-              if (leading case final leading?) ...[
-                Center(child: leading),
-                const SizedBox(width: 6),
-              ],
-              // Flush with the card's edge, unless something is before.
-              if (inset > 0 || leading != null)
-                const SizedBox(width: IslandTab.lead),
-              for (final (i, section) in sections.indexed) ...[
-                if (i > 0)
-                  IslandTabSeparator(
-                    shown: shown != section && shown != sections[i - 1],
-                    width: _SectionTab.spacing,
-                  ),
-                _SectionTab(
+          final counts = {
+            SidePanelSection.changes: widget.changes,
+            SidePanelSection.terminal: running,
+            SidePanelSection.agents: unreadAgents,
+            SidePanelSection.orchestrator: orchestratorRunning,
+          };
+          final chromeWidth =
+              _SectionBar._actionsWidth +
+              widget.inset +
+              (widget.leading == null ? 0 : _SectionBar._leadingWidth) +
+              (widget.inset > 0 || widget.leading != null ? IslandTab.lead : 0);
+          final availableTabsWidth = math.max(
+            0.0,
+            constraints.maxWidth - chromeWidth,
+          );
+          final fullWidth = _SectionBar._tabsWidth(
+            context,
+            sections,
+            counts,
+            compact: false,
+          );
+          final compact = availableTabsWidth < fullWidth;
+          final shownWidth = compact
+              ? _SectionBar._tabsWidth(context, sections, counts, compact: true)
+              : fullWidth;
+          final scrollable = shownWidth + 2.0 > availableTabsWidth;
+          final tabWidgets = <Widget>[
+            for (final (i, section) in sections.indexed) ...[
+              if (i > 0)
+                IslandTabSeparator(
+                  shown:
+                      widget.shown != section &&
+                      widget.shown != sections[i - 1],
+                  width: _SectionTab.spacing,
+                ),
+              KeyedSubtree(
+                key: _keys.putIfAbsent(section, GlobalKey.new),
+                child: _SectionTab(
                   section: section,
-                  atStart: i == 0 && inset == 0 && leading == null,
-                  selected: shown == section,
+                  atStart:
+                      i == 0 && widget.inset == 0 && widget.leading == null,
+                  selected: widget.shown == section,
                   compact: compact,
                   count: switch (section) {
                     SidePanelSection.files ||
                     SidePanelSection.usage ||
                     SidePanelSection.plan ||
                     SidePanelSection.ports => 0,
-                    SidePanelSection.changes => changes,
+                    SidePanelSection.changes => widget.changes,
                     SidePanelSection.terminal => running,
-                    SidePanelSection.agents => [
-                      for (final entry in session.agentTree)
-                        if (session.agentUnread(entry.agent)) entry,
-                    ].length,
+                    SidePanelSection.agents => unreadAgents,
+                    SidePanelSection.orchestrator => orchestratorRunning,
                   },
-                  onTap: () => panel.showSection(session, section),
+                  onTap: () =>
+                      widget.panel.showSection(widget.session, section),
                 ),
+              ),
+            ],
+            const SizedBox(width: _SectionTab.spacing),
+          ];
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              SizedBox(width: widget.inset),
+              if (widget.leading case final leading?) ...[
+                Center(child: leading),
+                const SizedBox(width: 6),
               ],
-              const SizedBox(width: _SectionTab.spacing),
-              const Spacer(),
+              // Flush with the card's edge, unless something is before.
+              if (widget.inset > 0 || widget.leading != null)
+                const SizedBox(width: IslandTab.lead),
+              if (scrollable)
+                Expanded(
+                  child: TabStripScroll(
+                    controller: _scroll,
+                    child: Row(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: tabWidgets,
+                    ),
+                  ),
+                )
+              else ...[
+                ...tabWidgets,
+                const Spacer(),
+              ],
               // Where it, the sidebar and the conversations are.
               Center(
                 child: Builder(
@@ -1888,7 +2005,7 @@ class _SectionBar extends StatelessWidget {
                         showChatLayoutPicker(
                           context,
                           anchor: box.localToGlobal(Offset.zero) & box.size,
-                          panel: panel,
+                          panel: widget.panel,
                         ),
                       );
                     },
@@ -1903,7 +2020,7 @@ class _SectionBar extends StatelessWidget {
                     l10n.sidePanelHide,
                     ChatCommandIds.toggleSidePanel,
                   ),
-                  onPressed: () => panel.hideFor(session),
+                  onPressed: () => widget.panel.hideFor(widget.session),
                 ),
               ),
               const SizedBox(width: 2),

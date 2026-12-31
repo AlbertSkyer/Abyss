@@ -8,11 +8,17 @@
 #include <abyss_webview/abyss_web_view_plugin_c_api.h>
 
 #include "flutter/generated_plugin_registrant.h"
+#include "gpu_sentinel.h"
 #include "hang_watchdog.h"
 #include "log_folder.h"
 
 static_assert(AppWindows::kCloseMessage != hang_watchdog::kPingMessage);
 static_assert(VoiceAudioChannel::kDrainMessage != StashChannel::kRunMessage);
+static_assert(gpu_sentinel::kRestartMessage != hang_watchdog::kPingMessage);
+static_assert(gpu_sentinel::kRestartMessage != AppWindows::kCloseMessage);
+static_assert(gpu_sentinel::kRestartMessage != AppWindows::kQuitMessage);
+static_assert(gpu_sentinel::kRestartMessage != VoiceAudioChannel::kDrainMessage);
+static_assert(gpu_sentinel::kRestartMessage != StashChannel::kRunMessage);
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project,
                              std::vector<std::string> open_paths)
@@ -55,6 +61,7 @@ bool FlutterWindow::OnCreate() {
 
   // The data folder's logs\, which Flutter names (see log_folder.h).
   logs_ = log_folder::Listen(messenger);
+  gpu_sentinel::Start(GetHandle(), logs_.get());
 
   // Paths the app is asked to open (see open_requests.dart): those it was
   // started with first, then those a second copy of it hands this window
@@ -145,6 +152,7 @@ void FlutterWindow::OnDestroy() {
   }
   open_requests_ = nullptr;
   attention_ = nullptr;
+  gpu_sentinel::Stop();
   logs_ = nullptr;
   // Ended unasked (WM_ENDSESSION), Dart had no say: what it keeps running
   // is still there, the LAN broadcast first (LinkHost.stopAdvertising, from
@@ -188,6 +196,34 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
   if (message == hang_watchdog::kPingMessage) {
     hang_watchdog::Answer();
     return 0;
+  }
+
+  // Confirmed GPU device loss restart request from the native Win32 recovery
+  // dialog (see gpu_sentinel.h). Bypass Dart quit confirmation because the
+  // SwapChain is already dead and cannot display it.
+  if (message == gpu_sentinel::kRestartMessage) {
+    if (gpu_sentinel::RestartProcess()) {
+      ::DestroyWindow(hwnd);
+    }
+    return 0;
+  }
+
+  if (message == WM_TIMER && wparam == gpu_sentinel::kProbeTimer) {
+    if (::IsWindowVisible(hwnd) && !::IsIconic(hwnd)) {
+      gpu_sentinel::Probe("periodic");
+    }
+    return 0;
+  }
+
+  if (message == WM_ACTIVATE && LOWORD(wparam) != WA_INACTIVE &&
+      ::IsWindowVisible(hwnd)) {
+    gpu_sentinel::Probe("activate");
+  } else if (message == WM_DISPLAYCHANGE) {
+    gpu_sentinel::Probe("display change", /*force=*/true);
+  } else if (message == WM_POWERBROADCAST &&
+             (wparam == PBT_APMRESUMEAUTOMATIC ||
+              wparam == PBT_APMRESUMESUSPEND)) {
+    gpu_sentinel::Probe("power resume", /*force=*/true);
   }
 
   // Work the stash did in the background, to finish here.

@@ -19,6 +19,7 @@ import '../ide/ide_find_widget.dart';
 import '../ide/ide_hover.dart';
 import '../ide/ide_menu.dart';
 import '../ide/ide_motion.dart';
+import '../ide/ide_notifications.dart';
 import '../ide/selection_bubble.dart';
 import '../kernel/agent_kernel.dart' show KernelChoiceKind;
 import '../kernel/plugins/plugin_model_ref.dart'
@@ -77,6 +78,7 @@ import 'widgets/content_image.dart' show ChatImage, ChatImages;
 import 'widgets/fold_line.dart';
 import 'widgets/hover_builder.dart';
 import 'widgets/message_time.dart';
+import 'widgets/reply_image.dart';
 import 'widgets/turn_footer.dart';
 import 'widgets/user_message_bubble.dart';
 
@@ -240,6 +242,8 @@ typedef _SavedEditDraft = ({
 final Expando<Map<int, _SavedEditDraft>> _editDrafts = Expando(
   'chat history edit drafts',
 );
+
+enum _SelectionImageCopyState { idle, copying, copied }
 
 class _ChatHistoryViewState extends State<ChatHistoryView>
     with TickerProviderStateMixin, ChatKeyTarget {
@@ -1041,7 +1045,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
           if (_editingIndex case final editing? when editing >= resolved) {
             feed.editing = null;
             _editingIndex = _editingBaseline = _closingIndex = null;
+            _setEditorRevealValueSilent(1);
             _clearEditorScrollTracking();
+            _syncEditNotifiers(silent: true);
           }
         });
       }
@@ -1190,7 +1196,52 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     vsync: this,
     duration: _motionDuration,
     value: 1,
-  );
+  )..addStatusListener(_handleEditorRevealStatus);
+
+  /// Suppresses listener notifications while syncing edit state during
+  /// `initState`, `didUpdateWidget`, or an enclosing full `setState`.
+  bool _syncingEditSilent = false;
+
+  void _setEditorRevealValueSilent(double value) {
+    final wasSilent = _syncingEditSilent;
+    _syncingEditSilent = true;
+    try {
+      _editorReveal.stop();
+      _editorReveal.value = value;
+    } finally {
+      _syncingEditSilent = wasSilent;
+    }
+  }
+
+  void _handleEditorRevealStatus(AnimationStatus status) {
+    if (!mounted || _syncingEditSilent) return;
+    final morphing = _computeEditorMorphing();
+    if (_editorMorphing.value != morphing) {
+      _editorMorphing.value = morphing;
+    }
+  }
+
+  bool _computeEditorMorphing() => _editingIndex != null && _editorFrom != null
+      ? !_editorReveal.isCompleted
+      : _closingIndex != null;
+
+  void _syncEditNotifiers({bool silent = false}) {
+    final next = (
+      editingIndex: _editingIndex,
+      closingIndex: _closingIndex,
+      composerToken: _editingIndex == null && _closingIndex == null
+          ? null
+          : _editComposerKey,
+    );
+    final morphing = _computeEditorMorphing();
+    if (silent) {
+      _editState.setSilent(next);
+      _editorMorphing.setSilent(morphing);
+    } else {
+      _editState.value = next;
+      _editorMorphing.value = morphing;
+    }
+  }
 
   /// Whether the editor is kept in view during layout as it opens or grows:
   /// cleared once it has settled in view, or as soon as the user scrolls.
@@ -1239,7 +1290,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       AnimationController(vsync: this, duration: _motionDuration)
         ..addStatusListener((status) {
           if (status.isCompleted && _closingIndex != null) {
-            setState(() => _closingIndex = null);
+            _closingIndex = null;
+            _syncEditNotifiers();
             _finishClosingAfterMotion();
           }
         });
@@ -1413,6 +1465,16 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   double _editorHeight = 0;
+  final _SilentValueNotifier<double> _editorHeightNotifier =
+      _SilentValueNotifier(0);
+  final _SilentValueNotifier<_EditViewState> _editState = _SilentValueNotifier((
+    editingIndex: null,
+    closingIndex: null,
+    composerToken: null,
+  ));
+  final _SilentValueNotifier<bool> _editorMorphing = _SilentValueNotifier(
+    false,
+  );
   final Object _editorTapRegion = Object();
   GlobalKey<ChatComposerState> _editComposerKey = GlobalKey();
   final ScrollController _viewerScroll = ScrollController();
@@ -1683,6 +1745,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _editingText = item.text;
     _editingImages = item.images;
     _editingBaseline = null;
+    _editorFrom = null;
+    _setEditorRevealValueSilent(1);
     if (_editDrafts[_feed]?[editing.index] case final saved?
         when saved.initialContent != null && saved.initialImages != null) {
       _editingBaseline = (
@@ -1690,6 +1754,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         images: saved.initialImages!,
       );
     }
+    _syncEditNotifiers(silent: true);
   }
 
   @override
@@ -1710,12 +1775,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _find.feed = widget.feed;
       // Another conversation: what was selected was in the one before.
       _selection.clear();
+      _resetBubbleImageState();
       _stickyKeys.clear();
       _stickyIndices = const {};
       _editingIndex = null;
       _editingBaseline = null;
       _closingIndex = null;
+      _editorFrom = null;
+      _editorHeight = 0;
+      _editorFromHeight = 0;
+      _editorHeightNotifier.setSilent(0);
+      _setEditorRevealValueSilent(1);
       _clearEditorScrollTracking();
+      _syncEditNotifiers(silent: true);
       _foldOpen.clear();
       _foldSummaries.clear();
       _liveFoldSummaries.clear();
@@ -1834,6 +1906,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _autoScroll?.dispose();
     _letGo();
     _editorMoved.dispose();
+    _editorHeightNotifier.dispose();
+    _editState.dispose();
+    _editorMorphing.dispose();
     _editorReveal.dispose();
     _editorClose.dispose();
     _viewerScroll.dispose();
@@ -1844,6 +1919,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _bubble.dispose();
     _bubbleLinkTimer?.cancel();
     _bubbleLink.dispose();
+    _bubbleImageTimer?.cancel();
+    _bubbleImageState.dispose();
     _inertSelection.dispose();
     _listController.dispose();
     _scrollController.dispose();
@@ -2043,6 +2120,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (_keepWrap case final keep?) keep.index += count;
     if (_editingIndex case final index?) _editingIndex = index + count;
     if (_closingIndex case final index?) _closingIndex = index + count;
+    _syncEditNotifiers(silent: true);
     if (_feed.editing case (:final index, :final draft)) {
       _feed.editing = (index: index + count, draft: draft);
     }
@@ -3218,6 +3296,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
               enabled: selected,
               onSelected: _copySelection,
             ),
+            if (selected)
+              IdeMenuAction(
+                l10n.turnCopyAsImage,
+                onSelected: () =>
+                    unawaited(_copySelectionAsImage(fromBubble: false)),
+              ),
             if (selectedLink case final link?)
               IdeMenuAction(
                 l10n.chatOpenLink,
@@ -3269,6 +3353,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   /// The link the bar's Open button opens, when what is selected is one.
   final ValueNotifier<Uri?> _bubbleLink = ValueNotifier(null);
 
+  /// Copy-as-Image button feedback state in the floating selection bar.
+  final ValueNotifier<_SelectionImageCopyState> _bubbleImageState =
+      ValueNotifier(_SelectionImageCopyState.idle);
+  Timer? _bubbleImageTimer;
+  int _bubbleImageGen = 0;
+
   /// Delays parsing [_bubbleLink] during active drags so moving the pointer
   /// does not walk the item's RenderObject subtree every frame.
   Timer? _bubbleLinkTimer;
@@ -3309,7 +3399,80 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _bubbleLinkTimer?.cancel();
     _bubbleLinkTimer = null;
     _bubbleLinkStale = false;
+    _resetBubbleImageState();
     _bubble.value = 0;
+  }
+
+  void _resetBubbleImageState() {
+    _bubbleImageGen++;
+    _bubbleImageTimer?.cancel();
+    _bubbleImageTimer = null;
+    if (_bubbleImageState.value != _SelectionImageCopyState.idle) {
+      _bubbleImageState.value = _SelectionImageCopyState.idle;
+    }
+  }
+
+  double? _selectionImageWidth() {
+    final list = _listKey.currentContext?.findRenderObject() as RenderBox?;
+    if (list == null || !list.attached || !list.hasSize) return null;
+    final width = _columnIn(list.size.width).width;
+    return width > 0 ? width : null;
+  }
+
+  Future<void> _copySelectionAsImage({required bool fromBubble}) async {
+    if (fromBubble &&
+        _bubbleImageState.value == _SelectionImageCopyState.copying) {
+      return;
+    }
+    final notifications = IdeNotificationsScope.maybeOf(context);
+    final failedText = context.l10n.chatCopyAsImageFailed;
+    final blocks = resolveSelectionImageBlocks(
+      selected: _selection.selectedItemBlocks(),
+      itemCount: _feed.itemCount,
+      itemAt: _shownAt,
+      rowAt: _rowAt,
+      isExpanded: _isExpanded,
+      isFoldOpen: _isFoldOpen,
+      summaryOf: _summaryOf,
+      isHistoricalTodo: _folds.isSupersededTodo,
+      isLiveTodo: _folds.isLiveTodo,
+    );
+    if (blocks.isEmpty) {
+      if (fromBubble) {
+        _hideBubble();
+      } else {
+        notifications?.notify(IdeSeverity.warning, failedText);
+      }
+      return;
+    }
+    final gen = ++_bubbleImageGen;
+    _bubbleImageTimer?.cancel();
+    _bubbleImageTimer = null;
+    if (fromBubble) {
+      _bubbleImageState.value = _SelectionImageCopyState.copying;
+    }
+    final image = await renderSelectionBlocksImage(
+      context,
+      blocks,
+      contentWidth: _selectionImageWidth(),
+    );
+    if (!mounted || gen != _bubbleImageGen) return;
+    final ok = image != null && await writeReplyImageToClipboard(image);
+    if (!mounted || gen != _bubbleImageGen) return;
+    if (ok) {
+      if (fromBubble && _bubble.value != 0) {
+        _bubbleImageState.value = _SelectionImageCopyState.copied;
+        _bubbleImageTimer = Timer(const Duration(milliseconds: 900), () {
+          if (mounted && gen == _bubbleImageGen) _hideBubble();
+        });
+      } else {
+        _bubbleImageState.value = _SelectionImageCopyState.idle;
+      }
+      return;
+    }
+    _bubbleImageState.value = _SelectionImageCopyState.idle;
+    if (fromBubble) _hideBubble();
+    notifications?.notify(IdeSeverity.warning, failedText);
   }
 
   void _refreshBubbleLink() {
@@ -3335,6 +3498,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   void _selectionChanged() {
+    _resetBubbleImageState();
     if (!_selection.hasSelection || _selection.selectsAll) {
       _bubbleLinkTimer?.cancel();
       _bubbleLinkTimer = null;
@@ -3486,48 +3650,76 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                   },
                   child: PopIn(
                     // As the user's messages are: their fill and line.
-                    child: ValueListenableBuilder<Uri?>(
-                      valueListenable: _bubbleLink,
-                      builder: (context, link, _) => SelectionBubble(
-                        color: AppColors.bubbleFill,
-                        border: AppColors.bubbleBorder(),
-                        children: [
-                          SelectionBubbleButton(
-                            icon: SvgIcons.copy,
-                            label: l10n.commonCopy,
-                            color: color,
-                            hover: AppColors.bubbleHover,
-                            onTap: () {
-                              _copySelection();
-                              _hideBubble();
-                            },
-                          ),
-                          if (link != null)
+                    child: ListenableBuilder(
+                      listenable: Listenable.merge([
+                        _bubbleLink,
+                        _bubbleImageState,
+                      ]),
+                      builder: (context, _) {
+                        final link = _bubbleLink.value;
+                        final imageState = _bubbleImageState.value;
+                        final imageCopied =
+                            imageState == _SelectionImageCopyState.copied;
+                        final imageCopying =
+                            imageState == _SelectionImageCopyState.copying;
+                        return SelectionBubble(
+                          color: AppColors.bubbleFill,
+                          border: AppColors.bubbleBorder(),
+                          children: [
                             SelectionBubbleButton(
-                              icon: Codicons.linkExternal,
-                              label: l10n.chatOpenLink,
+                              icon: SvgIcons.copy,
+                              label: l10n.commonCopy,
                               color: color,
                               hover: AppColors.bubbleHover,
-                              onTap: () => _openSelectedLink(link),
+                              onTap: () {
+                                _copySelection();
+                                _hideBubble();
+                              },
                             ),
-                          if (widget.onQuote case final quote?)
                             SelectionBubbleButton(
-                              icon: SvgIcons.quote,
-                              label: l10n.chatQuote,
+                              icon: imageCopied
+                                  ? Codicons.check
+                                  : SvgIcons.image,
+                              label: imageCopied
+                                  ? l10n.turnCopied
+                                  : l10n.turnCopyAsImage,
                               color: color,
                               hover: AppColors.bubbleHover,
-                              onTap: () => _quoteSelection(quote),
+                              active: imageCopied,
+                              busy: imageCopying,
+                              onTap: imageCopying
+                                  ? null
+                                  : () => unawaited(
+                                      _copySelectionAsImage(fromBubble: true),
+                                    ),
                             ),
-                          if (widget.onQuoteAside case final aside?)
-                            SelectionBubbleButton(
-                              icon: SvgIcons.aside,
-                              label: l10n.chatQuoteAside,
-                              color: color,
-                              hover: AppColors.bubbleHover,
-                              onTap: () => _quoteSelection(aside),
-                            ),
-                        ],
-                      ),
+                            if (link != null)
+                              SelectionBubbleButton(
+                                icon: Codicons.linkExternal,
+                                label: l10n.chatOpenLink,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _openSelectedLink(link),
+                              ),
+                            if (widget.onQuote case final quote?)
+                              SelectionBubbleButton(
+                                icon: SvgIcons.quote,
+                                label: l10n.chatQuote,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _quoteSelection(quote),
+                              ),
+                            if (widget.onQuoteAside case final aside?)
+                              SelectionBubbleButton(
+                                icon: SvgIcons.aside,
+                                label: l10n.chatQuoteAside,
+                                color: color,
+                                hover: AppColors.bubbleHover,
+                                onTap: () => _quoteSelection(aside),
+                              ),
+                          ],
+                        );
+                      },
                     ),
                   ),
                 )
@@ -3741,6 +3933,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         _feed.isStreaming && !_feed.isUnprompted && !_liveTurnFromAgent;
     _syncOrchestratorBinding();
     _refold();
+    if (_bubble.value != 0 && _pointerSelects) _bubbleStale = true;
     // Once folded: what of them is hidden takes no room.
     if (moved > 0) {
       // If prepending earlier history completed a split turn (or split quick
@@ -3791,9 +3984,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 _feed.itemAt(editing) is! UserMessageItem))) {
       _editingIndex = null;
       _editingBaseline = null;
+      _setEditorRevealValueSilent(1);
       _clearEditorScrollTracking();
       _feed.editing = null;
     }
+    _syncEditNotifiers();
     // Sending a message always brings the live turn into view.
     if (startedStreaming && sent) {
       _jumpToBottom();
@@ -3926,7 +4121,9 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     if (_editingIndex == index) return;
     _saveCurrentEditDraft();
     // Until the editor reports its height, hold the message's.
-    final laidOut = _laidOutItems().where((box) => _indexOf(box) == index);
+    final box = _laidOutItems()
+        .where((box) => _indexOf(box) == index)
+        .firstOrNull;
     if (_feed.canEditMessages) {
       final saved = _editDrafts[_feed]?[index];
       _feed.editing = (index: index, draft: saved?.draft ?? ComposerDraft());
@@ -3948,8 +4145,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     _revealEditor = true;
     _editorHeightMeasured = false;
     _editorOpenBottomGap = null;
-    if (laidOut.isNotEmpty && _scrollController.hasClients) {
-      final box = laidOut.first;
+    if (box != null && _scrollController.hasClients) {
       final viewport = RenderAbstractViewport.maybeOf(box);
       if (viewport != null) {
         _editorOpenBottomGap =
@@ -3957,31 +4153,51 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
             viewport.getOffsetToReveal(box, 1).offset;
       }
     }
-    setState(() {
+    final previousEditing = _editingIndex;
+    final needsRowSync =
+        _isHidden(index) ||
+        (previousEditing != null && _isHidden(previousEditing));
+    final initialHeight = box == null
+        ? 0.0
+        : math.max(
+            0.0,
+            box.size.height - _gapBefore(index) - _userHeaderExtent(index),
+          );
+    final editorFrom = box == null ? null : UserMessageBubble.frameIn(box);
+    // Stuck to the top, it takes the place of the message's copy there, in
+    // one go: nothing moves under it to follow.
+    final immediate =
+        MediaQuery.disableAnimationsOf(context) || _scrolledPast(index);
+
+    void apply() {
       _closingIndex = null;
       _editingIndex = index;
       _editingText = item.text;
       _editingImages = item.images;
       _editingBaseline = null;
       _editComposerKey = GlobalKey();
-      _editorHeight = _editorFromHeight = laidOut.isEmpty
-          ? 0
-          : math.max(
-              0.0,
-              laidOut.first.size.height -
-                  _gapBefore(index) -
-                  _userHeaderExtent(index),
-            );
-      _editorFrom = laidOut.isEmpty
-          ? null
-          : UserMessageBubble.frameIn(laidOut.first);
-    });
-    // Stuck to the top, it takes the place of the message's copy there, in
-    // one go: nothing moves under it to follow.
-    if (MediaQuery.disableAnimationsOf(context) || _scrolledPast(index)) {
-      _editorReveal.value = 1;
+      _editorHeight = _editorFromHeight = initialHeight;
+      _editorHeightNotifier.setSilent(initialHeight);
+      _editorFrom = editorFrom;
+      _setEditorRevealValueSilent(immediate ? 1 : 0);
+    }
+
+    if (needsRowSync) {
+      setState(() {
+        apply();
+        _syncEditNotifiers(silent: true);
+      });
     } else {
-      _editorReveal.forward(from: 0);
+      apply();
+      _syncEditNotifiers();
+    }
+    _editorMoved.value++;
+    if (!immediate) {
+      _editorReveal.animateWith(
+        _EditorRevealSimulation(
+          _motionDuration.inMicroseconds / Duration.microsecondsPerSecond,
+        ),
+      );
     }
   }
 
@@ -4086,11 +4302,23 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       }
       _followAfterClose = followAfter;
       _editorReveal.stop();
-      setState(() {
+      final needsRowSync = _isHidden(index);
+      void apply() {
         _editingIndex = null;
         _closingIndex = close ? index : null;
         _closingFrom = _editorOpened;
-      });
+      }
+
+      if (needsRowSync) {
+        setState(() {
+          apply();
+          _syncEditNotifiers(silent: true);
+        });
+      } else {
+        apply();
+        _syncEditNotifiers();
+      }
+      _editorMoved.value++;
       if (close) {
         _editorClose.forward(from: 0);
       } else {
@@ -4113,7 +4341,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
     _editorHeightMeasured = true;
     _revealEditor = true;
-    setState(() => _editorHeight = height);
+    _editorHeight = height;
+    _editorHeightNotifier.value = height;
     _editorMoved.value++;
   }
 
@@ -4497,114 +4726,125 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
 
   Widget _buildEditorLayer(int index) {
     final closing = _editingIndex == null;
-    return Positioned.fill(
+    final morphTarget = _editorFrom != null;
+    // The editor's text area scrolls on its own. It is not inside the list,
+    // so its scroll notifications would reach the history's scrollbar as
+    // if they were the list's (depth 0) and move its thumb: keep them here.
+    return NotificationListener<ScrollNotification>(
       key: const ValueKey('editor'),
-      // The editor's text area scrolls on its own. It is not inside the list,
-      // so its scroll notifications would reach the history's scrollbar as
-      // if they were the list's (depth 0) and move its thumb: keep them here.
-      child: NotificationListener<ScrollNotification>(
+      onNotification: (_) => true,
+      child: NotificationListener<ScrollMetricsNotification>(
         onNotification: (_) => true,
-        child: NotificationListener<ScrollMetricsNotification>(
-          onNotification: (_) => true,
-          child: ClipRect(
-            child: _StickyFollower(
-              top: _editorTop,
-              repaint: Listenable.merge([
-                _scrollController,
-                _editorMoved,
-                _editorReveal,
-                _editorClose,
-              ]),
-              child: Align(
-                alignment: Alignment.topCenter,
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: _gutter),
-                  child: ChatColumn(
-                    maxWidth: widget.maxContentWidth,
-                    right: _columnRight,
-                    left: _columnLeft,
-                    room: _room,
-                    roomFrom: ChatMinimap.roomFrom,
-                    roomRight: _roomRight,
-                    // Opening, the message's frame grows into the editor's;
-                    // without one, as much of it as its placeholder has room
-                    // for. It does not cover what is below it yet.
-                    child: AnimatedBuilder(
-                      animation: Listenable.merge([
-                        _editorReveal,
-                        _editorClose,
-                      ]),
-                      builder: (context, child) => _editorFrom != null
-                          ? UserMessageEditMorph(
-                              from: _editorFrom!,
-                              progress: closing
-                                  ? _closingFrom *
-                                        (1 -
-                                            _motionCurve.transform(
-                                              _editorClose.value,
-                                            ))
-                                  : _editorOpened,
-                              closing: closing,
-                              border: _feed.canEditMessages
-                                  ? AppColors.bubbleBorder(focused: true)
-                                  : AppColors.bubbleBorder(),
-                              child: child,
-                            )
-                          : ClipRect(
-                              clipper: _RevealClipper(_editorShownHeight),
-                              clipBehavior: _editorReveal.isCompleted
-                                  ? Clip.none
-                                  : Clip.hardEdge,
-                              child: child,
-                            ),
-                      child: _SizeReporter(
-                        // Its own for each message opened: the one before's
-                        // editor (closed by the same press) is still here;
-                        // were it as tall as this one, its height reported
-                        // already, the placeholder would keep the message's.
-                        key: ObjectKey(_editComposerKey),
-                        onSize: (size) => _setEditorHeight(size.height),
-                        // Closing, it is only to be seen.
-                        child: IgnorePointer(
-                          ignoring: closing,
-                          child: ExcludeFocus(
-                            excluding: closing,
-                            child: Listener(
-                              // The editor takes focus itself; see _handlePointerDown.
-                              onPointerDown: (_) => _pressInEditor = true,
-                              // The editor is not in the list: pass the wheel on.
-                              onPointerSignal: _forwardWheel,
-                              onPointerPanZoomStart: _startForwardedPan,
-                              onPointerPanZoomUpdate: _updateEditorPan,
-                              onPointerPanZoomEnd: _endForwardedPan,
-                              child: TapRegion(
-                                groupId: _editorTapRegion,
-                                onTapOutside: _handleTapOutsideEditor,
-                                child: !_feed.canEditMessages
-                                    ? UserMessageViewer(
-                                        text: _editingText,
-                                        images: _editingImages,
-                                        controller: _viewerScroll,
-                                        onClose: _cancelEditing,
-                                      )
-                                    : ChatComposer(
-                                        key: _editComposerKey,
-                                        // Only a session's own messages are edited.
-                                        session: _feed as ChatSession,
-                                        initialText: _editingText,
-                                        initialImages: _editingImages,
-                                        draft: _feed.editing?.draft,
-                                        tapRegionGroupId: _editorTapRegion,
-                                        onSubmit: (message) => unawaited(
-                                          _submitEdit(index, message),
-                                        ),
-                                        onCancel: _cancelEditing,
-                                      ),
+        child: ClipRect(
+          child: _StickyFollower(
+            top: _editorTop,
+            repaint: Listenable.merge([
+              _scrollController,
+              _editorMoved,
+              _editorReveal,
+              _editorClose,
+            ]),
+            child: Align(
+              alignment: Alignment.topCenter,
+              child: Padding(
+                padding: EdgeInsets.symmetric(horizontal: _gutter),
+                child: ChatColumn(
+                  maxWidth: widget.maxContentWidth,
+                  right: _columnRight,
+                  left: _columnLeft,
+                  room: _room,
+                  roomFrom: ChatMinimap.roomFrom,
+                  roomRight: _roomRight,
+                  // Opening, the message's frame grows into the editor's;
+                  // without one, as much of it as its placeholder has room
+                  // for. It does not cover what is below it yet.
+                  child: AnimatedBuilder(
+                    animation: Listenable.merge([
+                      _editorReveal,
+                      _editorClose,
+                      if (!morphTarget) _editorHeightNotifier,
+                    ]),
+                    builder: (context, child) => morphTarget
+                        ? UserMessageEditMorph(
+                            from: _editorFrom!,
+                            progress: closing
+                                ? _closingFrom *
+                                      (1 -
+                                          _motionCurve.transform(
+                                            _editorClose.value,
+                                          ))
+                                : _editorOpened,
+                            closing: closing,
+                            border: _feed.canEditMessages
+                                ? AppColors.bubbleBorder(focused: true)
+                                : AppColors.bubbleBorder(),
+                            child: child,
+                          )
+                        : ClipRect(
+                            clipper: _RevealClipper(_editorShownHeight),
+                            clipBehavior: _editorReveal.isCompleted
+                                ? Clip.none
+                                : Clip.hardEdge,
+                            child: child,
+                          ),
+                    child: ListenableBuilder(
+                      listenable: _editorMorphing,
+                      builder: (context, _) {
+                        final morphing = _editorMorphing.value;
+                        return OpticalRepaintBoundary(
+                          enabled: morphing,
+                          child: _SizeReporter(
+                            // Its own for each message opened: the one before's
+                            // editor (closed by the same press) is still here;
+                            // were it as tall as this one, its height reported
+                            // already, the placeholder would keep the message's.
+                            key: ObjectKey(_editComposerKey),
+                            onSize: (size) => _setEditorHeight(size.height),
+                            // Closing, it is only to be seen.
+                            child: IgnorePointer(
+                              ignoring: closing,
+                              child: ExcludeFocus(
+                                excluding: closing,
+                                child: Listener(
+                                  // The editor takes focus itself; see _handlePointerDown.
+                                  onPointerDown: (_) => _pressInEditor = true,
+                                  // The editor is not in the list: pass the wheel on.
+                                  onPointerSignal: _forwardWheel,
+                                  onPointerPanZoomStart: _startForwardedPan,
+                                  onPointerPanZoomUpdate: _updateEditorPan,
+                                  onPointerPanZoomEnd: _endForwardedPan,
+                                  child: TapRegion(
+                                    groupId: _editorTapRegion,
+                                    onTapOutside: _handleTapOutsideEditor,
+                                    child: !_feed.canEditMessages
+                                        ? UserMessageViewer(
+                                            text: _editingText,
+                                            images: _editingImages,
+                                            controller: _viewerScroll,
+                                            onClose: _cancelEditing,
+                                          )
+                                        : ChatComposer(
+                                            key: _editComposerKey,
+                                            // Only a session's own messages are edited.
+                                            session: _feed as ChatSession,
+                                            initialText: _editingText,
+                                            initialImages: _editingImages,
+                                            draft: _feed.editing?.draft,
+                                            tapRegionGroupId: _editorTapRegion,
+                                            suppressShadows:
+                                                morphTarget && morphing,
+                                            onSubmit: (message) => unawaited(
+                                              _submitEdit(index, message),
+                                            ),
+                                            onCancel: _cancelEditing,
+                                          ),
+                                  ),
+                                ),
                               ),
                             ),
                           ),
-                        ),
-                      ),
+                        );
+                      },
                     ),
                   ),
                 ),
@@ -4726,6 +4966,8 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
       _editingIndex = null;
       _editingBaseline = null;
       _closingIndex = null;
+      _setEditorRevealValueSilent(1);
+      _syncEditNotifiers(silent: true);
       // Everything after the message is replaced; so are its steps.
       _expanded.removeWhere((i, _) => i > index);
       _foldOpen.removeWhere((key, _) => key.$2 > index);
@@ -4743,33 +4985,48 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     }
   }
 
-  /// Row [index] of the list: [child] in the column, [gap] below the row
-  /// before it.
-  Widget _row(int index, {required double gap, required Widget child}) =>
-      ChatColumn(
-        maxWidth: widget.maxContentWidth,
-        right: _columnRight,
-        left: _columnLeft,
-        room: _room,
-        roomFrom: ChatMinimap.roomFrom,
-        roomRight: _roomRight,
-        child: Padding(
-          // All but the user's messages a little narrower than those.
-          padding: EdgeInsets.only(
-            top: gap,
-            left: _insetOf(index),
-            right: _insetOf(index),
-          ),
-          child: ChatFindRow(
-            index: index,
-            child: _HeightMotion(
-              motion: _motions[index] ?? 0,
-              fromNothing: _entering.contains(index),
-              child: child,
-            ),
-          ),
+  /// Row [index] of the list: [buildChild] in the column, [gap] below the row
+  /// before it. Human prompt rows listen selectively to [_editState] so
+  /// entering or leaving edit mode rebuilds only the targeted row instead of
+  /// every visible item in the history list.
+  Widget _row(
+    int index, {
+    required double gap,
+    required Widget Function() buildChild,
+    bool editTarget = false,
+  }) {
+    Widget motion() => _HeightMotion(
+      motion: _motions[index] ?? 0,
+      fromNothing: _entering.contains(index),
+      child: buildChild(),
+    );
+    return ChatColumn(
+      maxWidth: widget.maxContentWidth,
+      right: _columnRight,
+      left: _columnLeft,
+      room: _room,
+      roomFrom: ChatMinimap.roomFrom,
+      roomRight: _roomRight,
+      child: Padding(
+        // All but the user's messages a little narrower than those.
+        padding: EdgeInsets.only(
+          top: gap,
+          left: _insetOf(index),
+          right: _insetOf(index),
         ),
-      );
+        child: ChatFindRow(
+          index: index,
+          child: editTarget
+              ? _EditTargetRow(
+                  index: index,
+                  editState: _editState,
+                  builder: (_) => motion(),
+                )
+              : motion(),
+        ),
+      ),
+    );
+  }
 
   // --- Rows ------------------------------------------------------------------
   //
@@ -4882,8 +5139,11 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
   }
 
   /// Row [index], folded away while it shrinks to nothing (see [_leaving]).
-  Widget _hiddenRow(int index) =>
-      _row(index, gap: 0, child: const SizedBox(width: double.infinity));
+  Widget _hiddenRow(int index) => _row(
+    index,
+    gap: 0,
+    buildChild: () => const SizedBox(width: double.infinity),
+  );
 
   double _insetOf(int index) => switch (_feed.itemAt(index)) {
     UserMessageItem(fromAgent: null) => 0,
@@ -4909,7 +5169,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
     };
     if (index == _editingIndex) {
       final placeholder = AnimatedBuilder(
-        animation: _editorReveal,
+        animation: Listenable.merge([_editorReveal, _editorHeightNotifier]),
         builder: (context, _) =>
             SizedBox(key: _editorPlaceholderKey, height: _editorShownHeight),
       );
@@ -4977,20 +5237,23 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
         },
         onSetGoal: widget.onSetGoal,
       );
-      shown = switch (item) {
-        // Meanwhile over the item it gave way to.
-        LiveStatusItem() when _handoffIndex != null => const SizedBox(
-          width: double.infinity,
-        ),
-        LiveStatusItem() => view,
-        _ => _Appear(
-          key: ValueKey(('appear', index)),
-          appear: _appearing.contains(index),
-          onShown: () => _appearing.remove(index),
-          ghost: index == _handoffIndex ? _statusGhost(index) : null,
-          child: view,
-        ),
-      };
+      shown = ChatSelectionBlock(
+        tag: ChatSelectionPart.itemBody,
+        child: switch (item) {
+          // Meanwhile over the item it gave way to.
+          LiveStatusItem() when _handoffIndex != null => const SizedBox(
+            width: double.infinity,
+          ),
+          LiveStatusItem() => view,
+          _ => _Appear(
+            key: ValueKey(('appear', index)),
+            appear: _appearing.contains(index),
+            onShown: () => _appearing.remove(index),
+            ghost: index == _handoffIndex ? _statusGhost(index) : null,
+            child: view,
+          ),
+        },
+      );
     }
     return _selectable(
       index,
@@ -5004,36 +5267,42 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 children: [
                   ?dateDivider,
                   if (row.work case StepFold(:final worked?) && final fold) ...[
-                    () {
-                      final summary = _summaryOf(fold);
-                      return WorkFoldLine(
-                        worked: worked,
-                        stopped: fold.stopped,
-                        tally: summary.tally,
-                        edits: summary.edits,
-                        images: summary.images,
-                        imageFiles: summary.imageFiles,
-                        webIcons: summary.webIcons,
-                        expanded: _isFoldOpen(fold),
-                        onToggle: () => _toggleFold(fold),
-                      );
-                    }(),
+                    ChatSelectionBlock(
+                      tag: ChatSelectionPart.workFold,
+                      child: () {
+                        final summary = _summaryOf(fold);
+                        return WorkFoldLine(
+                          worked: worked,
+                          stopped: fold.stopped,
+                          tally: summary.tally,
+                          edits: summary.edits,
+                          images: summary.images,
+                          imageFiles: summary.imageFiles,
+                          webIcons: summary.webIcons,
+                          expanded: _isFoldOpen(fold),
+                          onToggle: () => _toggleFold(fold),
+                        );
+                      }(),
+                    ),
                     // Words under it stand apart, as under any step.
                     if (row.steps == null && row.item && !_isStepRow(item))
                       const SizedBox(height: 10),
                   ],
                   if (row.steps case final fold?)
-                    () {
-                      final summary = _summaryOf(fold);
-                      return StepsFoldLine(
-                        tally: summary.tally,
-                        images: summary.images,
-                        imageFiles: summary.imageFiles,
-                        webIcons: summary.webIcons,
-                        expanded: _isFoldOpen(fold),
-                        onToggle: () => _toggleFold(fold),
-                      );
-                    }(),
+                    ChatSelectionBlock(
+                      tag: ChatSelectionPart.stepsFold,
+                      child: () {
+                        final summary = _summaryOf(fold);
+                        return StepsFoldLine(
+                          tally: summary.tally,
+                          images: summary.images,
+                          imageFiles: summary.imageFiles,
+                          webIcons: summary.webIcons,
+                          expanded: _isFoldOpen(fold),
+                          onToggle: () => _toggleFold(fold),
+                        );
+                      }(),
+                    ),
                   ?shown,
                   ?footer,
                 ],
@@ -5608,7 +5877,12 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                                   : _row(
                                                       index,
                                                       gap: _gapBefore(index),
-                                                      child: _buildItem(index),
+                                                      editTarget:
+                                                          _isHumanPrompt(
+                                                            _feed.itemAt(index),
+                                                          ),
+                                                      buildChild: () =>
+                                                          _buildItem(index),
                                                     ),
                                             );
                                           },
@@ -5624,22 +5898,34 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                               // the list is laid out (a conversation just opened
                               // has it from its first frame).
                               Positioned.fill(
-                                child: LayoutBuilder(
-                                  builder: (context, _) => Stack(
-                                    children: [
-                                      for (final index in {
-                                        ..._stickyIndices,
-                                        ?_topTurnMessage(),
-                                      })
-                                        if (index != _editingIndex &&
-                                            index < _feed.itemCount &&
-                                            _isHumanPrompt(_feed.itemAt(index)))
-                                          Positioned.fill(
-                                            key: ValueKey(('sticky', index)),
-                                            child: _buildSticky(index),
-                                          ),
-                                    ],
-                                  ),
+                                child: ListenableBuilder(
+                                  listenable: _editState,
+                                  builder: (context, _) {
+                                    final editState = _editState.value;
+                                    return LayoutBuilder(
+                                      builder: (context, _) => Stack(
+                                        children: [
+                                          for (final index in {
+                                            ..._stickyIndices,
+                                            ?_topTurnMessage(),
+                                          })
+                                            if (index !=
+                                                    editState.editingIndex &&
+                                                index < _feed.itemCount &&
+                                                _isHumanPrompt(
+                                                  _feed.itemAt(index),
+                                                ))
+                                              Positioned.fill(
+                                                key: ValueKey((
+                                                  'sticky',
+                                                  index,
+                                                )),
+                                                child: _buildSticky(index),
+                                              ),
+                                        ],
+                                      ),
+                                    );
+                                  },
                                 ),
                               ),
                               Positioned(
@@ -5647,13 +5933,19 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                                 left: 0,
                                 bottom: 12,
                                 child: Center(
-                                  child: _JumpToBottomButton(
-                                    visible:
-                                        _editingIndex == null &&
-                                        _closingIndex == null &&
-                                        !_shownAtBottom &&
-                                        _contentBelow,
-                                    onTap: _jumpToBottom,
+                                  child: ListenableBuilder(
+                                    listenable: _editState,
+                                    builder: (context, _) {
+                                      final editState = _editState.value;
+                                      return _JumpToBottomButton(
+                                        visible:
+                                            editState.editingIndex == null &&
+                                            editState.closingIndex == null &&
+                                            !_shownAtBottom &&
+                                            _contentBelow,
+                                        onTap: _jumpToBottom,
+                                      );
+                                    },
                                   ),
                                 ),
                               ),
@@ -5668,8 +5960,20 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                 // keys and right clicks are its own, its text selected by it
                 // alone (the history's selection took drags begun in it, and
                 // ⌘C with nothing selected in it copied what the history had).
-                if (_editingIndex ?? _closingIndex case final index?)
-                  _buildEditorLayer(index),
+                Positioned.fill(
+                  key: const ValueKey('editor-slot'),
+                  child: ListenableBuilder(
+                    listenable: _editState,
+                    builder: (context, _) {
+                      final editState = _editState.value;
+                      return switch (editState.editingIndex ??
+                          editState.closingIndex) {
+                        final index? => _buildEditorLayer(index),
+                        null => const IgnorePointer(),
+                      };
+                    },
+                  ),
+                ),
                 // Beside the list, not over it: a press on it selects nothing.
                 if (widget.minimap)
                   Positioned.fill(
@@ -5748,6 +6052,7 @@ class _ChatHistoryViewState extends State<ChatHistoryView>
                       _selection,
                       _bubble,
                       _bubbleLink,
+                      _bubbleImageState,
                     ]),
                     child: Listener(
                       onPointerSignal: _wheelList,
@@ -6600,4 +6905,121 @@ class _KeepWrap {
   final double scrolled;
   final bool wasAnchored;
   int passes = 0;
+}
+
+typedef _EditViewState = ({
+  int? editingIndex,
+  int? closingIndex,
+  Object? composerToken,
+});
+
+/// A [ValueListenable] that also allows updating its stored value silently
+/// during `initState`, `didUpdateWidget`, or an enclosing full `setState`
+/// without triggering nested `setState` calls during build.
+class _SilentValueNotifier<T> extends ChangeNotifier
+    implements ValueListenable<T> {
+  _SilentValueNotifier(this._value);
+
+  T _value;
+
+  @override
+  T get value => _value;
+
+  set value(T next) {
+    if (_value == next) return;
+    _value = next;
+    notifyListeners();
+  }
+
+  void setSilent(T next) {
+    _value = next;
+  }
+}
+
+/// Rebuilds a single editable user-message row only when it enters or leaves
+/// edit mode, keeping all sibling history items untouched.
+class _EditTargetRow extends StatefulWidget {
+  const _EditTargetRow({
+    required this.index,
+    required this.editState,
+    required this.builder,
+  });
+
+  final int index;
+  final ValueListenable<_EditViewState> editState;
+  final WidgetBuilder builder;
+
+  @override
+  State<_EditTargetRow> createState() => _EditTargetRowState();
+}
+
+class _EditTargetRowState extends State<_EditTargetRow> {
+  late bool _isEditing = widget.editState.value.editingIndex == widget.index;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.editState.addListener(_handleEditChanged);
+  }
+
+  @override
+  void didUpdateWidget(_EditTargetRow oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.editState != widget.editState) {
+      oldWidget.editState.removeListener(_handleEditChanged);
+      widget.editState.addListener(_handleEditChanged);
+    }
+    _isEditing = widget.editState.value.editingIndex == widget.index;
+  }
+
+  @override
+  void dispose() {
+    widget.editState.removeListener(_handleEditChanged);
+    super.dispose();
+  }
+
+  void _handleEditChanged() {
+    final next = widget.editState.value.editingIndex == widget.index;
+    if (next == _isEditing) return;
+    setState(() => _isEditing = next);
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.builder(context);
+}
+
+/// Linear 0→1 reveal over [durationSeconds] that caps only the first non-zero
+/// frame step to one 60Hz frame when frame 1 (cold mount/layout/first raster)
+/// stalls for part of the duration, so a cold first frame never eats most of
+/// the 220ms `easeOutCubic` curve. Jumps that meet or exceed [durationSeconds]
+/// (e.g. instant settle pumps) still complete immediately.
+class _EditorRevealSimulation extends Simulation {
+  _EditorRevealSimulation(this.durationSeconds);
+
+  final double durationSeconds;
+  static const _nominalFirstStepSeconds = 1.0 / 60.0;
+
+  bool _firstStepSeen = false;
+  double _offsetSeconds = 0;
+
+  double _readEffectiveTime(double time) =>
+      math.max(0.0, time - _offsetSeconds);
+
+  @override
+  double x(double time) {
+    if (!_firstStepSeen && time > 0) {
+      _firstStepSeen = true;
+      if (time > _nominalFirstStepSeconds && time < durationSeconds) {
+        _offsetSeconds = time - _nominalFirstStepSeconds;
+      }
+    }
+    return (_readEffectiveTime(time) / durationSeconds).clamp(0.0, 1.0);
+  }
+
+  @override
+  double dx(double time) =>
+      _readEffectiveTime(time) >= durationSeconds ? 0.0 : 1.0 / durationSeconds;
+
+  @override
+  bool isDone(double time) => _readEffectiveTime(time) >= durationSeconds;
 }

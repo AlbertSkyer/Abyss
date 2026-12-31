@@ -739,6 +739,13 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
   /// The id the kernel keeps this conversation under, once known.
   String? get sessionId => _kernel.sessionId;
 
+  /// Pre-allocated id for a brand-new launch before the backend confirms
+  /// [sessionId]; null once [sessionId] is known or when none is pending.
+  String? get pendingSessionId => switch (_kernel) {
+    final HasPendingSessionId kernel => kernel.pendingSessionId,
+    _ => null,
+  };
+
   /// Whether this session's kernel exposes BaoCode's in-process SDK MCP tools
   /// (e.g. `session_read`).
   bool get exposesSdkTools => switch (_kernel) {
@@ -1123,17 +1130,46 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
                   )
                   .firstOrNull ??
               pluginOptions.first;
-        } else if (wanted.isNotEmpty &&
-            !choice.options.any((o) => parsePluginModelRef(o.id) != null)) {
-          // Fallback only for mocked/non-plugin kernels that do not expose
-          // `@plugin:` options at all.
-          match =
-              choice.options
-                  .where((o) => o.id.toLowerCase() == wanted)
-                  .firstOrNull ??
-              choice.options
-                  .where((o) => o.label.toLowerCase() == wanted)
-                  .firstOrNull;
+        } else if (wanted.isNotEmpty) {
+          final providerOptions = [
+            for (final o in choice.options)
+              if (parsePluginModelRef(o.id) == null &&
+                  (parseModelRef(o.id)?.provider.toLowerCase() ==
+                          canonicalAgent ||
+                      o.group?.id.toLowerCase() == canonicalAgent ||
+                      o.group?.label.toLowerCase() == canonicalAgent))
+                o,
+          ];
+          if (providerOptions.isNotEmpty) {
+            final rawLower = rawModel.toLowerCase();
+            match =
+                providerOptions
+                    .where((o) => o.id.toLowerCase() == rawLower)
+                    .firstOrNull ??
+                providerOptions
+                    .where((o) => o.id.toLowerCase() == wanted)
+                    .firstOrNull ??
+                providerOptions
+                    .where(
+                      (o) => parseModelRef(o.id)?.model.toLowerCase() == wanted,
+                    )
+                    .firstOrNull ??
+                providerOptions
+                    .where((o) => o.label.toLowerCase() == wanted)
+                    .firstOrNull;
+          } else if (!choice.options.any(
+            (o) => parsePluginModelRef(o.id) != null,
+          )) {
+            // Fallback only for mocked/non-plugin kernels that do not expose
+            // `@plugin:` options at all.
+            match =
+                choice.options
+                    .where((o) => o.id.toLowerCase() == wanted)
+                    .firstOrNull ??
+                choice.options
+                    .where((o) => o.label.toLowerCase() == wanted)
+                    .firstOrNull;
+          }
         }
       } else if (wanted.isNotEmpty) {
         final pool = canonicalAgent == 'claude-code'
@@ -1262,7 +1298,9 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
     if (_disposed) return;
     final persistedMode = await store.readSessionMode(targetSessionId);
     if (_disposed) return;
-    if (existing.isEmpty && persistedMode == null) return;
+    final isImplicit = await store.readImplicitBoard(targetSessionId);
+    if (_disposed) return;
+    if (existing.isEmpty && persistedMode == null && !isImplicit) return;
     if (_orchestrator != null && _orchestrator!.hasActivity) return;
 
     final runtime = orchestrator;
@@ -1279,6 +1317,7 @@ class ChatSession extends ChangeNotifier implements ChatFeed {
       _pendingModeToApply = null;
       _ensureAgentKernelMode();
     } else if (!_modePickedThisRun &&
+        !runtime.isImplicitBoardActive &&
         runtime.restoredSessionMode != null &&
         runtime.restoredSessionMode != orchestratorModeId) {
       _preferredSessionMode = runtime.restoredSessionMode;

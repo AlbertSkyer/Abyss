@@ -2922,6 +2922,9 @@ class AppLocalizationsEn extends AppLocalizations {
   String get chatOpenLink => 'Open';
 
   @override
+  String get chatCopyAsImageFailed => 'Could not copy selection as an image.';
+
+  @override
   String pastedTextGone(String path) {
     return 'This paste is no longer at $path.';
   }
@@ -3328,6 +3331,19 @@ class AppLocalizationsEn extends AppLocalizations {
   @override
   String get composerApprovalFullAccessDetail =>
       'No checks: edits and commands run without asking';
+
+  @override
+  String get composerModeAgentDetail => 'Plan, edit and run code';
+
+  @override
+  String get composerModeAskDetail => 'Talk it through, suggest changes';
+
+  @override
+  String get composerModePlanDetail => 'Research and plan, then build';
+
+  @override
+  String get composerModeSwarmDetail =>
+      'Coordinate multiple agents in parallel';
 
   @override
   String get composerContextUsage => 'Context usage';
@@ -16436,8 +16452,13 @@ class AppLocalizationsEn extends AppLocalizations {
   String get pluginsCreateWithChat => 'Build with Chat';
 
   @override
-  String get pluginsCreatePrompt =>
-      'Help me build and connect a new BaoCode plugin for ';
+  String get pluginsCreatePromptPlaceholder =>
+      '(replace with the plugin name, ideally including its local path or how to run it)';
+
+  @override
+  String pluginsCreatePrompt(String target) {
+    return 'Build the $target plugin\n\nYou are dogfooding this plugin right inside BaoCode (read the `baocode-plugins` skill first):\n1. Host source reference: https://github.com/baocode-dev/baocode (inspect `kernels/sdk`, `kernels/acp`, `kernels/plugins/antigravity`, `kernels/plugins/codex`, and `lib/kernel/plugins` on demand for protocol and API details; read-only, do not clone the whole repo or modify BaoCode itself)\n2. Capability parity with the official Antigravity plugin (`kernels/plugins/antigravity`): implement every capability the target agent/CLI supports instead of stopping at a minimal skeleton — including Wire Protocol v2, streaming output & thinking, tool calls & edit watching, permission & mode approvals, models/effort/slash commands, image inputs, MCP bridging, context usage breakdown & token accounting, lossless cross-plugin handoff, auxiliary titles/summaries, `statusPanel` & `actions`, auth/multi-account/quota, and subagents/queue/remote support; omit only what the underlying backend genuinely lacks, and never declare stub capabilities\n3. Product icon: pick a fitting colorful SVG from https://icon-sets.iconify.design (prefer `thesvg-color` / `logos` / `selfhst`, fetch via `api.iconify.design`, keep an explicit `viewBox`, <= 64 KB, `flutter_svg`-compatible, and add `icon-dark.svg` when dark-theme contrast is low)\n4. Cross-platform: support macOS, Windows, and Linux by default (path detection, `.exe`, `windowsHide: true` on child processes), restricting `platforms` only when the target tool itself is OS-specific\n5. Live dogfooding loop: finish with `plugin_validate` -> `plugin_install(link: true)` -> `plugin_check(refresh_models: true)`, inspect `plugin_logs` on any error, and fix until it works in this running BaoCode';
+  }
 
   @override
   String get pluginsSearchPlaceholder => 'Search plugins…';
@@ -17138,6 +17159,21 @@ class AppLocalizationsEn extends AppLocalizations {
   String get todoTreeEmpty => 'No TODO comments found.';
 
   @override
+  String get todoTreeEmptyExcluded =>
+      'No TODO comments found (some items are ignored).';
+
+  @override
+  String get todoTreeIgnore => 'Ignore in Todo Tree';
+
+  @override
+  String get todoTreeInclude => 'Include in Todo Tree';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return 'Ignore Folder \'$folder\' in Todo Tree';
+  }
+
+  @override
   String get todoTreeNoMatches => 'No matching TODO comments.';
 
   @override
@@ -17573,4 +17609,397 @@ class AppLocalizationsEn extends AppLocalizations {
 
   @override
   String get schedulesMaxRunsInvalid => 'Enter a positive integer';
+
+  @override
+  String get sidePanelOrchestrator => 'Orchestrator';
+
+  @override
+  String orchestratorRunningCount(int count) {
+    return 'Running $count';
+  }
+
+  @override
+  String get orchestratorOpenSidePanel => 'Open orchestrator panel';
+
+  @override
+  String get orchestratorStatusQuotaBlocked => 'Quota limited';
+
+  @override
+  String get orchestratorStatusAuthBlocked => 'Sign-in required';
+
+  @override
+  String get orchestratorStatusStalled => 'Stalled';
+
+  @override
+  String orchestratorStatusErrors(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count errors',
+      one: '1 error',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String get webhookEnabled => 'Webhook / Push Notifications';
+
+  @override
+  String get webhookEnabledDescription =>
+      'Send status-only alerts to an external endpoint or push app. Independent of local system notifications.';
+
+  @override
+  String get webhookPreset => 'Channel';
+
+  @override
+  String webhookPresetLabel(String name) {
+    return 'Webhook channel: $name';
+  }
+
+  @override
+  String get webhookPresetGeneric => 'Generic Webhook';
+
+  @override
+  String get webhookPresetNtfy => 'ntfy';
+
+  @override
+  String get webhookPresetServerChan => 'ServerChan';
+
+  @override
+  String get webhookPresetBark => 'Bark';
+
+  @override
+  String get webhookPresetGotify => 'Gotify';
+
+  @override
+  String get webhookUrl => 'Endpoint URL';
+
+  @override
+  String get webhookUrlDescription =>
+      'Stored in the system keychain, never in settings.json.';
+
+  @override
+  String get webhookUrlHint => 'https://ntfy.sh/your-topic';
+
+  @override
+  String get webhookToken => 'Auth Token';
+
+  @override
+  String get webhookTokenDescription =>
+      'Optional token stored in the system keychain.';
+
+  @override
+  String get webhookTokenHint => 'Optional';
+
+  @override
+  String get webhookTokenShow => 'Show token';
+
+  @override
+  String get webhookTokenHide => 'Hide token';
+
+  @override
+  String get webhookWhen => 'When';
+
+  @override
+  String webhookWhenLabel(String name) {
+    return 'Send webhook: $name';
+  }
+
+  @override
+  String get webhookEventInteraction => 'Approval & input';
+
+  @override
+  String get webhookEventInteractionDetail =>
+      'A conversation pauses for a question, permission, or plan approval.';
+
+  @override
+  String get webhookEventTurn => 'Turn finished & error';
+
+  @override
+  String get webhookEventTurnDetail =>
+      'A regular turn completes or stops unexpectedly (manual stops are skipped).';
+
+  @override
+  String get webhookEventSwarm => 'Orchestrator / Swarm';
+
+  @override
+  String get webhookEventSwarmDetail =>
+      'A swarm completes or is blocked waiting for input or recovery.';
+
+  @override
+  String get webhookEventSchedule => 'Scheduled tasks';
+
+  @override
+  String get webhookEventScheduleDetail =>
+      'A built-in scheduled task dispatches or fails.';
+
+  @override
+  String get webhookIncludeTitle => 'Include conversation / task title';
+
+  @override
+  String get webhookIncludeTitleDescription =>
+      'Off by default for privacy. When on, titles are secret-redacted and truncated to 80 characters.';
+
+  @override
+  String get webhookAllowPrivateNetwork => 'Allow LAN self-hosted endpoints';
+
+  @override
+  String get webhookAllowPrivateNetworkDescription =>
+      'Allows http(s) to RFC1918 / ULA / CGNAT addresses (e.g. self-hosted ntfy or Gotify). Loopback and cloud metadata remain blocked.';
+
+  @override
+  String get webhookTest => 'Test Delivery';
+
+  @override
+  String get webhookTestButton => 'Send test notification';
+
+  @override
+  String get webhookTestSummary => 'Test notification from BaoCode';
+
+  @override
+  String webhookTestSuccess(int status) {
+    return 'Sent (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedHttp(int status) {
+    return 'Failed (HTTP $status).';
+  }
+
+  @override
+  String webhookTestFailedRedirect(int status) {
+    return 'Blocked redirect (HTTP $status).';
+  }
+
+  @override
+  String get webhookTestFailedTimeout => 'Timed out.';
+
+  @override
+  String get webhookTestFailedNetwork => 'Network error.';
+
+  @override
+  String get webhookTestFailedMissingUrl => 'Enter an endpoint URL first.';
+
+  @override
+  String get webhookErrorKeychain =>
+      'System keychain is unavailable. Credentials were not saved to settings.json.';
+
+  @override
+  String get webhookErrorInvalidUrl => 'Enter a valid http:// or https:// URL.';
+
+  @override
+  String get webhookErrorControlChars =>
+      'Value must not contain control characters.';
+
+  @override
+  String get webhookErrorUnsupportedScheme =>
+      'Only http:// and https:// URLs are allowed.';
+
+  @override
+  String get webhookErrorUserInfo =>
+      'URL must not include username or password.';
+
+  @override
+  String get webhookErrorHttpsRequired =>
+      'HTTPS is required for public endpoints.';
+
+  @override
+  String get webhookErrorLoopback =>
+      'Loopback addresses (localhost, 127.0.0.0/8, ::1) are always blocked.';
+
+  @override
+  String get webhookErrorMetadata =>
+      'Link-local and cloud metadata addresses are always blocked.';
+
+  @override
+  String get webhookErrorReserved =>
+      'Unspecified, multicast, or reserved addresses are blocked.';
+
+  @override
+  String get webhookErrorPrivateNetwork =>
+      'Private network addresses are blocked unless LAN access is enabled.';
+
+  @override
+  String get webhookSummaryInteractionRequired =>
+      'Waiting for approval or input';
+
+  @override
+  String get webhookSummaryTurnDone => 'Turn completed';
+
+  @override
+  String get webhookSummaryTurnError => 'Turn stopped with an error';
+
+  @override
+  String get webhookSummarySwarmDone => 'Swarm completed';
+
+  @override
+  String get webhookSummarySwarmBlocked => 'Swarm blocked';
+
+  @override
+  String get webhookSummaryScheduleDone => 'Scheduled task delivered';
+
+  @override
+  String get webhookSummaryScheduleFailed => 'Scheduled task failed';
+
+  @override
+  String get schedulesFieldModel => 'Model';
+
+  @override
+  String get schedulesModelDefault => 'Workspace default';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility =>
+      'Remember Panel Visibility per Chat';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      'Keep the right side panel and bottom terminal open or closed independently for each conversation when switching chats. When off, all conversations share the same panel visibility.';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count plugin updates available',
+      one: '1 plugin update available',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return 'Update available ($version)';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => 'Update available';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => 'Update';
+
+  @override
+  String get pluginsUpdating => 'Updating…';
+
+  @override
+  String get pluginsSectionCommunity => 'Community';
+
+  @override
+  String get pluginsSubmitPlugin => 'Submit plugin';
+
+  @override
+  String get pluginsCommunityLoading => 'Loading community plugins…';
+
+  @override
+  String get pluginsMetaSource => 'Source';
+
+  @override
+  String get pluginsMetaPlatforms => 'Platforms';
+
+  @override
+  String get pluginsReadmeHeading => 'About';
+
+  @override
+  String get pluginsReadmeLoading => 'Loading README…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return 'Comments & Feedback ($count)';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => 'Comments & Feedback';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => 'Open on GitHub';
+
+  @override
+  String get pluginsCommentsLoading => 'Loading comments…';
+
+  @override
+  String get pluginsCommentsEmpty => 'No comments yet.';
+
+  @override
+  String get pluginsCommentsAuthorBadge => 'Author';
+
+  @override
+  String get pluginsCommentsReply => 'Reply';
+
+  @override
+  String get pluginsCommentsPlaceholder => 'Write a comment or feedback…';
+
+  @override
+  String get pluginsCommentsPost => 'Comment';
+
+  @override
+  String get pluginsCommentsPosting => 'Posting…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return 'Commenting as @$login';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return 'Comment exceeds $max characters.';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt =>
+      'Sign in with GitHub to comment directly here.';
+
+  @override
+  String get pluginsCommentsSignInBrowser => 'Sign in with GitHub';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Sign in with Token';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment =>
+      'Sign in with Token to comment';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => 'Comment on GitHub';
+
+  @override
+  String get pluginsCommentsReauthRequired =>
+      'GitHub sign-in expired. Please sign in again to comment.';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'GitHub API rate limit reached. Try again later or open on GitHub.';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return 'Failed to load comments: $error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return 'Failed to post comment: $error';
+  }
+
+  @override
+  String get orchestratorGraphScopeActive => 'Active';
+
+  @override
+  String get orchestratorGraphScopeAll => 'All';
+
+  @override
+  String get orchestratorGraphOverview => 'Overview';
+
+  @override
+  String get orchestratorGraphFocus => 'Focus';
+
+  @override
+  String get orchestratorGraphReset => 'Reset';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return 'Archived · $count';
+  }
 }

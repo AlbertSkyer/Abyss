@@ -732,9 +732,17 @@ void main() {
     expect(label('one'), findsOneWidget);
     expect(label(Project.at(r'C:\work\alpha\two').name), findsOneWidget);
     expect(label('beta'), findsOneWidget);
+    double left(String name) => tester.getTopLeft(label(name)).dx;
+    expect(left('alpha'), left('beta'));
+    expect(left('one'), greaterThan(left('alpha')));
+    expect(
+      tester.widget<Text>(label('alpha')).style,
+      tester.widget<Text>(label('beta')).style,
+    );
 
     await tester.tap(label('alpha'));
     await tester.pump();
+    expect(left('alpha'), left('beta'));
     expect(label('one'), findsNothing);
     expect(label(Project.at(r'C:\work\alpha\two').name), findsNothing);
     expect(label('beta'), findsOneWidget);
@@ -4307,8 +4315,8 @@ void main() {
       final parent = keptThread(workspace, 'parent');
       final child1 = keptThread(workspace, 'child-1');
       final child2 = keptThread(workspace, 'child-2');
-      workspace.attachChild(child1, parent);
-      workspace.attachChild(child2, parent);
+      workspace.attachSideForTesting(child1, parent, at: 'item-1');
+      workspace.attachSideForTesting(child2, parent, at: 'item-2');
       await tester.pump();
 
       SidebarAsideTreeLinePainter? painterFor(String title) {
@@ -4880,7 +4888,7 @@ void main() {
     // an explicit manual rename in flight must still prevent overwriting.
     final parent = keptThread(workspace, 'parent');
     final aside = keptThread(workspace, 'aside-1');
-    workspace.attachChild(aside, parent);
+    workspace.attachSideForTesting(aside, parent, at: 'item-1');
     await tester.pump();
 
     final asideDxBefore = tester

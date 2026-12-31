@@ -56,6 +56,13 @@ typedef ScheduleDispatcher = Future<ScheduleDispatchResult> Function(
   String formattedPrompt,
 );
 
+/// Observer notified after a scheduled task dispatch settles as
+/// [ScheduleDispatchOutcome.delivered] or [ScheduleDispatchOutcome.failed].
+typedef ScheduleRunListener = void Function(
+  ScheduledTask task,
+  ScheduleDispatchResult result,
+);
+
 /// BaoCode's built-in persistent task scheduler engine.
 ///
 /// Maintains a single wall-clock-aware [Timer] aimed at the nearest upcoming
@@ -80,6 +87,7 @@ class TaskSchedulerService extends ChangeNotifier {
   final Map<String, DateTime> _pendingManualRuns = {};
   final Map<String, int> _taskRevisions = {};
   final Set<String> _inFlight = {};
+  final Set<ScheduleRunListener> _runListeners = {};
   final math.Random _random = math.Random.secure();
 
   ScheduleDispatcher? _dispatcher;
@@ -104,6 +112,28 @@ class TaskSchedulerService extends ChangeNotifier {
 
   /// Snapshot of all tasks ordered by creation time (newest last).
   List<ScheduledTask> get tasks => List.unmodifiable(_tasks.values);
+
+  /// Registers [listener] to observe settled dispatch outcomes (delivered or
+  /// failed; `deferredBusy` retries do not trigger it).
+  void addRunListener(ScheduleRunListener listener) {
+    _runListeners.add(listener);
+  }
+
+  /// Removes a previously registered [listener].
+  void removeRunListener(ScheduleRunListener listener) {
+    _runListeners.remove(listener);
+  }
+
+  void _emitRun(ScheduledTask task, ScheduleDispatchResult result) {
+    if (result.outcome == ScheduleDispatchOutcome.deferredBusy) return;
+    for (final listener in List.of(_runListeners)) {
+      try {
+        listener(task, result);
+      } on Object catch (error) {
+        debugPrint('ScheduleRunListener failed: $error');
+      }
+    }
+  }
 
   /// Formats the prompt delivered to a `ChatSession` when [task] fires.
   static String formatDispatchPrompt(ScheduledTask task) {
@@ -164,6 +194,10 @@ class TaskSchedulerService extends ChangeNotifier {
     }
   }
 
+  /// Sentinel distinguishing an omitted optional parameter from an explicit
+  /// `null` clear in [updateTask].
+  static const unset = Object();
+
   /// Creates, validates, persists, and schedules a new task.
   Future<ScheduledTask> createTask({
     String? cron,
@@ -175,6 +209,8 @@ class TaskSchedulerService extends ChangeNotifier {
     bool newChat = false,
     String cwd = '',
     String? sessionId,
+    String? model,
+    String? effort,
   }) async {
     if (_disposed) {
       throw const ScheduleException(
@@ -260,6 +296,15 @@ class TaskSchedulerService extends ChangeNotifier {
 
     final cleanName = _sanitizeName(name, trimmedPrompt);
     final cleanSessionId = newChat ? null : _nonEmptyTrimmed(sessionId);
+    final cleanModel = _validateModelOption(model, '--model');
+    final cleanEffort = _validateModelOption(effort, '--effort');
+    if (!newChat && (cleanModel != null || cleanEffort != null)) {
+      throw const ScheduleException(
+        '--model and --effort are only supported with --new-chat. Pass '
+        '--new-chat to start a fresh chat with a custom model or effort, or '
+        'omit --model/--effort.',
+      );
+    }
     if (!newChat && cleanSessionId == null) {
       throw const ScheduleException(
         'Could not determine the target BaoCode session ID. Pass '
@@ -274,6 +319,8 @@ class TaskSchedulerService extends ChangeNotifier {
       cwd: trimmedCwd,
       sessionId: cleanSessionId,
       newChat: newChat,
+      model: cleanModel,
+      effort: cleanEffort,
       spec: spec,
       enabled: true,
       maxRuns: maxRuns,
@@ -291,6 +338,10 @@ class TaskSchedulerService extends ChangeNotifier {
 
   /// Updates an existing scheduled task in place, preserving its [id],
   /// [ScheduledTask.createdAt], and [ScheduledTask.lastRunAt].
+  ///
+  /// Pass `model: null` / `effort: null` to explicitly clear overrides back to
+  /// the workspace default; omit them (leaving [unset]) to keep the existing
+  /// values.
   Future<ScheduledTask> updateTask(
     String id, {
     String? cron,
@@ -302,6 +353,8 @@ class TaskSchedulerService extends ChangeNotifier {
     required bool newChat,
     String cwd = '',
     String? sessionId,
+    Object? model = unset,
+    Object? effort = unset,
     bool? enabled,
   }) async {
     if (_disposed) {
@@ -395,6 +448,25 @@ class TaskSchedulerService extends ChangeNotifier {
 
     final cleanName = _sanitizeName(name, trimmedPrompt);
     final cleanSessionId = newChat ? null : _nonEmptyTrimmed(sessionId);
+    final modelProvided = !identical(model, unset);
+    final effortProvided = !identical(effort, unset);
+    final parsedModel = modelProvided
+        ? _validateModelOptionArg(model, '--model')
+        : existing.model;
+    final parsedEffort = effortProvided
+        ? _validateModelOptionArg(effort, '--effort')
+        : existing.effort;
+    if (!newChat &&
+        ((modelProvided && parsedModel != null) ||
+            (effortProvided && parsedEffort != null))) {
+      throw const ScheduleException(
+        '--model and --effort are only supported with --new-chat. Pass '
+        '--new-chat to start a fresh chat with a custom model or effort, or '
+        'omit --model/--effort.',
+      );
+    }
+    final cleanModel = newChat ? parsedModel : null;
+    final cleanEffort = newChat ? parsedEffort : null;
     if (!newChat && cleanSessionId == null) {
       throw const ScheduleException(
         'Could not determine the target BaoCode session ID. Pass '
@@ -424,6 +496,8 @@ class TaskSchedulerService extends ChangeNotifier {
       cwd: trimmedCwd,
       sessionId: cleanSessionId,
       newChat: newChat,
+      model: cleanModel,
+      effort: cleanEffort,
       spec: spec,
       enabled: nextEnabled,
       maxRuns: maxRuns,
@@ -496,6 +570,10 @@ class TaskSchedulerService extends ChangeNotifier {
       _notify();
     } else if (!_disposed) {
       _arm();
+    }
+    if (!_disposed) {
+      final updated = _tasks[latest.id] ?? latest;
+      _emitRun(updated, result);
     }
     return result;
   }
@@ -692,6 +770,7 @@ class TaskSchedulerService extends ChangeNotifier {
     _timer = null;
 
     var changed = false;
+    final settledRuns = <(ScheduledTask, ScheduleDispatchResult)>[];
     try {
       final now = _localNow();
       final due = <({String id, DateTime dueAt, bool isManual})>[];
@@ -763,6 +842,9 @@ class TaskSchedulerService extends ChangeNotifier {
           if (_applyManualDispatchOutcome(latest, result, finishedAt)) {
             changed = true;
           }
+          if (result.outcome != ScheduleDispatchOutcome.deferredBusy) {
+            settledRuns.add((_tasks[latest.id] ?? latest, result));
+          }
           continue;
         }
 
@@ -799,6 +881,7 @@ class TaskSchedulerService extends ChangeNotifier {
               lastError: nextError,
             );
             changed = true;
+            settledRuns.add((_tasks[latest.id]!, result));
 
           case ScheduleDispatchOutcome.deferredBusy:
             _deferredRetryAt[latest.id] = finishedAt.add(busyRetryDelay);
@@ -822,6 +905,7 @@ class TaskSchedulerService extends ChangeNotifier {
               );
             }
             changed = true;
+            settledRuns.add((_tasks[latest.id]!, result));
         }
       }
     } finally {
@@ -831,6 +915,12 @@ class TaskSchedulerService extends ChangeNotifier {
     if (changed && !_disposed) {
       await _persist();
       _notify();
+    }
+
+    if (!_disposed) {
+      for (final (task, result) in settledRuns) {
+        _emitRun(task, result);
+      }
     }
 
     if (!_disposed) {
@@ -888,6 +978,34 @@ class TaskSchedulerService extends ChangeNotifier {
   static String? _nonEmptyTrimmed(String? value) {
     final trimmed = value?.trim();
     return trimmed == null || trimmed.isEmpty ? null : trimmed;
+  }
+
+  static final _controlCharPattern = RegExp(r'[\x00-\x1f\x7f]');
+
+  static String? _validateModelOptionArg(Object? raw, String flagName) {
+    if (raw == null) return null;
+    if (raw is! String) {
+      throw ScheduleException('Invalid $flagName value: expected a string.');
+    }
+    return _validateModelOption(raw, flagName);
+  }
+
+  static String? _validateModelOption(String? raw, String flagName) {
+    if (raw == null) return null;
+    if (_controlCharPattern.hasMatch(raw)) {
+      throw ScheduleException(
+        'Invalid $flagName value: control characters are not allowed.',
+      );
+    }
+    final trimmed = raw.trim();
+    if (trimmed.isEmpty) return null;
+    if (trimmed.length > ScheduledTask.maxModelOptionLength) {
+      throw ScheduleException(
+        'Invalid $flagName value: length ${trimmed.length} exceeds maximum '
+        '${ScheduledTask.maxModelOptionLength} characters.',
+      );
+    }
+    return trimmed;
   }
 
   int _revisionOf(String id) => _taskRevisions[id] ?? 0;
@@ -964,6 +1082,7 @@ class TaskSchedulerService extends ChangeNotifier {
     _disposed = true;
     _timer?.cancel();
     _timer = null;
+    _runListeners.clear();
     super.dispose();
   }
 }

@@ -16,7 +16,7 @@ publish_to: 'none' # Remove this line if you wish to publish to pub.dev
 # https://developer.apple.com/library/archive/documentation/General/Reference/InfoPlistKeyReference/Articles/CoreFoundationKeys.html
 # In Windows, build-name is used as the major, minor, and patch parts
 # of the product and file versions while build-number is used as the build suffix.
-version: 2.0.20+84
+version: 2.0.22+85
 
 environment:
   sdk: ^3.13.4
@@ -144,6 +144,8 @@ flutter:
     # Models' and their makers' logos, in one color (lib/icons/brand_logos.dart;
     # each says where it is from).
     - assets/model_icons/
+    # Full-color editor and system tool icons (lib/icons/editor_icons.dart).
+    - assets/editor_icons/
     # Antigravity's own logo, in its colors (antigravity.google's
     # assets/image/antigravity-logo.png; lib/models/model_icons.dart).
     - assets/provider_logos/

@@ -12,6 +12,7 @@
 
 #include "generated_edition_identity.h"
 #include "flutter_window.h"
+#include "gpu_sentinel.h"
 #include "hang_watchdog.h"
 #include "open_requests.h"
 #include "utils.h"
@@ -102,6 +103,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::CloseHandle(single_instance);
     return EXIT_SUCCESS;
   }
+  if (single_instance != nullptr) {
+    gpu_sentinel::SetSingleInstanceHandle(single_instance,
+                                          kSingleInstanceMutex);
+  }
 #endif
 
   // Attach to console when present (e.g., 'flutter run') or create a
@@ -160,6 +165,7 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ::DispatchMessage(&msg);
   }
   hang_watchdog::LoopEnded();
+  gpu_sentinel::ReleaseSingleInstanceHandle();
 
   ::OleUninitialize();
   return EXIT_SUCCESS;

@@ -548,16 +548,22 @@ void main() {
         title: '测试',
         projectPath: app,
         agentId: 'codex',
+        model: 'gpt-5.4-codex',
+        effort: 'high',
         cwd: app,
         parentSessionId: coord.id!,
+        adopted: false,
       );
       bridge.coldWorkers['persisted-worker-claude'] = (
         sessionId: 'persisted-worker-claude',
         title: '审阅',
         projectPath: app,
         agentId: 'claude',
+        model: 'claude-sonnet-4-6',
+        effort: 'medium',
         cwd: app,
         parentSessionId: coord.id!,
+        adopted: false,
       );
       expect(links.titleOf('persisted-worker-99'), '测试');
       expect(links.statusOf('persisted-worker-99'), HandedStatus.done);
@@ -1051,12 +1057,20 @@ void main() {
     await until(() => worker.id != null);
     await until(() => !worker.session.isStreaming);
 
-    // While active, coord cannot see or read the external session.
+    // While active, default session_list hides external, session_read is
+    // read-only allowed for coordinator, and writes stay strictly blocked.
     final activeList = await callTool('session_list', {}, from: coord.id);
     expect(activeList, contains('backend'));
     expect(activeList, isNot(contains(external.id!)));
     expect(
       await callTool('session_read', {'session': external.id!}, from: coord.id),
+      contains('Done and verified.'),
+    );
+    expect(
+      await callTool('session_send', {
+        'session': external.id!,
+        'text': 'should fail',
+      }, from: coord.id),
       contains('outside this orchestration'),
     );
 
@@ -1139,7 +1153,8 @@ void main() {
       (t) => t.title == 'followup-normal',
     );
     expect(workspace.isOrchestratorWorkerThread(normalThread), isFalse);
-    expect(workspace.listsInSidebar(normalThread), isTrue);
+    expect(workspace.isDelegatedSubConversation(normalThread), isTrue);
+    expect(workspace.listsInSidebar(normalThread), isFalse);
 
     await until(() => !normalThread.session.isStreaming);
     await until(() => fromAgents(coord).any((m) => m.$2.contains(_quickReply)));
@@ -1270,8 +1285,11 @@ class _FakeBridge extends OrchestratorSessionBridge {
       String title,
       String? projectPath,
       String? agentId,
+      String? model,
+      String? effort,
       String? cwd,
       String? parentSessionId,
+      bool adopted,
     })
   >
   coldWorkers = {};
@@ -1345,6 +1363,7 @@ class _FakeBridge extends OrchestratorSessionBridge {
     String? requestedEffort,
     String? requestedWorktree,
     bool fork = false,
+    bool activateImplicit = false,
   }) async {
     if (callerSessionId != coordinatorId) return null;
     final assigned = switch (requestedName) {
@@ -1411,8 +1430,11 @@ class _FakeBridge extends OrchestratorSessionBridge {
     String title,
     String? projectPath,
     String? agentId,
+    String? model,
+    String? effort,
     String? cwd,
     String? parentSessionId,
+    bool adopted,
   })?
   workerDescriptor(String sessionIdOrName) => coldWorkers[sessionIdOrName];
 }

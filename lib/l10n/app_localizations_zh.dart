@@ -2847,6 +2847,9 @@ class AppLocalizationsZh extends AppLocalizations {
   String get chatOpenLink => '打开';
 
   @override
+  String get chatCopyAsImageFailed => '无法将所选内容复制为图片。';
+
+  @override
   String pastedTextGone(String path) {
     return '这段粘贴的内容已不在 $path。';
   }
@@ -3233,6 +3236,18 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get composerApprovalFullAccessDetail => '不做任何检查，编辑和命令直接执行';
+
+  @override
+  String get composerModeAgentDetail => '规划、编辑并运行代码';
+
+  @override
+  String get composerModeAskDetail => '讨论思路并给出修改建议';
+
+  @override
+  String get composerModePlanDetail => '先调研规划，再动手实现';
+
+  @override
+  String get composerModeSwarmDetail => '多智能体并行协作完成任务';
 
   @override
   String get composerContextUsage => '上下文用量';
@@ -15505,7 +15520,13 @@ class AppLocalizationsZh extends AppLocalizations {
   String get pluginsCreateWithChat => '在对话中创建';
 
   @override
-  String get pluginsCreatePrompt => '帮我开发并接入一个新的 BaoCode 插件，目标 Agent 是：';
+  String get pluginsCreatePromptPlaceholder =>
+      '(替换成你要实现的插件具体名称，最好附上本机安装路径或运行方式)';
+
+  @override
+  String pluginsCreatePrompt(String target) {
+    return '请实现 $target 插件\n\n你正在 BaoCode 内狗食开发这个插件（先读 `baocode-plugins` 技能）：\n1. 宿主源码参考：https://github.com/baocode-dev/baocode （按需查 `kernels/sdk`、`kernels/acp`、`kernels/plugins/antigravity`、`kernels/plugins/codex`、`lib/kernel/plugins` 核对协议与写法，只读不改宿主、不要整仓 clone）\n2. 能力对标官方 Antigravity 插件（`kernels/plugins/antigravity`）：目标 Agent/CLI 底层支持的每一项能力都要完整接入，拒绝只交最小可跑骨架——包括但不限于 Wire Protocol v2、流式输出与思考过程、工具调用与文件改动监听、权限与模式审批、模型/思考力度/斜杠命令、图片输入、MCP 桥接、上下文明细与 token 统计、无损跨插件交接、辅助标题/摘要、状态面板（`statusPanel`）与快捷操作（`actions`）、认证/多账号/配额、子代理/队列/远程支持；仅在底层明确不具备时如实省略，严禁虚标空壳 capability\n3. 产品图标：从 https://icon-sets.iconify.design 找贴合该产品的彩色 SVG 图标（优先 `thesvg-color` / `logos` / `selfhst`，调 `api.iconify.design` 拉取，保证 `viewBox` 完整、≤ 64 KB、`flutter_svg` 可渲染，深色背景看不清时补 `icon-dark.svg`）\n4. 跨平台：默认兼顾 macOS / Windows / Linux（路径探测、`.exe`、子进程 `windowsHide: true`），目标产品本身不支持的平台再在 `platforms` 里排除\n5. 真机狗食闭环：写完后必须走完 `plugin_validate` → `plugin_install(link: true)` → `plugin_check(refresh_models: true)`，有报错看 `plugin_logs` 修到在当前 BaoCode 里直接可用为止';
+  }
 
   @override
   String get pluginsSearchPlaceholder => '搜索插件…';
@@ -16161,6 +16182,20 @@ class AppLocalizationsZh extends AppLocalizations {
   String get todoTreeEmpty => '未找到 TODO 注释。';
 
   @override
+  String get todoTreeEmptyExcluded => '未找到 TODO 注释（已忽略部分文件或目录）。';
+
+  @override
+  String get todoTreeIgnore => '在待办树中忽略';
+
+  @override
+  String get todoTreeInclude => '在待办树中取消忽略';
+
+  @override
+  String todoTreeIgnoreFolder(String folder) {
+    return '在待办树中忽略目录“$folder”';
+  }
+
+  @override
   String get todoTreeNoMatches => '没有匹配的 TODO 注释。';
 
   @override
@@ -16562,4 +16597,369 @@ class AppLocalizationsZh extends AppLocalizations {
 
   @override
   String get schedulesMaxRunsInvalid => '请输入大于 0 的整数';
+
+  @override
+  String get sidePanelOrchestrator => '编排';
+
+  @override
+  String orchestratorRunningCount(int count) {
+    return '正在运行 $count';
+  }
+
+  @override
+  String get orchestratorOpenSidePanel => '打开编排面板';
+
+  @override
+  String get orchestratorStatusQuotaBlocked => '额度受限';
+
+  @override
+  String get orchestratorStatusAuthBlocked => '需登录';
+
+  @override
+  String get orchestratorStatusStalled => '协作停滞';
+
+  @override
+  String orchestratorStatusErrors(int count) {
+    return '$count 异常';
+  }
+
+  @override
+  String get webhookEnabled => 'Webhook / 推送通知';
+
+  @override
+  String get webhookEnabledDescription => '向外部端点或推送应用发送仅含状态的通知，独立于本地系统弹窗。';
+
+  @override
+  String get webhookPreset => '通道预设';
+
+  @override
+  String webhookPresetLabel(String name) {
+    return 'Webhook 通道：$name';
+  }
+
+  @override
+  String get webhookPresetGeneric => '通用 Webhook';
+
+  @override
+  String get webhookPresetNtfy => 'ntfy';
+
+  @override
+  String get webhookPresetServerChan => 'Server酱';
+
+  @override
+  String get webhookPresetBark => 'Bark';
+
+  @override
+  String get webhookPresetGotify => 'Gotify';
+
+  @override
+  String get webhookUrl => 'Endpoint URL';
+
+  @override
+  String get webhookUrlDescription => '仅存于系统钥匙串，绝不写入 settings.json。';
+
+  @override
+  String get webhookUrlHint => 'https://ntfy.sh/your-topic';
+
+  @override
+  String get webhookToken => 'Auth Token';
+
+  @override
+  String get webhookTokenDescription => '可选鉴权令牌，仅存于系统钥匙串。';
+
+  @override
+  String get webhookTokenHint => '可选';
+
+  @override
+  String get webhookTokenShow => '显示令牌';
+
+  @override
+  String get webhookTokenHide => '隐藏令牌';
+
+  @override
+  String get webhookWhen => '触发时机';
+
+  @override
+  String webhookWhenLabel(String name) {
+    return '发送时机：$name';
+  }
+
+  @override
+  String get webhookEventInteraction => '审批与输入';
+
+  @override
+  String get webhookEventInteractionDetail => '对话停下来等待提问、权限或计划确认时。';
+
+  @override
+  String get webhookEventTurn => '回合完成与异常';
+
+  @override
+  String get webhookEventTurnDetail => '普通回合完成或异常中断时（忽略手动停止）。';
+
+  @override
+  String get webhookEventSwarm => '编排 / 蜂群';
+
+  @override
+  String get webhookEventSwarmDetail => '协作蜂群完成或因待确认、异常而阻塞时。';
+
+  @override
+  String get webhookEventSchedule => '定时任务';
+
+  @override
+  String get webhookEventScheduleDetail => '内置定时任务派发成功或失败时。';
+
+  @override
+  String get webhookIncludeTitle => '包含会话 / 任务标题';
+
+  @override
+  String get webhookIncludeTitleDescription =>
+      '默认关闭以保护隐私。开启后将脱敏常见密钥并截断为最多 80 字符。';
+
+  @override
+  String get webhookAllowPrivateNetwork => '允许局域网自托管地址';
+
+  @override
+  String get webhookAllowPrivateNetworkDescription =>
+      '允许访问 RFC1918 / ULA / CGNAT 内网地址（如自托管 ntfy 或 Gotify）；回环与云元数据仍永久拦截。';
+
+  @override
+  String get webhookTest => '测试发送';
+
+  @override
+  String get webhookTestButton => '发送测试通知';
+
+  @override
+  String get webhookTestSummary => '来自 BaoCode 的测试通知';
+
+  @override
+  String webhookTestSuccess(int status) {
+    return '已发送（HTTP $status）。';
+  }
+
+  @override
+  String webhookTestFailedHttp(int status) {
+    return '发送失败（HTTP $status）。';
+  }
+
+  @override
+  String webhookTestFailedRedirect(int status) {
+    return '已拦截重定向（HTTP $status）。';
+  }
+
+  @override
+  String get webhookTestFailedTimeout => '请求超时。';
+
+  @override
+  String get webhookTestFailedNetwork => '网络错误。';
+
+  @override
+  String get webhookTestFailedMissingUrl => '请先填写 Endpoint URL。';
+
+  @override
+  String get webhookErrorKeychain => '系统钥匙串不可用，凭据未写入 settings.json。';
+
+  @override
+  String get webhookErrorInvalidUrl => '请输入有效的 http:// 或 https:// URL。';
+
+  @override
+  String get webhookErrorControlChars => '内容不能包含控制字符。';
+
+  @override
+  String get webhookErrorUnsupportedScheme => '仅支持 http:// 与 https:// 协议。';
+
+  @override
+  String get webhookErrorUserInfo => 'URL 不能包含用户名或密码。';
+
+  @override
+  String get webhookErrorHttpsRequired => '公网地址必须使用 HTTPS。';
+
+  @override
+  String get webhookErrorLoopback => '回环地址（localhost、127.0.0.0/8、::1）永久拦截。';
+
+  @override
+  String get webhookErrorMetadata => '链路本地与云元数据地址永久拦截。';
+
+  @override
+  String get webhookErrorReserved => '未指定、组播或保留地址已拦截。';
+
+  @override
+  String get webhookErrorPrivateNetwork => '未开启局域网访问时拦截内网地址。';
+
+  @override
+  String get webhookSummaryInteractionRequired => '等待审批/输入';
+
+  @override
+  String get webhookSummaryTurnDone => '回合已完成';
+
+  @override
+  String get webhookSummaryTurnError => '回合异常中断';
+
+  @override
+  String get webhookSummarySwarmDone => '蜂群任务已完成';
+
+  @override
+  String get webhookSummarySwarmBlocked => '蜂群任务阻塞';
+
+  @override
+  String get webhookSummaryScheduleDone => '定时任务已派发';
+
+  @override
+  String get webhookSummaryScheduleFailed => '定时任务执行失败';
+
+  @override
+  String get schedulesFieldModel => '模型';
+
+  @override
+  String get schedulesModelDefault => '默认模型';
+
+  @override
+  String get generalSettingsIsolatePanelVisibility => '按对话独立记忆面板状态';
+
+  @override
+  String get generalSettingsIsolatePanelVisibilityDescription =>
+      '开启后，切换对话时各对话单独保持右侧侧栏和底部终端的展开与收起状态；关闭时所有对话共享展开状态。';
+
+  @override
+  String pluginsUpdatesSidebarBadge(int count) {
+    String _temp0 = intl.Intl.pluralLogic(
+      count,
+      locale: localeName,
+      other: '$count 个插件可更新',
+    );
+    return '$_temp0';
+  }
+
+  @override
+  String pluginsUpdateAvailableTooltip(String version) {
+    return '可更新至 $version';
+  }
+
+  @override
+  String get pluginsUpdateBannerTitle => '有可用更新';
+
+  @override
+  String pluginsUpdateBannerVersion(String current, String latest) {
+    return '$current → $latest';
+  }
+
+  @override
+  String get pluginsUpdateNow => '更新';
+
+  @override
+  String get pluginsUpdating => '正在更新…';
+
+  @override
+  String get pluginsSectionCommunity => '社区插件';
+
+  @override
+  String get pluginsSubmitPlugin => '提交插件';
+
+  @override
+  String get pluginsCommunityLoading => '正在加载社区插件…';
+
+  @override
+  String get pluginsMetaSource => '源码仓库';
+
+  @override
+  String get pluginsMetaPlatforms => '支持平台';
+
+  @override
+  String get pluginsReadmeHeading => '插件介绍';
+
+  @override
+  String get pluginsReadmeLoading => '正在加载介绍…';
+
+  @override
+  String pluginsCommentsHeading(int count) {
+    return '评论与意见（$count）';
+  }
+
+  @override
+  String get pluginsCommentsHeadingLoading => '评论与意见';
+
+  @override
+  String get pluginsCommentsOpenOnGitHub => '在 GitHub 打开';
+
+  @override
+  String get pluginsCommentsLoading => '正在加载评论…';
+
+  @override
+  String get pluginsCommentsEmpty => '暂无评论。';
+
+  @override
+  String get pluginsCommentsAuthorBadge => '作者';
+
+  @override
+  String get pluginsCommentsReply => '回复';
+
+  @override
+  String get pluginsCommentsPlaceholder => '写下评论或意见…';
+
+  @override
+  String get pluginsCommentsPost => '发表评论';
+
+  @override
+  String get pluginsCommentsPosting => '正在发表…';
+
+  @override
+  String pluginsCommentsPostingAs(String login) {
+    return '以 @$login 身份发表';
+  }
+
+  @override
+  String pluginsCommentsTooLong(int max) {
+    return '评论不能超过 $max 字。';
+  }
+
+  @override
+  String get pluginsCommentsSignInPrompt => '登录 GitHub 后可直接在此发表评论。';
+
+  @override
+  String get pluginsCommentsSignInBrowser => '通过 GitHub 网页登录';
+
+  @override
+  String get pluginsCommentsSignInToken => 'Token 登录';
+
+  @override
+  String get pluginsCommentsSignInTokenToComment => '通过 Token 登录以直接评论';
+
+  @override
+  String get pluginsCommentsCommentOnGitHub => '在 GitHub 网页评论';
+
+  @override
+  String get pluginsCommentsReauthRequired => 'GitHub 登录已过期，请重新登录后再发表评论。';
+
+  @override
+  String get pluginsCommentsRateLimited =>
+      'GitHub API 请求受限，请稍后重试或前往 GitHub 查看。';
+
+  @override
+  String pluginsCommentsLoadFailed(String error) {
+    return '加载评论失败：$error';
+  }
+
+  @override
+  String pluginsCommentsPostFailed(String error) {
+    return '发表评论失败：$error';
+  }
+
+  @override
+  String get orchestratorGraphScopeActive => '活跃';
+
+  @override
+  String get orchestratorGraphScopeAll => '全部';
+
+  @override
+  String get orchestratorGraphOverview => '全景';
+
+  @override
+  String get orchestratorGraphFocus => '聚焦';
+
+  @override
+  String get orchestratorGraphReset => '复位';
+
+  @override
+  String orchestratorGraphArchiveSection(int count) {
+    return '历史归档 · $count';
+  }
 }

@@ -4,7 +4,12 @@ import 'dart:io';
 
 import 'package:bao_agent/bao_agent.dart' show Shell, newUuid;
 import 'package:bao_remote/local.dart'
-    show WindowsChildJob, stopProcessTree, trackManagedChildProcess;
+    show
+        IsolateProcess,
+        WindowsChildJob,
+        isolateProcessJobTerminator,
+        stopProcessTree,
+        trackManagedChildProcess;
 import 'package:flutter/foundation.dart' show visibleForTesting;
 
 import '../../bash_exe/bao_bash.dart';
@@ -22,12 +27,19 @@ import 'claude_settings_file.dart';
 import 'local_claude_io.dart';
 
 /// Claude Code as a child process, over its stdin and stdout.
-class ProcessTransport implements ClaudeCodeTransport {
-  ProcessTransport._(this._process, {this.executable}) {
+class ProcessTransport
+    implements ClaudeCodeTransport, ReportsPendingSessionId {
+  ProcessTransport._(
+    this._process, {
+    this.executable,
+    this.pendingSessionId,
+  }) {
     _live.add(this);
-    _childJob = WindowsChildJob.attach(_process.pid);
-    if (_childJob == null) {
-      trackManagedChildProcess(_process.pid);
+    if (_process is! IsolateProcess) {
+      _childJob = WindowsChildJob.attach(_process.pid);
+      if (_childJob == null) {
+        trackManagedChildProcess(_process.pid);
+      }
     }
     unawaited(registry.add(_process.pid));
     _process.stdout
@@ -98,6 +110,7 @@ class ProcessTransport implements ClaudeCodeTransport {
         exited: _process.exitCode.then<void>((_) {}),
         force: true,
         childJob: _childJob,
+        terminateJob: isolateProcessJobTerminator(_process),
       );
     }
   }
@@ -249,7 +262,7 @@ class ProcessTransport implements ClaudeCodeTransport {
       ),
     );
     try {
-      final process = await Process.start(
+      final process = await IsolateProcess.start(
         cli.executable,
         started.arguments,
         workingDirectory: launch.cwd,
@@ -263,7 +276,13 @@ class ProcessTransport implements ClaudeCodeTransport {
       );
       // Read as it starts; gone with it.
       unawaited(process.exitCode.then((_) => deleteFiles()));
-      return ProcessTransport._(process, executable: cli.executable);
+      final resumed = started.resume?.trim();
+      final hasResume = resumed != null && resumed.isNotEmpty;
+      return ProcessTransport._(
+        process,
+        executable: cli.executable,
+        pendingSessionId: hasResume ? null : prepared.sessionId,
+      );
     } on ProcessException catch (error) {
       await deleteFiles();
       // Which file: Windows' own words for it leave `%1` in its place.
@@ -291,6 +310,11 @@ class ProcessTransport implements ClaudeCodeTransport {
 
   /// The CLI run, to name in a report of its failing.
   final String? executable;
+
+  /// Pre-allocated session UUID for a brand-new launch when known (e.g. via
+  /// [prepareScheduleLaunch]), before the CLI confirms it in `system/init`.
+  @override
+  final String? pendingSessionId;
 
   final StreamController<Map<String, Object?>> _messages =
       StreamController.broadcast();
@@ -386,6 +410,7 @@ class ProcessTransport implements ClaudeCodeTransport {
         exited: _process.exitCode.then<void>((_) {}),
         timeout: killTimeout,
         childJob: _childJob,
+        terminateJob: isolateProcessJobTerminator(_process),
         gracefulClose: () => _process.stdin.close().catchError((Object _) {}),
         gracefulTimeout: gracefulTimeout,
       );

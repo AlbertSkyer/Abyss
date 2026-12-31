@@ -14,13 +14,30 @@ export 'src/api/sse.dart' show SseDecoder;
 export 'src/cli/agent_cli.dart' show AgentCommandLine, runAgentCommandLine;
 export 'src/config/foreign_brief.dart' show ForeignBrief, foreignAgentBrief;
 export 'src/config/paths.dart' show AgentPaths;
+export 'src/mcp/host_mcp_hub.dart'
+    show
+        HostMcpHub,
+        HostMcpHubServer,
+        HostMcpSessionLease,
+        hubMcpProjectToggleHeader,
+        hubMcpReconnectHeader;
 export 'src/mcp/mcp_bridge.dart' show McpBridge, McpTransportFactory;
-export 'src/mcp/mcp_manager.dart' show mcpNormalize, mcpToolName;
+export 'src/mcp/mcp_manager.dart'
+    show McpManager, McpServer, mcpNormalize, mcpProtocolVersion, mcpToolName;
+export 'src/mcp/mcp_pool.dart'
+    show
+        McpPool,
+        McpPoolKey,
+        McpPoolScope,
+        McpPoolStats,
+        McpSessionRegistration;
+export 'src/mcp/mcp_schema_cache.dart' show McpCachedSchema, McpSchemaCache;
 export 'src/engine/engine.dart'
     show AgentEngine, BuiltInCommand, builtInCommands, engineVersion;
 export 'src/engine/isolate.dart' show AgentIsolate;
 export 'src/engine/session.dart' show EngineOptions, MissingCredentials;
-export 'src/engine/session_store.dart' show SessionStore, agentVersion;
+export 'src/engine/session_store.dart'
+    show ParsedSessionTranscript, SessionStore, agentVersion;
 export 'src/permissions/permission_engine.dart'
     show BashAutoAllow, checkBashAutoAllow;
 export 'src/permissions/shell_command.dart'
@@ -72,6 +89,8 @@ export 'src/util/processes.dart'
         WindowsProcessIdentity,
         caseFoldedEnvironment,
         collectProcessTree,
+        evaluateWindowsTerminateGuard,
+        isProtectedWindowsProcessName,
         killTree,
         parsePosixEtimeSeconds,
         parseProcessTable,
